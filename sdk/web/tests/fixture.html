@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Feedback SDK browser fixture</title>
+    <style>
+      html, body { margin: 0; min-height: 2400px; background: rgb(240, 240, 240); }
+      .block { position: absolute; left: 20px; width: 120px; height: 40px; }
+      #public { top: 20px; background: rgb(0, 180, 0); }
+      #private { top: 80px; background: rgb(240, 0, 0); }
+      #password { top: 140px; background: rgb(240, 0, 0); border: 0; padding: 0; color: rgb(240, 0, 0); }
+      #scrolled-public { top: 1000px; background: rgb(0, 180, 0); }
+      #fixed { position: fixed; top: 20px; left: 200px; width: 80px; height: 40px; background: rgb(0, 0, 180); }
+      #open { position: fixed; bottom: 10px; right: 10px; }
+    </style>
+  </head>
+  <body>
+    <div id="public" class="block"></div>
+    <div id="private" class="block" data-feedback-private>Private account 123</div>
+    <input id="password" class="block" type="password" value="never-send-password" />
+    <div id="scrolled-public" class="block"></div>
+    <div id="fixed"></div>
+    <button id="open">Open feedback</button>
+    <script type="module" src="/tests/fixture.ts"></script>
+  </body>
+</html>

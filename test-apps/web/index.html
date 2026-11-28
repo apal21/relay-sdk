@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Feedback SDK browser test</title>
+  </head>
+  <body>
+    <main>
+      <h1>Feedback SDK browser test</h1>
+      <p>This app installs the packed SDK. Submission stays in this page; nothing is uploaded.</p>
+      <section aria-labelledby="controls-title">
+        <h2 id="controls-title">Try the feedback form</h2>
+        <label for="outcome">Submission mode</label>
+        <select id="outcome">
+          <option value="success">Succeed locally</option>
+          <option value="fail-once">Fail once per report, then succeed</option>
+          <option value="pending">Wait until Close cancels</option>
+        </select>
+        <label class="check"><input id="screenshot" type="checkbox" checked /> Include screenshot</label>
+        <label class="check"><input id="shortcut" type="checkbox" /> Enable Ctrl+Shift+Y shortcut</label>
+        <p class="hint">The optional shortcut works while this page is focused, outside editable fields. Browsers and operating systems may reserve combinations.</p>
+        <button id="open" type="button">Open feedback</button>
+        <p id="status" role="status" aria-live="polite">Ready. Nothing is uploaded.</p>
+      </section>
+      <section aria-labelledby="capture-title">
+        <h2 id="capture-title">Capture fixtures</h2>
+        <p class="public-fixture">PUBLIC: this green panel should appear in the screenshot.</p>
+        <div class="private-fixture" data-feedback-private>
+          <label for="private-account">Synthetic private account — this panel is excluded</label>
+          <input id="private-account" value="TEST-ACCOUNT-123" />
+        </div>
+        <label for="password">Password input — the control is excluded automatically</label>
+        <input id="password" type="password" value="only-a-local-test" autocomplete="off" />
+      </section>
+      <section aria-labelledby="report-title" data-feedback-private>
+        <h2 id="report-title">Last callback payload</h2>
+        <p>Includes device diagnostics and image dimensions/byte count. Image bytes and Blob objects are never printed.</p>
+        <pre id="report">No feedback submitted yet.</pre>
+      </section>
+    </main>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

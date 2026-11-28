@@ -1,0 +1,6 @@
+<resources>
+    <style name="FeedbackSdkTheme" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:colorAccent">#315DA8</item>
+    </style>
+</resources>

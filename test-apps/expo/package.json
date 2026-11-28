@@ -1,0 +1,25 @@
+{
+  "name": "feedback-expo-test",
+  "version": "1.0.0",
+  "private": true,
+  "main": "index.ts",
+  "scripts": {
+    "start": "expo start --dev-client --localhost --max-workers 2",
+    "prebuild": "expo prebuild --no-install",
+    "android": "expo run:android",
+    "ios": "expo run:ios",
+    "typecheck": "tsc --noEmit",
+    "setup": "node ../prepare-sdk.mjs react-native"
+  },
+  "dependencies": {
+    "@feedback-sdk/react-native": "file:../../sdk/react-native/feedback-sdk-react-native-0.1.0.tgz",
+    "expo": "57.0.34",
+    "expo-build-properties": "~57.0.24",
+    "react": "19.2.3",
+    "react-native": "0.86.3"
+  },
+  "devDependencies": {
+    "@types/react": "~19.2.0",
+    "typescript": "~5.9.2"
+  }
+}

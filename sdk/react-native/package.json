@@ -1,0 +1,65 @@
+{
+  "name": "@feedback-sdk/react-native",
+  "version": "0.1.0",
+  "description": "Native in-app feedback with host-owned asynchronous submission",
+  "main": "lib/index.js",
+  "types": "lib/index.d.ts",
+  "react-native": "lib/index.js",
+  "files": [
+    "src/NativeFeedbackSDK.ts",
+    "lib/index.js",
+    "lib/client.js",
+    "lib/delivery.js",
+    "lib/NativeFeedbackSDK.js",
+    "lib/index.d.ts",
+    "lib/types.d.ts",
+    "ios",
+    "native",
+    "FeedbackSDK.podspec",
+    "react-native.config.js",
+    "README.md",
+    "android/build.gradle",
+    "android/src/main/java"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "node --import tsx --test test/*.test.ts",
+    "test:ios-bridge": "node scripts/test-ios-bridge.mjs",
+    "stage-native": "node scripts/stage-native.mjs",
+    "codegen": "node scripts/codegen.mjs",
+    "prepack": "npm run stage-native && npm run build"
+  },
+  "peerDependencies": {
+    "react": "^19.2.3",
+    "react-native": ">=0.86.3 <0.87"
+  },
+  "devDependencies": {
+    "@react-native-community/cli": "21.0.0",
+    "@react-native/codegen": "0.86.3",
+    "@types/node": "^24.0.0",
+    "@types/react": "^19.2.0",
+    "react": "19.3.0",
+    "react-native": "0.86.3",
+    "tsx": "^4.20.0",
+    "typescript": "^5.9.0",
+    "@react-native/metro-config": "0.86.3",
+    "@react-native/babel-preset": "0.86.3"
+  },
+  "codegenConfig": {
+    "name": "FeedbackSDKSpec",
+    "type": "modules",
+    "jsSrcsDir": "src",
+    "android": {
+      "javaPackageName": "dev.feedback.reactnative"
+    },
+    "ios": {
+      "modules": {
+        "FeedbackSDK": {
+          "className": "RCTFeedbackSDK"
+        }
+      }
+    }
+  },
+  "license": "UNLICENSED",
+  "private": true
+}
