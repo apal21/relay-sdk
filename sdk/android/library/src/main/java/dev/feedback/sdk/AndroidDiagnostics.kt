@@ -24,14 +24,15 @@ internal object AndroidDiagnostics {
         return FeedbackApp(config.appId ?: application.packageName, config.appVersion ?: info?.versionName, config.appBuild ?: build)
     }
 
-    fun collect(activity: Activity): Map<String, Any?> {
+    fun collect(context: Context): Map<String, Any?> {
+        val activity = context as? Activity
         val result = linkedMapOf<String, Any?>(
             "osName" to "Android", "osVersion" to Build.VERSION.RELEASE,
             "model" to Build.MODEL, "manufacturer" to Build.MANUFACTURER,
             "osApiLevel" to Build.VERSION.SDK_INT,
         )
         runCatching {
-            val config = activity.resources.configuration
+            val config = context.resources.configuration
             config.locales.get(0)?.let { result["language"] = it.toLanguageTag() }
             when (config.uiMode and Configuration.UI_MODE_NIGHT_MASK) {
                 Configuration.UI_MODE_NIGHT_NO -> result["appearance"] = "light"
@@ -40,8 +41,8 @@ internal object AndroidDiagnostics {
             if (config.fontScale.isFinite() && config.fontScale > 0) result["fontScale"] = config.fontScale.toDouble()
         }
         runCatching {
-            val density = activity.resources.displayMetrics.density.toDouble()
-            val view = activity.window.decorView
+            val density = context.resources.displayMetrics.density.toDouble()
+            val view = activity?.window?.decorView ?: return@runCatching
             when (view.layoutDirection) {
                 View.LAYOUT_DIRECTION_LTR -> result["layoutDirection"] = "ltr"
                 View.LAYOUT_DIRECTION_RTL -> result["layoutDirection"] = "rtl"
@@ -51,7 +52,7 @@ internal object AndroidDiagnostics {
                     "width" to view.width / density,
                     "height" to view.height / density,
                     "scale" to density,
-                    "orientation" to if (activity.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) "landscape" else "portrait",
+                    "orientation" to if (context.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) "landscape" else "portrait",
                 )
                 view.rootWindowInsets?.let { insets ->
                     val edges = if (Build.VERSION.SDK_INT >= 30) {
@@ -77,16 +78,16 @@ internal object AndroidDiagnostics {
             }
         }
         runCatching {
-            activity.window.decorView.display?.mode?.let { mode ->
+            activity?.window?.decorView?.display?.mode?.let { mode ->
                 if (mode.physicalWidth > 0) result["displayWidthPixels"] = mode.physicalWidth
                 if (mode.physicalHeight > 0) result["displayHeightPixels"] = mode.physicalHeight
                 if (mode.refreshRate.isFinite() && mode.refreshRate > 0) result["displayRefreshRateHz"] = mode.refreshRate.toDouble()
             }
         }
-        runCatching { result["isInMultiWindowMode"] = activity.isInMultiWindowMode }
-        runCatching { result["isInPictureInPictureMode"] = activity.isInPictureInPictureMode }
+        runCatching { activity?.let { result["isInMultiWindowMode"] = it.isInMultiWindowMode } }
+        runCatching { activity?.let { result["isInPictureInPictureMode"] = it.isInPictureInPictureMode } }
         runCatching {
-            val manager = activity.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+            val manager = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
             val memory = ActivityManager.MemoryInfo()
             manager?.getMemoryInfo(memory)
             if (manager != null && memory.totalMem > 0 && memory.availMem >= 0 && memory.availMem <= memory.totalMem) {
@@ -97,10 +98,10 @@ internal object AndroidDiagnostics {
         }
         runCatching { Runtime.getRuntime().availableProcessors().takeIf { it > 0 }?.let { result["processorCount"] = it } }
         runCatching {
-            (activity.getSystemService(Context.POWER_SERVICE) as? PowerManager)?.let { result["lowPowerMode"] = it.isPowerSaveMode }
+            (context.getSystemService(Context.POWER_SERVICE) as? PowerManager)?.let { result["lowPowerMode"] = it.isPowerSaveMode }
         }
         if (Build.VERSION.SDK_INT >= 29) runCatching {
-            val manager = activity.getSystemService(Context.POWER_SERVICE) as? PowerManager
+            val manager = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
             val state = when (manager?.currentThermalStatus) {
                 PowerManager.THERMAL_STATUS_NONE -> "none"
                 PowerManager.THERMAL_STATUS_LIGHT -> "light"
@@ -114,7 +115,7 @@ internal object AndroidDiagnostics {
             state?.let { result["thermalState"] = it }
         }
         runCatching {
-            val battery = activity.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+            val battery = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
             battery?.let {
                 val level = it.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
                 val scale = it.getIntExtra(BatteryManager.EXTRA_SCALE, -1)
@@ -128,8 +129,8 @@ internal object AndroidDiagnostics {
             }
         }
         runCatching {
-            if (activity.checkSelfPermission(Manifest.permission.ACCESS_NETWORK_STATE) == PackageManager.PERMISSION_GRANTED) {
-                val manager = activity.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            if (context.checkSelfPermission(Manifest.permission.ACCESS_NETWORK_STATE) == PackageManager.PERMISSION_GRANTED) {
+                val manager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
                 val active = manager.activeNetwork
                 val capabilities = active?.let { manager.getNetworkCapabilities(it) }
                 result["networkType"] = when {

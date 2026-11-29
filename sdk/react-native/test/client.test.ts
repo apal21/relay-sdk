@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { createFeedbackClient, type NativeBridge, type SubmitRequest } from '../src/client';
 import type { FeedbackReport } from '../src/types';
 import { nativeDiagnostics } from './diagnostics.fixture';
+import { snapshotPayload } from '../src/payload';
 
 const tick = () => new Promise(resolve => setImmediate(resolve));
 function mock() {
@@ -11,7 +12,9 @@ function mock() {
   const calls: {method: string; args: unknown[]}[] = [];
   const native: NativeBridge = {
     async initialize(...args) { assert.ok(requested && cancelled, 'listeners precede native initialization'); calls.push({method: 'initialize', args}); },
+    async refreshConfiguration() { calls.push({method:'refreshConfiguration',args:[]}); },
     async open(...args) { calls.push({method: 'open', args}); return 'presented'; },
+    async invoke(...args) { calls.push({method: 'invoke', args}); return JSON.stringify({ status: 'submitted', reportId: '8d81e8dd-5df6-43c6-a420-170ed02e8000' }); },
     async close() { calls.push({method:'close',args:[]}); },
     async replaceContext(...args) { calls.push({method:'replaceContext',args}); },
     async clearContext() {}, async setScreenshotEnabled() {}, async setShakeEnabled() {},
@@ -23,11 +26,116 @@ function mock() {
   return {native,calls,request(event: SubmitRequest){ requested?.(event); },cancel(attemptId: string){cancelled?.({attemptId});},listeners(){return Boolean(requested || cancelled);}};
 }
 const metadata = {
+  type: 'form',
   id:'stable-report',invokedAt:'2026-11-27T00:00:00Z',trigger:'code',message:'Broken layout',
   app:{id:'example.app'},sdk:{name:'feedback-react-native',version:'0.1.0',platform:'react-native'},device:{},context:{},
   screenshot:{mimeType:'image/png',width:120,height:200,byteSize:1234},
 };
 const request = (attemptId = 'attempt-1', screenshotUri = 'file:///private/feedback.png'): SubmitRequest => ({attemptId,reportJson:JSON.stringify(metadata),screenshotUri});
+
+test('invoke normalizes error data and sends one typed native invocation', async () => {
+  const m = mock(); const feedback = createFeedbackClient(m.native);
+  await feedback.initialize({ onSubmit: async () => {} });
+  const input = Object.assign(new Error('problem', { cause: new Error('cause') }), { token: 'private' });
+  const id = '8d81e8dd-5df6-43c6-a420-170ed02e8000';
+  const result = await feedback.invoke(input, { context: { screen: 'Checkout' }, screenshotEnabled: false, reportId: id });
+  assert.deepEqual(result, { status: 'submitted', reportId: id });
+  const options = JSON.parse(m.calls.find(call => call.method === 'invoke')!.args[0] as string);
+  assert.equal(options.data.type, 'error'); assert.equal(options.data.value.message, 'problem');
+  assert.deepEqual(options.data.value.token, { $type: 'redacted' }); assert.equal(options.data.value.cause.message, 'cause');
+  assert.equal(options.screenshotEnabled, false); assert.equal(options.reportId, id);
+  await feedback.shutdown();
+});
+
+test('invoke reads its report ID once and validates the same value sent to native', async () => {
+  const m = mock(); const feedback = createFeedbackClient(m.native);
+  await feedback.initialize({ onSubmit: async () => {} });
+  let reads = 0; const id = '8d81e8dd-5df6-43c6-a420-170ed02e8000';
+  await feedback.invoke('input', { get reportId() { reads++; return reads === 1 ? id : 'invalid'; } });
+  assert.equal(reads, 1);
+  assert.equal(JSON.parse(m.calls.find(call => call.method === 'invoke')!.args[0] as string).reportId, id);
+  await feedback.shutdown();
+});
+
+test('invoke does not reach native if input normalization starts shutdown', async () => {
+  const m = mock(); const feedback = createFeedbackClient(m.native);
+  await feedback.initialize({ onSubmit: async () => {} });
+  let shutdown: Promise<void> | undefined;
+  const input = new Proxy({}, { ownKeys() { shutdown = feedback.shutdown(); return []; } });
+  await assert.rejects(feedback.invoke(input), /initialize/);
+  await shutdown;
+  assert.equal(m.calls.filter(call => call.method === 'invoke').length, 0);
+});
+
+test('invoke reports failed native events with their retry ID and rejects malformed results', async () => {
+  const m = mock(); const feedback = createFeedbackClient(m.native);
+  await assert.rejects(feedback.invoke('before initialization'), /initialize/);
+  await feedback.initialize({ onSubmit: async () => {} });
+  const id = '8d81e8dd-5df6-43c6-a420-170ed02e8000';
+  m.native.invoke = async () => JSON.stringify({ status: 'failed', reportId: id, message: 'private token' });
+  await assert.rejects(feedback.invoke({ count: 42 }), error => {
+    assert.equal((error as { reportId: string }).reportId, id); assert.ok(!(error as Error).message.includes('private token')); return true;
+  });
+  m.native.invoke = async () => JSON.stringify({ status: 'unknown' });
+  await assert.rejects(feedback.invoke('invalid'), /Invalid trigger/);
+  await feedback.shutdown();
+});
+
+test('headless invocation waits for the JS handler before acknowledging the native image', async () => {
+  const m = mock(); const feedback = createFeedbackClient(m.native);
+  let finish!: () => void; let complete!: (value: string) => void; let received: FeedbackReport | undefined;
+  await feedback.initialize({ onSubmit: async report => { received = report; await new Promise<void>(resolve => { finish = resolve; }); } });
+  m.native.invoke = () => {
+    m.request({ ...request('event-attempt'), reportJson: JSON.stringify({ ...metadata, type: 'event', data: snapshotPayload(new Error('problem')) }) });
+    return new Promise<string>(resolve => { complete = resolve; });
+  };
+  m.native.completeSubmit = async (attemptId, success) => { assert.equal(attemptId, 'event-attempt'); assert.equal(success, true); complete(JSON.stringify({ status: 'submitted', reportId: metadata.id })); };
+  let done = false;
+  const pending = feedback.invoke('input').then(result => { done = true; return result; });
+  await tick(); assert.equal(done, false); assert.equal(received?.type, 'event');
+  assert.equal(received?.screenshot?.uri, 'file:///private/feedback.png');
+  finish(); await pending; assert.equal(done, true);
+  await feedback.shutdown();
+});
+
+test('delivery supplies native remote configuration without app-managed shake settings', async () => {
+  const m = mock(); const feedback = createFeedbackClient(m.native);
+  const service = { baseUrl: 'https://api.example.test', projectId: 'project', triggerId: 'form', publishableKey: 'pk_example', timeoutMs: 5000 };
+  await feedback.initialize({ delivery: service });
+  assert.deepEqual(JSON.parse(m.calls[0].args[0] as string), { remoteConfiguration: service });
+  await feedback.refreshConfiguration();
+  assert.equal(m.calls.at(-1)?.method, 'refreshConfiguration');
+  await feedback.shutdown();
+});
+
+test('custom submission can use backend settings and rejects a second configuration service', async () => {
+  const m = mock(); const feedback = createFeedbackClient(m.native);
+  const service = { baseUrl: 'https://api.example.test', projectId: 'project', triggerId: 'form', publishableKey: 'pk_example' };
+  await assert.rejects(feedback.initialize({ delivery: service, remoteConfiguration: service } as never), /already supplies/);
+  await assert.rejects(feedback.initialize({ onSubmit: async () => {}, remoteConfiguration: { ...service, baseUrl: 'file:///tmp' } }));
+  assert.equal(m.listeners(), false);
+  await feedback.initialize({ onSubmit: async () => {}, remoteConfiguration: service });
+  assert.deepEqual(JSON.parse(m.calls[0].args[0] as string).remoteConfiguration, service);
+  await feedback.shutdown();
+});
+
+test('configuration failures clean up listeners and initialization remains retryable', async () => {
+  const m = mock(); const feedback = createFeedbackClient(m.native);
+  const initialize = m.native.initialize;
+  m.native.initialize = async () => { throw new Error('Configuration unavailable'); };
+  await assert.rejects(feedback.initialize({ onSubmit: async () => {} }), /Configuration unavailable/);
+  assert.equal(m.listeners(), false);
+  await assert.rejects(feedback.refreshConfiguration(), /initialize/);
+  m.native.initialize = initialize;
+  await feedback.initialize({ onSubmit: async () => {} });
+  let resolve!: () => void;
+  m.native.refreshConfiguration = () => new Promise<void>(finish => { resolve = finish; });
+  let completed = false;
+  const refresh = feedback.refreshConfiguration().then(() => { completed = true; });
+  await tick(); assert.equal(completed, false);
+  resolve(); await refresh; assert.equal(completed, true);
+  await feedback.shutdown();
+});
 
 test('awaits host success and adds only a file URI to the screenshot', async () => {
   const m = mock(); const feedback = createFeedbackClient(m.native);
@@ -102,7 +210,7 @@ test('built-in delivery preserves nested native diagnostics and opening identity
     if (requests.length === 2) await new Promise<void>(resolve => { finishCancelled = resolve; });
     return { ok: true, json: async () => ({ receipt: { eventId: 'event-1', reportId: body.id, receivedAt: '2026-11-27T00:01:00Z' } }) } as Response;
   });
-  await feedback.initialize({ delivery: { baseUrl: 'https://api.example.test', projectId: 'project', formId: 'form', publishableKey: 'pk_example' } });
+  await feedback.initialize({ delivery: { baseUrl: 'https://api.example.test', projectId: 'project', triggerId: 'form', publishableKey: 'pk_example' } });
   const submit = (attemptId: string) => m.request({ attemptId, reportJson, screenshotUri: '' });
   submit('failed'); await tick();
   (requests[0].body.device.safeAreaInsets as Record<string, number | string>).top = 999;
@@ -257,6 +365,11 @@ test('context getters are read once and custom JSON hooks cannot replace the sna
   assert.equal(Object.hasOwn(copied, '__proto__'), true);
   assert.deepEqual(copied.__proto__, {preserved: true});
   assert.equal(({} as any).preserved, undefined);
+  let iterated = false; const values = [1, 2];
+  values[Symbol.iterator] = function* () { iterated = true; yield 99; };
+  await feedback.replaceContext({ values });
+  assert.deepEqual(JSON.parse(m.calls.at(-1)!.args[0] as string), { values: [1, 2] });
+  assert.equal(iterated, false);
   await feedback.shutdown();
 });
 
@@ -290,7 +403,7 @@ test('StrictMode setup-cleanup-setup serializes even before first initialization
 
 test('delivery rejects mixed modes and shows a safe oversized-image error through acknowledgement', async () => {
   const m = mock(); const feedback = createFeedbackClient(m.native);
-  const delivery = { baseUrl: 'https://api.example.test', projectId: 'project', formId: 'form', publishableKey: 'pk_example' };
+  const delivery = { baseUrl: 'https://api.example.test', projectId: 'project', triggerId: 'form', publishableKey: 'pk_example' };
   await assert.rejects(feedback.initialize({ delivery, onSubmit: async () => {} } as any), /exactly one/i);
   await feedback.initialize({ delivery });
   const oversized = { ...metadata, screenshot: { ...metadata.screenshot, byteSize: 8 * 1024 * 1024 + 1 } };

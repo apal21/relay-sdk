@@ -22,11 +22,11 @@ internal class FeedbackDelivery(private val configuration: FeedbackDeliveryConfi
     init {
         val base = checkedUrl(configuration.baseUrl)
         require(base.userInfo == null && base.query == null && base.ref == null) { "Delivery baseUrl cannot contain credentials, a query, or a fragment." }
-        require(configuration.projectId.isNotBlank() && configuration.formId.isNotBlank()) { "Delivery projectId and formId are required." }
+        require(configuration.projectId.isNotBlank() && configuration.triggerId.isNotBlank()) { "Delivery projectId and triggerId are required." }
         require(configuration.publishableKey.isNotBlank() && configuration.publishableKey.none { it == '\r' || it == '\n' }) { "Delivery publishableKey is required and must be a single line." }
         require(configuration.connectTimeoutMillis > 0 && configuration.readTimeoutMillis > 0) { "Delivery timeouts must be positive." }
         fun segment(value: String) = URLEncoder.encode(value, "UTF-8").replace("+", "%20")
-        endpoint = configuration.baseUrl.trimEnd('/') + "/v1/sdk/projects/${segment(configuration.projectId)}/forms/${segment(configuration.formId)}"
+        endpoint = configuration.baseUrl.trimEnd('/') + "/v1/sdk/projects/${segment(configuration.projectId)}/triggers/${segment(configuration.triggerId)}"
     }
 
     fun submit(report: FeedbackReport, completion: FeedbackCompletion) {
@@ -55,6 +55,25 @@ internal class FeedbackDelivery(private val configuration: FeedbackDeliveryConfi
 
     fun shutdown() { worker.shutdownNow() }
 
+    fun loadConfiguration(completion: (Result<FeedbackRuntimeConfiguration>) -> Unit): () -> Unit {
+        val attempt = Attempt()
+        try {
+            attempt.attach(worker.submit {
+                val result = try {
+                    Result.success(request(URL(endpoint), attempt, null, 0, configuration.publishableKey,
+                        write = null, receive = { FeedbackRuntimeConfiguration.fromJson(JSONObject(readResponse(it, 16 * 1024))) }, method = "GET"))
+                } catch (_: Exception) { Result.failure(IOException("Could not load feedback configuration. Please try again.")) }
+                try {
+                    attempt.check()
+                    completion(result)
+                } catch (_: CancellationException) {
+                    // The owner settles its waiting callers during shutdown.
+                }
+            })
+        } catch (_: Exception) { completion(Result.failure(IOException("Feedback configuration is no longer available."))) }
+        return attempt::cancel
+    }
+
     private fun deliver(report: FeedbackReport, attempt: Attempt) {
         val metadata = report.toJson()
         val image = report.screenshot
@@ -78,7 +97,7 @@ internal class FeedbackDelivery(private val configuration: FeedbackDeliveryConfi
             try { upload(target, parts, png, attempt) } finally { png.fill(0) }
             metadata.put("uploadId", uploadId)
         }
-        validateReceipt(api("events", metadata, attempt), report.id)
+        validateReceipt(api("", metadata, attempt), report.id)
     }
 
     private fun validateReceipt(response: JSONObject, reportId: String) {
@@ -91,7 +110,7 @@ internal class FeedbackDelivery(private val configuration: FeedbackDeliveryConfi
 
     private fun api(path: String, body: JSONObject, attempt: Attempt): JSONObject {
         val bytes = body.toString().toByteArray(Charsets.UTF_8)
-        return request(URL("$endpoint/$path"), attempt, "application/json", bytes.size.toLong(), configuration.publishableKey,
+        return request(URL(endpoint + if (path.isEmpty()) "" else "/$path"), attempt, "application/json", bytes.size.toLong(), configuration.publishableKey,
             write = { it.write(bytes) }, receive = { connection -> JSONObject(readResponse(connection)) })
     }
 
@@ -117,23 +136,25 @@ internal class FeedbackDelivery(private val configuration: FeedbackDeliveryConfi
             }, receive = { Unit })
     }
 
-    private fun <T> request(url: URL, attempt: Attempt, contentType: String, size: Long, key: String?,
-                            write: (OutputStream) -> Unit, receive: (HttpURLConnection) -> T): T {
+    private fun <T> request(url: URL, attempt: Attempt, contentType: String?, size: Long, key: String?,
+                            write: ((OutputStream) -> Unit)?, receive: (HttpURLConnection) -> T, method: String = "POST"): T {
         attempt.check()
         val connection = url.openConnection() as HttpURLConnection
         attempt.install(connection)
         try {
-            connection.requestMethod = "POST"
+            connection.requestMethod = method
             connection.instanceFollowRedirects = false
             connection.connectTimeout = configuration.connectTimeoutMillis
             connection.readTimeout = configuration.readTimeoutMillis
             connection.useCaches = false
-            connection.doOutput = true
-            connection.setFixedLengthStreamingMode(size)
-            connection.setRequestProperty("Content-Type", contentType)
+            if (write != null) {
+                connection.doOutput = true
+                connection.setFixedLengthStreamingMode(size)
+            }
+            if (contentType != null) connection.setRequestProperty("Content-Type", contentType)
             if (key != null) connection.setRequestProperty("X-Feedback-Key", key)
             attempt.check()
-            connection.outputStream.use(write)
+            if (write != null) connection.outputStream.use(write)
             attempt.check()
             val status = connection.responseCode
             if (status !in 200..299) throw DeliveryError(when (status) {
@@ -151,13 +172,13 @@ internal class FeedbackDelivery(private val configuration: FeedbackDeliveryConfi
         }
     }
 
-    private fun readResponse(connection: HttpURLConnection): String = connection.inputStream.use { input ->
+    private fun readResponse(connection: HttpURLConnection, limit: Int = 256 * 1024): String = connection.inputStream.use { input ->
         val output = ByteArrayOutputStream()
         val buffer = ByteArray(4096)
         while (true) {
             val count = input.read(buffer)
             if (count < 0) break
-            if (output.size() + count > 256 * 1024) throw DeliveryError(INVALID_RESPONSE)
+            if (output.size() + count > limit) throw DeliveryError(INVALID_RESPONSE)
             output.write(buffer, 0, count)
         }
         output.toString("UTF-8")

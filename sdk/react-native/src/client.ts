@@ -1,11 +1,18 @@
-import type { FeedbackAPI, FeedbackConfiguration, FeedbackContext, FeedbackOpenOptions, FeedbackOpenResult, FeedbackReport, JSONValue, SubmissionHandler } from './types';
+import type { FeedbackAPI, FeedbackConfiguration, FeedbackContext, FeedbackInvocationOptions, FeedbackInvocationResult, FeedbackOpenOptions, FeedbackOpenResult, FeedbackReport, JSONValue, SubmissionHandler } from './types';
 import { createDelivery, ScreenshotTooLargeError } from './delivery';
+import { snapshotPayload, utf8ByteSize } from './payload';
+
+export class FeedbackInvocationError extends Error {
+  constructor(readonly reportId: string, message = 'Could not submit the event. Retry using the same reportId.') { super(message); }
+}
 
 export type SubmitRequest = { attemptId: string; reportJson: string; screenshotUri: string };
 type Subscription = { remove(): void };
 export interface NativeBridge {
   initialize(configJson: string): Promise<void>;
+  refreshConfiguration(): Promise<void>;
   open(optionsJson: string): Promise<string>;
+  invoke(optionsJson: string): Promise<string>;
   close(): Promise<void>;
   replaceContext(contextJson: string): Promise<void>;
   clearContext(): Promise<void>;
@@ -30,7 +37,7 @@ function serialize(value: unknown): string {
       throw new TypeError('Feedback context must contain plain objects.');
     }
     let copy: JSONValue;
-    if (Array.isArray(item)) copy = Array.from(item, entry => snapshot(entry, depth + 1));
+    if (Array.isArray(item)) copy = Array.from({ length: item.length }, (_, index) => snapshot(item[index], depth + 1));
     else {
       const object: Record<string, JSONValue> = Object.create(null);
       for (const key of Object.keys(item)) object[key] = snapshot((item as Record<string, unknown>)[key], depth + 1);
@@ -40,12 +47,7 @@ function serialize(value: unknown): string {
     return copy;
   }
   const json = JSON.stringify(snapshot(value, 0));
-  let bytes = 0;
-  for (const character of json) {
-    const code = character.codePointAt(0)!;
-    bytes += code <= 0x7f ? 1 : code <= 0x7ff ? 2 : code <= 0xffff ? 3 : 4;
-  }
-  if (bytes > 64 * 1024) throw new TypeError('Feedback context exceeds 64 KiB.');
+  if (utf8ByteSize(json) > 64 * 1024) throw new TypeError('Feedback context exceeds 64 KiB.');
   return json;
 }
 
@@ -117,11 +119,43 @@ export function createFeedbackClient(native: NativeBridge | null): FeedbackAPI {
   }
 
   return {
+    async invoke(input?: unknown, options: FeedbackInvocationOptions = {}): Promise<FeedbackInvocationResult> {
+      ready();
+      const context = options.context;
+      const screenshotEnabled = options.screenshotEnabled;
+      const reportId = options.reportId;
+      if (screenshotEnabled !== undefined && typeof screenshotEnabled !== 'boolean') throw new TypeError('screenshotEnabled must be boolean.');
+      if (reportId !== undefined && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(reportId)) throw new TypeError('reportId must be a UUID.');
+      const json = JSON.stringify({
+        data: snapshotPayload(input),
+        ...(context !== undefined ? { context: JSON.parse(contextJson(context)) } : {}),
+        ...(screenshotEnabled !== undefined ? { screenshotEnabled } : {}),
+        ...(reportId !== undefined ? { reportId } : {}),
+      });
+      // Input hooks can start teardown; recheck before entering native code.
+      const result = JSON.parse(await ready().invoke(json)) as Record<string, unknown>;
+      if (result.status === 'failed' && typeof result.reportId === 'string') {
+        const oversized = 'Event screenshot exceeds 8 MiB. Retry with screenshotEnabled: false and the same reportId.';
+        throw new FeedbackInvocationError(result.reportId, result.message === oversized ? oversized : undefined);
+      }
+      if (result.status === 'presented' || result.status === 'alreadyOpen') return { status: result.status };
+      if (result.status === 'submitted' && typeof result.reportId === 'string') return { status: 'submitted', reportId: result.reportId };
+      throw new Error('Invalid trigger invocation result.');
+    },
     async initialize(configuration: FeedbackConfiguration) {
       if (!configuration || (configuration.onSubmit !== undefined) === (configuration.delivery !== undefined)) throw new TypeError('Exactly one of onSubmit or delivery is required.');
       if (configuration.onSubmit !== undefined && typeof configuration.onSubmit !== 'function') throw new TypeError('An asynchronous onSubmit handler is required.');
       const nextHandler = configuration.delivery !== undefined ? createDelivery(configuration.delivery) : configuration.onSubmit!;
       const config: Record<string, unknown> = {};
+      if (configuration.delivery && configuration.remoteConfiguration) throw new TypeError('delivery already supplies the configuration service.');
+      const remote = configuration.delivery ?? configuration.remoteConfiguration;
+      if (remote) {
+        if (!configuration.delivery) createDelivery(remote); // Reuse service validation without sending a report.
+        config.remoteConfiguration = {
+          baseUrl: remote.baseUrl, projectId: remote.projectId, triggerId: remote.triggerId, publishableKey: remote.publishableKey,
+          ...(remote.timeoutMs !== undefined ? { timeoutMs: remote.timeoutMs } : {}),
+        };
+      }
       for (const key of ['appId', 'appVersion', 'appBuild'] as const) {
         const value = configuration[key];
         if (value !== undefined) {
@@ -162,6 +196,7 @@ export function createFeedbackClient(native: NativeBridge | null): FeedbackAPI {
         }
       });
     },
+    async refreshConfiguration() { await ready().refreshConfiguration(); },
     async open(options: FeedbackOpenOptions = {}): Promise<FeedbackOpenResult> {
       const config: Record<string, unknown> = {};
       const context = options.context;

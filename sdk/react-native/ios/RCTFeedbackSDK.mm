@@ -22,8 +22,14 @@ RCT_EXPORT_MODULE(FeedbackSDK)
 - (void)initialize:(NSString *)configJson resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
   dispatch_async(dispatch_get_main_queue(), ^{ [self->_bridge initialize:configJson resolve:resolve reject:reject]; });
 }
+- (void)refreshConfiguration:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
+  dispatch_async(dispatch_get_main_queue(), ^{ [self->_bridge refreshConfiguration:resolve reject:reject]; });
+}
 - (void)open:(NSString *)optionsJson resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
   dispatch_async(dispatch_get_main_queue(), ^{ [self->_bridge open:optionsJson resolve:resolve reject:reject]; });
+}
+- (void)invoke:(NSString *)optionsJson resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
+  dispatch_async(dispatch_get_main_queue(), ^{ [self->_bridge invoke:optionsJson resolve:resolve reject:reject]; });
 }
 - (void)close:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
   dispatch_async(dispatch_get_main_queue(), ^{ [self->_bridge close:resolve reject:reject]; });

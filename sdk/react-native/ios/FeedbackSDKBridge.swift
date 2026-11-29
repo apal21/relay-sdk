@@ -12,15 +12,58 @@ public final class FeedbackSDKBridge: NSObject {
     private var pending: [String: CheckedContinuation<Void, Error>] = [:]
     private var directory: URL?
     private var invalidated = false
+    private var invocationID: UUID?
 
     private struct Configuration: Decodable {
         var appId: String?; var appVersion: String?; var appBuild: String?
         var context: [String: JSONValue]?
         var screenshotEnabled: Bool?; var shakeEnabled: Bool?
+        var remoteConfiguration: Service?
+    }
+    private struct Service: Decodable {
+        let baseUrl: URL; let projectId: String; let triggerId: String; let publishableKey: String
+        let timeoutMs: Double?
+        func configuration() throws -> FeedbackDeliveryConfiguration {
+            try .init(baseURL: baseUrl, projectID: projectId, triggerID: triggerId, publishableKey: publishableKey,
+                      requestTimeout: (timeoutMs ?? 30_000) / 1_000)
+        }
     }
     private struct OpenOptions: Decodable {
         var context: [String: JSONValue]?
         var screenshotEnabled: Bool?
+    }
+    private struct InvocationOptions: Decodable {
+        let data: FeedbackPayload
+        let context: [String: JSONValue]?
+        let screenshotEnabled: Bool?
+        let reportId: String?
+    }
+
+    @objc(invoke:resolve:reject:)
+    public func invoke(_ json: String, resolve: @escaping (Any?) -> Void, reject: @escaping (String, String, NSError?) -> Void) {
+        do {
+            let client = try requireClient()
+            guard json.utf8.count <= 128 * 1024 else { throw error("Trigger input is too large.") }
+            let options = try JSONDecoder().decode(InvocationOptions.self, from: Data(json.utf8))
+            guard invocationID == nil else { throw error("A trigger invocation is already in progress.") }
+            let id = UUID()
+            invocationID = id
+            Task { [weak self, weak client] in
+                guard let self, let client else { reject("E_INVOKE", "Trigger invocation was cancelled.", nil); return }
+                defer { if self.invocationID == id { self.invocationID = nil } }
+                do {
+                    guard self.invocationID == id else { throw CancellationError() }
+                    let result = try await client.invoke(payload: options.data, from: Self.hostWindow()?.rootViewController,
+                        options: .init(context: options.context, screenshotEnabled: options.screenshotEnabled, reportID: options.reportId))
+                    guard !self.invalidated, self.client === client, self.invocationID == id else { throw CancellationError() }
+                    resolve(String(decoding: try JSONEncoder().encode(result), as: UTF8.self))
+                } catch let failure as FeedbackInvocationError {
+                    let result = ["status": "failed", "reportId": failure.reportID]
+                    if let data = try? JSONEncoder().encode(result) { resolve(String(decoding: data, as: UTF8.self)) }
+                    else { reject("E_INVOKE", "Trigger invocation could not complete.", nil) }
+                } catch { reject("E_INVOKE", "Trigger invocation could not complete.", nil) }
+            }
+        } catch { reject("E_INVOKE", "Invalid trigger invocation.", nil) }
     }
 
     @objc(initialize:resolve:reject:)
@@ -33,7 +76,8 @@ public final class FeedbackSDKBridge: NSObject {
             let configuration = FeedbackConfiguration(appID: options.appId, appVersion: options.appVersion,
                 appBuild: options.appBuild, screenshotEnabled: options.screenshotEnabled ?? true,
                 shakeEnabled: options.shakeEnabled ?? false, sdkPlatform: .reactNative)
-            let client = FeedbackClient(configuration: configuration) { [weak self] report in
+            let source = try options.remoteConfiguration?.configuration()
+            let client = FeedbackClient(configuration: configuration, remoteConfiguration: source) { [weak self] report in
                 guard let self else { throw CancellationError() }
                 try await self.requestSubmission(report)
             }
@@ -41,7 +85,29 @@ public final class FeedbackSDKBridge: NSObject {
             client.didClose = { [weak self] in self?.cancelAll(); self?.cleanFiles() }
             self.client = client
             Self.active = self
-            resolve(nil)
+            guard source != nil else { resolve(nil); return }
+            Task { [weak self, weak client] in
+                guard let self, let client else { reject("E_CONFIG", "Feedback initialization was cancelled.", nil); return }
+                do {
+                    try await client.refreshConfiguration()
+                    guard !self.invalidated, self.client === client else { throw CancellationError() }
+                    resolve(nil)
+                } catch {
+                    if self.client === client { self.reset() }
+                    reject("E_CONFIG", "Could not load feedback configuration. Please try again.", nil)
+                }
+            }
+        } catch { reject("E_CONFIG", error.localizedDescription, error as NSError) }
+    }
+
+    @objc(refreshConfiguration:reject:)
+    public func refreshConfiguration(_ resolve: @escaping (Any?) -> Void, reject: @escaping (String, String, NSError?) -> Void) {
+        do {
+            let client = try requireClient()
+            Task {
+                do { try await client.refreshConfiguration(); resolve(nil) }
+                catch { reject("E_CONFIG", "Could not load feedback configuration. Please try again.", nil) }
+            }
         } catch { reject("E_CONFIG", error.localizedDescription, error as NSError) }
     }
 
@@ -63,6 +129,7 @@ public final class FeedbackSDKBridge: NSObject {
 
     @objc(close:reject:)
     public func close(_ resolve: @escaping (Any?) -> Void, reject: @escaping (String, String, NSError?) -> Void) {
+        invocationID = nil
         client?.close(); cancelAll(); cleanFiles(); resolve(nil)
     }
     @objc(replaceContext:resolve:reject:)
@@ -110,6 +177,7 @@ public final class FeedbackSDKBridge: NSObject {
     }
 
     private func reset() {
+        invocationID = nil
         client?.destroy(); client = nil
         cancelAll(); cleanFiles()
         if Self.active === self { Self.active = nil }

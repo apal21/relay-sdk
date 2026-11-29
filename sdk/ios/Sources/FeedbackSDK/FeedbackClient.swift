@@ -13,21 +13,61 @@ public final class FeedbackClient {
     private var destroyed = false
     private var dismissing = false
     private var lastShake: Date?
+    private let remoteConfiguration: FeedbackDeliveryConfiguration?
+    private var runtime: FeedbackRuntimeConfiguration?
+    private var configurationTask: Task<Void, Error>?
+    private var shakeAllowed = true
+    private var invocation: TriggerInvocation?
     var didClose: (() -> Void)?
 
-    public init(configuration: FeedbackConfiguration = .init(), onSubmit: @escaping SubmissionHandler) {
+    public init(configuration: FeedbackConfiguration = .init(), remoteConfiguration: FeedbackDeliveryConfiguration? = nil,
+                onSubmit: @escaping SubmissionHandler) {
         self.configuration = configuration
+        self.remoteConfiguration = remoteConfiguration
         self.onSubmit = onSubmit
+        if remoteConfiguration != nil {
+            Task { [weak self] in try? await self?.refreshConfiguration() }
+        }
     }
 
     /// Choose built-in HTTP delivery instead of supplying a custom submission callback.
     public convenience init(configuration: FeedbackConfiguration = .init(), delivery: FeedbackDeliveryConfiguration) {
         let sender = FeedbackDelivery(configuration: delivery)
-        self.init(configuration: configuration) { report in try await sender.submit(report) }
+        self.init(configuration: configuration, remoteConfiguration: delivery) { report in try await sender.submit(report) }
     }
 
     public var isOpen: Bool { draft != nil }
     public var isDestroyed: Bool { destroyed }
+
+    /// Initialization loads automatically. Await this to observe failures or reload settings.
+    public func refreshConfiguration() async throws {
+        guard !destroyed else { throw CancellationError() }
+        guard let source = remoteConfiguration else { return }
+        if let pending = configurationTask { return try await pending.value }
+        let task = Task { [weak self] in
+            let settings = try await FeedbackDelivery(configuration: source).loadConfiguration()
+            try Task.checkCancellation()
+            guard let self, !self.destroyed else { throw CancellationError() }
+            let previouslyLoaded = self.runtime != nil
+            let changedType = previouslyLoaded && self.runtime?.type != settings.type
+            self.runtime = settings
+            if changedType || (!settings.enabled && previouslyLoaded) { self.close() }
+            else if !settings.screenshotEnabled { self.removeScreenshot() }
+            try Task.checkCancellation()
+        }
+        configurationTask = task
+        defer { configurationTask = nil }
+        try await task.value
+    }
+
+    private var screenshotEnabled: Bool {
+        configuration.screenshotEnabled && (remoteConfiguration == nil || runtime?.screenshotEnabled == true)
+    }
+
+    private func removeScreenshot() {
+        invocation?.captureAllowed = false
+        draft?.captureAllowed = false; draft?.screenshot = nil; controller?.releaseScreenshot()
+    }
 
     /// Context is copied by value and validated before installation. This replaces, rather than merges.
     public func setContext(_ context: [String: JSONValue]) throws {
@@ -38,13 +78,27 @@ public final class FeedbackClient {
     public func clearContext() { context = [:] }
     public func setScreenshotEnabled(_ enabled: Bool) {
         configuration.screenshotEnabled = enabled
-        if !enabled { draft?.captureAllowed = false; draft?.screenshot = nil; controller?.releaseScreenshot() }
+        if !enabled { removeScreenshot() }
     }
-    public func setShakeEnabled(_ enabled: Bool) { configuration.shakeEnabled = enabled }
+    public func setShakeEnabled(_ enabled: Bool) {
+        if remoteConfiguration == nil { configuration.shakeEnabled = enabled }
+        else { shakeAllowed = enabled }
+    }
 
     @discardableResult
     public func open(from presenter: UIViewController, options: FeedbackOpenOptions = .init()) -> FeedbackOpenResult {
+        presentForm(from: presenter, options: options)
+    }
+
+    private func presentForm(from presenter: UIViewController, options: FeedbackOpenOptions, data: FeedbackPayload? = nil,
+                             reportID: String? = nil, date: Date = Date(), device: [String: JSONValue]? = nil) -> FeedbackOpenResult {
         guard !destroyed else { return .destroyed }
+        guard invocation == nil else { return .unavailable("A trigger invocation is already in progress.") }
+        if remoteConfiguration != nil {
+            guard let runtime else { return .unavailable("Feedback configuration is not loaded. Await refreshConfiguration() and try again.") }
+            guard runtime.enabled else { return .unavailable("Feedback is disabled by the service.") }
+            guard runtime.type == .form else { return .unavailable("Use invoke(data) for an event trigger.") }
+        }
         guard draft == nil else { return .alreadyOpen }
         guard !dismissing else { return .unavailable("Feedback is still dismissing. Try after the transition completes.") }
         guard let window = presenter.viewIfLoaded?.window,
@@ -63,8 +117,7 @@ public final class FeedbackClient {
         guard (try? JSONEncoder().encode(snapshotContext)) != nil else {
             return .unavailable("Context must contain finite JSON values.")
         }
-        let id = UUID().uuidString
-        let date = Date()
+        let id = reportID ?? UUID().uuidString
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         let app = FeedbackApp(id: configuration.appID ?? Bundle.main.bundleIdentifier ?? "unknown",
@@ -73,17 +126,18 @@ public final class FeedbackClient {
         draft = FeedbackDraft(id: id, invokedAt: formatter.string(from: date), trigger: options.trigger,
                               app: app, sdk: .init(platform: configuration.sdkPlatform),
                               device: [:], context: snapshotContext)
-        let device = Diagnostics.snapshot(window: window, hostView: visible.viewIfLoaded)
-        if draft?.id == id { draft?.device = device }
+        draft?.data = data
+        let snapshot = device ?? Diagnostics.snapshot(window: window, hostView: visible.viewIfLoaded)
+        if draft?.id == id { draft?.device = snapshot }
         var screenshot: FeedbackScreenshot?
         if draft?.id == id, draft?.captureAllowed == true,
-           configuration.screenshotEnabled && options.screenshotEnabled != false {
+           screenshotEnabled && options.screenshotEnabled != false {
             screenshot = ScreenshotCapture.capture(window: window, deadline: date.addingTimeInterval(5))
         }
         guard draft?.id == id else {
             return destroyed ? .destroyed : .unavailable("Feedback opening was canceled.")
         }
-        if configuration.screenshotEnabled, draft?.captureAllowed == true { draft?.screenshot = screenshot }
+        if screenshotEnabled, draft?.captureAllowed == true { draft?.screenshot = screenshot }
         diagnosticsTask = Task { await Diagnostics.networkSnapshot() }
         let form = FeedbackViewController(screenshot: draft?.screenshot)
         form.onClose = { [weak self] in self?.close() }
@@ -102,8 +156,91 @@ public final class FeedbackClient {
         return .presented
     }
 
+    public func invoke(_ value: Any? = nil, from presenter: UIViewController? = nil,
+                       options: FeedbackInvocationOptions = .init()) async throws -> FeedbackInvocationResult {
+        try await performInvocation(from: presenter, options: options) { FeedbackPayload.snapshot(value) }
+    }
+
+    /// The bridge supplies an already-normalized payload so images and live objects never cross it.
+    public func invoke(payload: FeedbackPayload, from presenter: UIViewController? = nil,
+                       options: FeedbackInvocationOptions = .init()) async throws -> FeedbackInvocationResult {
+        try await performInvocation(from: presenter, options: options) { payload }
+    }
+
+    private func performInvocation(from presenter: UIViewController?, options: FeedbackInvocationOptions,
+                                   makePayload: () -> FeedbackPayload) async throws -> FeedbackInvocationResult {
+        try Task.checkCancellation()
+        guard !destroyed else { throw CancellationError() }
+        guard invocation == nil else { throw invocationError("A trigger invocation is already in progress.") }
+        if draft != nil { return .init(status: .alreadyOpen, reportID: nil) }
+        // Error formatting and diagnostics can reenter the client.
+        let operation = TriggerInvocation(captureAllowed: configuration.screenshotEnabled && options.screenshotEnabled != false)
+        invocation = operation
+        defer { if invocation === operation { invocation = nil } }
+        let payload = makePayload()
+        guard try JSONEncoder().encode(payload).count <= 32 * 1024 else { throw invocationError("Normalized payload exceeds 32 KiB.") }
+        let reportID = options.reportID ?? UUID().uuidString
+        guard UUID(uuidString: reportID) != nil else { throw invocationError("reportId must be a UUID.") }
+        let snapshotContext = options.context ?? context
+        _ = try JSONEncoder().encode(snapshotContext)
+        let date = Date()
+        var device = Diagnostics.snapshot(window: presenter?.viewIfLoaded?.window, hostView: presenter?.viewIfLoaded)
+        let task = Task { [weak self, weak presenter] () throws -> FeedbackInvocationResult in
+            guard let self else { throw CancellationError() }
+            if self.remoteConfiguration != nil, self.runtime == nil { try await self.refreshConfiguration() }
+            try Task.checkCancellation()
+            guard !self.destroyed, self.invocation === operation else { throw CancellationError() }
+            guard self.runtime?.enabled != false else { throw self.invocationError("The trigger is disabled by the service.") }
+            if self.runtime?.type != .event {
+                self.invocation = nil
+                guard let presenter else { throw self.invocationError("A foreground presenter is required for form triggers.") }
+                let result = self.presentForm(from: presenter, options: .init(context: snapshotContext, screenshotEnabled: operation.captureAllowed && options.screenshotEnabled != false),
+                                              data: payload, reportID: reportID, date: date, device: device)
+                switch result {
+                case .presented: return .init(status: .presented, reportID: nil)
+                case .alreadyOpen: return .init(status: .alreadyOpen, reportID: nil)
+                case .destroyed: throw CancellationError()
+                case .unavailable(let message): throw self.invocationError(message)
+                }
+            }
+            do {
+                operation.captureAllowed = operation.captureAllowed && self.screenshotEnabled && options.screenshotEnabled != false
+                var screenshot: FeedbackScreenshot?
+                if operation.captureAllowed, !self.dismissing, let presenter,
+                   !(Self.visiblePresenter(from: presenter) is FeedbackViewController), let window = presenter.viewIfLoaded?.window,
+                   window.windowScene?.activationState == .foregroundActive, !window.isHidden {
+                    screenshot = ScreenshotCapture.capture(window: window, deadline: Date().addingTimeInterval(5))
+                }
+                if let network = await Diagnostics.networkSnapshot() { device.merge(network) { _, snapshot in snapshot } }
+                try Task.checkCancellation()
+                guard self.invocation === operation, !self.destroyed, let handler = self.onSubmit else { throw CancellationError() }
+                let formatter = ISO8601DateFormatter(); formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+                let app = FeedbackApp(id: self.configuration.appID ?? Bundle.main.bundleIdentifier ?? "unknown",
+                    version: self.configuration.appVersion ?? Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
+                    build: self.configuration.appBuild ?? Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String)
+                let report = FeedbackReport(id: reportID, invokedAt: formatter.string(from: date), trigger: .code, message: "", app: app,
+                    sdk: .init(platform: self.configuration.sdkPlatform), device: device, context: snapshotContext,
+                    screenshot: operation.captureAllowed ? screenshot : nil, type: .event, data: payload)
+                try await handler(report)
+                try Task.checkCancellation()
+                guard self.invocation === operation, !self.destroyed else { throw CancellationError() }
+                return .init(status: .submitted, reportID: reportID)
+            } catch {
+                if Task.isCancelled { throw CancellationError() }
+                throw FeedbackInvocationError(reportID: reportID)
+            }
+        }
+        operation.task = task
+        return try await withTaskCancellationHandler(operation: { try await task.value }, onCancel: { task.cancel() })
+    }
+
+    private func invocationError(_ message: String) -> NSError {
+        NSError(domain: "FeedbackSDK", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
+    }
+
     /// Close always remains available, including while the host callback is suspended.
     public func close() {
+        invocation?.task?.cancel(); invocation = nil
         guard draft != nil else { return }
         let form = controller
         clearDraft()
@@ -116,6 +253,7 @@ public final class FeedbackClient {
 
     public func destroy() {
         destroyed = true
+        configurationTask?.cancel(); configurationTask = nil
         close()
         onSubmit = nil
         context = [:]
@@ -125,7 +263,8 @@ public final class FeedbackClient {
 
     /// Call this from your host's UIKit motionEnded hook. It never replaces a window or responder.
     public func handleShake(in window: UIWindow) {
-        guard !destroyed, configuration.shakeEnabled, draft == nil,
+        let enabled = remoteConfiguration == nil ? configuration.shakeEnabled : runtime?.type == .form && runtime?.enabled == true && runtime?.shakeEnabled == true && shakeAllowed
+        guard !destroyed, enabled, draft == nil, invocation == nil,
               window.windowScene?.activationState == .foregroundActive,
               let presenter = window.rootViewController else { return }
         let now = Date()
@@ -203,9 +342,19 @@ struct FeedbackDraft {
     var device: [String: JSONValue]
     let context: [String: JSONValue]
     var screenshot: FeedbackScreenshot?
+    var data: FeedbackPayload?
 
     func report(message: String) -> FeedbackReport {
         .init(id: id, invokedAt: invokedAt, trigger: trigger, message: message, app: app, sdk: sdk,
-              device: device, context: context, screenshot: screenshot)
+              device: device, context: context, screenshot: screenshot, data: data)
     }
+}
+
+@MainActor
+private final class TriggerInvocation {
+    // Disabling capture is permanent for this invocation, including while settings load.
+    var captureAllowed: Bool
+    var task: Task<FeedbackInvocationResult, Error>?
+
+    init(captureAllowed: Bool) { self.captureAllowed = captureAllowed }
 }

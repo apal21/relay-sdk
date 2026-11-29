@@ -1,10 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createDelivery, ScreenshotTooLargeError } from "../src/delivery";
+import { configurationLoader, createDelivery, ScreenshotTooLargeError } from "../src/delivery";
 import { createFeedback } from "../src/index";
 import type { FeedbackDelivery, FeedbackReport } from "../src/types";
 
-const configuration: FeedbackDelivery = { baseUrl: "https://api.example.test/", projectId: "project", formId: "form", publishableKey: "pk_example" };
+const configuration: FeedbackDelivery = { baseUrl: "https://api.example.test/", projectId: "project", triggerId: "form", publishableKey: "pk_example" };
 const report = (): FeedbackReport => ({
+  type: "form",
   id: "c546c5e0-8145-44a9-80e6-cd3c25aebbe3", invokedAt: "2026-11-28T00:00:00Z", trigger: "code", message: "Broken button",
   app: { id: "example.app" }, sdk: { name: "@feedback-sdk/web", version: "0.1.0", platform: "web" },
   device: { viewport: { width: 200, height: 100, scale: 1, orientation: "landscape" } }, context: { userId: "synthetic" },
@@ -17,13 +18,37 @@ const withImage = (): FeedbackReport => ({ ...report(), screenshot: { blob: new 
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
 
 describe("built-in delivery", () => {
+  it("rejects oversized or invalid configuration JSON", async () => {
+    const fetcher = vi.fn().mockResolvedValueOnce(new Response(" ".repeat(16 * 1024 + 1))).mockResolvedValueOnce(new Response("not JSON"));
+    vi.stubGlobal("fetch", fetcher);
+    const load = configurationLoader(configuration);
+    await expect(load(signal())).rejects.toThrow(/16 KiB/);
+    await expect(load(signal())).rejects.toThrow();
+  });
+
+  it("configuration timeouts cover the response body and cancel owned work", async () => {
+    vi.useFakeTimers();
+    let requestSignal: AbortSignal | undefined;
+    vi.stubGlobal("fetch", vi.fn(async (_url: unknown, init: RequestInit) => {
+      requestSignal = init.signal as AbortSignal;
+      return { ok: true, text: () => new Promise((_resolve, reject) => {
+        requestSignal!.addEventListener("abort", () => reject(requestSignal!.reason), { once: true });
+      }) } as Response;
+    }));
+    const controller = new AbortController();
+    const pending = configurationLoader({ ...configuration, timeoutMs: 20 })(controller.signal);
+    const rejected = expect(pending).rejects.toThrow(/timed out/);
+    await vi.advanceTimersByTimeAsync(20); await rejected;
+    expect(requestSignal?.aborted).toBe(true); expect(controller.signal.aborted).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+  });
   it("requires exactly one delivery mode and validates configuration before networking", () => {
     const fetcher = vi.fn(); vi.stubGlobal("fetch", fetcher);
     expect(() => createFeedback({ appId: "app" } as never)).toThrow(/exactly one/);
     expect(() => createFeedback({ appId: "app", delivery: configuration, onSubmit: async () => {} } as never)).toThrow(/exactly one/);
     for (const change of [
       { baseUrl: "file:///tmp" }, { baseUrl: "https://user:password@example.test" }, { baseUrl: "https://example.test/?token=x" },
-      { baseUrl: "https://example.test/#fragment" }, { projectId: "" }, { formId: " " }, { publishableKey: "key\r\nInjected: yes" }, { timeoutMs: 0 }, { timeoutMs: Infinity },
+      { baseUrl: "https://example.test/#fragment" }, { projectId: "" }, { triggerId: " " }, { publishableKey: "key\r\nInjected: yes" }, { timeoutMs: 0 }, { timeoutMs: Infinity },
     ]) expect(() => createDelivery({ ...configuration, ...change })).toThrow();
     expect(fetcher).not.toHaveBeenCalled();
   });
@@ -34,7 +59,7 @@ describe("built-in delivery", () => {
     await createDelivery(configuration)(report(), { signal: cancellation });
     expect(fetcher).toHaveBeenCalledTimes(1);
     const [url, init] = fetcher.mock.calls[0]!;
-    expect(url).toBe("https://api.example.test/v1/sdk/projects/project/forms/form/events");
+    expect(url).toBe("https://api.example.test/v1/sdk/projects/project/triggers/form");
     expect(init).toMatchObject({ method: "POST", credentials: "omit", redirect: "error", headers: { "X-Feedback-Key": "pk_example", "Content-Type": "application/json" } });
     expect(JSON.parse(init.body)).toEqual(report());
   });
@@ -68,7 +93,7 @@ describe("built-in delivery", () => {
     const fetcher = vi.fn().mockResolvedValueOnce(response(ticket)).mockResolvedValueOnce(response({}, false)); vi.stubGlobal("fetch", fetcher);
     await expect(createDelivery(configuration)(withImage(), { signal: signal() })).rejects.toThrow();
     expect(fetcher).toHaveBeenCalledTimes(2);
-    expect(fetcher.mock.calls.some(([url]) => String(url).endsWith("/events"))).toBe(false);
+    expect(fetcher.mock.calls.some(([url]) => String(url).endsWith("/triggers/form"))).toBe(false);
   });
 
   it("retries with the same report ID after a lost final response, accepting the server receipt", async () => {

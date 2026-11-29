@@ -3,8 +3,9 @@ import { test, type TestContext } from 'node:test';
 import { createDelivery, ScreenshotTooLargeError } from '../src/delivery';
 import type { FeedbackDelivery, FeedbackReport } from '../src/types';
 
-const configuration: FeedbackDelivery = { baseUrl: 'https://api.example.test/', projectId: 'project', formId: 'form', publishableKey: 'pk_example' };
+const configuration: FeedbackDelivery = { baseUrl: 'https://api.example.test/', projectId: 'project', triggerId: 'form', publishableKey: 'pk_example' };
 const report = (): FeedbackReport => ({
+  type: 'form',
   id: 'c546c5e0-8145-44a9-80e6-cd3c25aebbe3', invokedAt: '2026-11-28T00:00:00Z', trigger: 'code', message: 'Broken button',
   app: { id: 'example.app' }, sdk: { name: 'feedback-react-native', version: '0.1.0', platform: 'react-native' }, device: {}, context: {},
 });
@@ -38,7 +39,7 @@ test('text-only delivery uses one API request and omits transport-only image dat
   const cancellation = signal();
   await createDelivery(configuration)(report(), { signal: cancellation });
   assert.equal(calls.length, 1);
-  assert.equal(calls[0].url, 'https://api.example.test/v1/sdk/projects/project/forms/form/events');
+  assert.equal(calls[0].url, 'https://api.example.test/v1/sdk/projects/project/triggers/form');
   assert.deepEqual(JSON.parse(calls[0].init.body as string), report());
   assert.deepEqual(calls[0].init.headers, { 'Content-Type': 'application/json', 'X-Feedback-Key': 'pk_example' });
   assert.equal(calls[0].init.credentials, 'omit');
@@ -109,7 +110,7 @@ test('cancellation prevents follow-up requests even if a mock network resolves a
 
 test('configuration and malformed responses fail without false successful acknowledgement', async t => {
   const calls = network(t, [response({ ...ticket, fields: { policy: 42 } }), response(receipt('another-report'))]);
-  for (const change of [{ baseUrl: 'file:///private' }, { baseUrl: 'https://user:pass@example.test' }, { baseUrl: 'https://api.example.test/?key=x' }, { formId: '' }, { publishableKey: 'bad\nkey' }, { timeoutMs: 0 }, { timeoutMs: Infinity }]) {
+  for (const change of [{ baseUrl: 'file:///private' }, { baseUrl: 'https://user:pass@example.test' }, { baseUrl: 'https://api.example.test/?key=x' }, { triggerId: '' }, { publishableKey: 'bad\nkey' }, { timeoutMs: 0 }, { timeoutMs: Infinity }]) {
     assert.throws(() => createDelivery({ ...configuration, ...change }));
   }
   await assert.rejects(createDelivery(configuration)(imageReport(), { signal: signal() }), /upload field/);

@@ -4,29 +4,31 @@ import os
 
 @MainActor
 enum Diagnostics {
-    static func snapshot(window: UIWindow, hostView: UIView? = nil) -> [String: JSONValue] {
+    static func snapshot(window: UIWindow? = nil, hostView: UIView? = nil) -> [String: JSONValue] {
         let device = UIDevice.current
         let process = ProcessInfo.processInfo
         let view = hostView ?? window
-        let traits = view.traitCollection
-        let bounds = window.bounds
+        let traits = view?.traitCollection ?? UITraitCollection.current
         let maximumJSONInteger: Double = 9_007_199_254_740_991
         var result: [String: JSONValue] = [
             "osName": .string(device.systemName), "osVersion": .string(device.systemVersion),
             "model": .string(device.model), "manufacturer": .string("Apple"),
-            "language": .string(Locale.preferredLanguages.first ?? Locale.current.identifier),
-            "viewport": .object(["width": .number(Double(bounds.width)),
+            "language": .string(Locale.preferredLanguages.first ?? Locale.current.identifier)
+        ]
+        if let window {
+            let bounds = window.bounds
+            result["viewport"] = .object(["width": .number(Double(bounds.width)),
                                   "height": .number(Double(bounds.height)),
                                   "scale": .number(Double(window.screen.scale)),
                                   "orientation": .string(bounds.width > bounds.height ? "landscape" : "portrait")])
-        ]
-        let numbers: [(String, Double)] = [
+        }
+        var numbers: [(String, Double)] = [
             ("memoryTotalBytes", Double(process.physicalMemory)),
-            ("processorCount", Double(process.activeProcessorCount)),
-            ("displayWidthPixels", Double(window.screen.nativeBounds.width)),
-            ("displayHeightPixels", Double(window.screen.nativeBounds.height)),
-            ("displayMaxFramesPerSecond", Double(window.screen.maximumFramesPerSecond))
+            ("processorCount", Double(process.activeProcessorCount))
         ]
+        if let screen = window?.screen {
+            numbers += [("displayWidthPixels", Double(screen.nativeBounds.width)), ("displayHeightPixels", Double(screen.nativeBounds.height)), ("displayMaxFramesPerSecond", Double(screen.maximumFramesPerSecond))]
+        }
         for (key, value) in numbers where value.isFinite && value > 0 && value <= maximumJSONInteger && value.rounded(.towardZero) == value {
             result[key] = .number(value)
         }
@@ -46,7 +48,7 @@ enum Diagnostics {
         case .dark: result["appearance"] = .string("dark")
         default: break
         }
-        switch view.effectiveUserInterfaceLayoutDirection {
+        switch view?.effectiveUserInterfaceLayoutDirection {
         case .leftToRight: result["layoutDirection"] = .string("ltr")
         case .rightToLeft: result["layoutDirection"] = .string("rtl")
         @unknown default: break
@@ -55,8 +57,7 @@ enum Diagnostics {
         if category != .unspecified, !category.rawValue.isEmpty {
             result["contentSizeCategory"] = .string(category.rawValue)
         }
-        let insets = view.safeAreaInsets
-        if [insets.top, insets.right, insets.bottom, insets.left].allSatisfy({ $0.isFinite && $0 >= 0 && Double($0) <= maximumJSONInteger }) {
+        if let insets = view?.safeAreaInsets, [insets.top, insets.right, insets.bottom, insets.left].allSatisfy({ $0.isFinite && $0 >= 0 && Double($0) <= maximumJSONInteger }) {
             result["safeAreaInsets"] = .object(["top": .number(Double(insets.top)), "right": .number(Double(insets.right)),
                                                 "bottom": .number(Double(insets.bottom)), "left": .number(Double(insets.left))])
         }

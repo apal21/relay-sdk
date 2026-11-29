@@ -11,8 +11,12 @@ import com.facebook.react.module.annotations.ReactModule
 import dev.feedback.sdk.FeedbackClient
 import dev.feedback.sdk.FeedbackCompletion
 import dev.feedback.sdk.FeedbackConfiguration
+import dev.feedback.sdk.FeedbackDeliveryConfiguration
 import dev.feedback.sdk.FeedbackOpenOptions
 import dev.feedback.sdk.FeedbackReport
+import dev.feedback.sdk.FeedbackPayload
+import dev.feedback.sdk.FeedbackInvocationOptions
+import dev.feedback.sdk.FeedbackInvocationException
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -33,14 +37,30 @@ class FeedbackSDKModule(private val context: ReactApplicationContext) : NativeFe
     override fun initialize(configJson: String, promise: Promise) = onMain(promise) {
         check(client == null) { "Feedback is already initialized. Call shutdown first." }
         val options = JSONObject(configJson)
+        val source = options.optJSONObject("remoteConfiguration")?.let {
+            val timeout = it.optInt("timeoutMs", 30_000)
+            FeedbackDeliveryConfiguration(it.getString("baseUrl"), it.getString("projectId"), it.getString("triggerId"), it.getString("publishableKey"), timeout, timeout)
+        }
         client = FeedbackClient(context.applicationContext as Application, FeedbackConfiguration(
             appId = options.stringOrNull("appId"), appVersion = options.stringOrNull("appVersion"),
             appBuild = options.stringOrNull("appBuild"), context = options.optJSONObject("context")?.toMap() ?: emptyMap(),
             screenshotEnabled = options.optBoolean("screenshotEnabled", true),
             shakeEnabled = options.optBoolean("shakeEnabled", false), sdkPlatform = "react-native",
-        ), ::submit)
+        ), remoteConfiguration = source, onSubmit = ::submit)
         context.currentActivity?.let { client?.setHostActivity(it) }
-        promise.resolve(null)
+        val current = requireClient()
+        current.refreshConfiguration { result ->
+            if (invalidated || client !== current) promise.reject("E_CONFIG", "Feedback initialization was cancelled.")
+            else result.fold({ promise.resolve(null) }, {
+                destroyClient(); promise.reject("E_CONFIG", "Could not load feedback configuration. Please try again.")
+            })
+        }
+    }
+
+    override fun refreshConfiguration(promise: Promise) = onMain(promise) {
+        requireClient().refreshConfiguration { result ->
+            result.fold({ promise.resolve(null) }, { promise.reject("E_CONFIG", "Could not load feedback configuration. Please try again.") })
+        }
     }
 
     override fun open(optionsJson: String, promise: Promise) = onMain(promise) {
@@ -53,6 +73,20 @@ class FeedbackSDKModule(private val context: ReactApplicationContext) : NativeFe
             screenshotEnabled = options.optBoolean("screenshotEnabled", true),
         )) { result ->
             result.fold({ promise.resolve(if (wasOpen) "alreadyOpen" else "presented") }, { promise.reject("E_PRESENT", it.message, it) })
+        }
+    }
+    override fun invoke(optionsJson: String, promise: Promise) = onMain(promise) {
+        require(optionsJson.length <= 128 * 1024) { "Trigger input is too large." }
+        val options = JSONObject(optionsJson)
+        val current = requireClient()
+        current.invokePayload(FeedbackPayload.fromJson(options.getJSONObject("data")), context.currentActivity,
+            FeedbackInvocationOptions(options.optJSONObject("context")?.toMap(), options.optBoolean("screenshotEnabled", true), options.stringOrNull("reportId"))) { result ->
+            result.fold({ value ->
+                promise.resolve(JSONObject().put("status", value.status).apply { value.reportId?.let { put("reportId", it) } }.toString())
+            }, { failure ->
+                if (failure is FeedbackInvocationException) promise.resolve(JSONObject().put("status", "failed").put("reportId", failure.reportId).put("message", failure.message).toString())
+                else promise.reject("E_INVOKE", "Trigger invocation could not complete.")
+            })
         }
     }
     override fun close(promise: Promise) = onMain(promise) { client?.close(); cancelAll(); promise.resolve(null) }

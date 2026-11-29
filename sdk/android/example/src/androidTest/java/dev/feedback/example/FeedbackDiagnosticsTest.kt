@@ -27,7 +27,7 @@ class FeedbackDiagnosticsTest {
     // adding test hooks or a second instrumentation dependency to the library.
     private val collector = Class.forName("dev.feedback.sdk.AndroidDiagnostics")
     private val instance = collector.getField("INSTANCE").get(null)
-    private val collect = collector.getMethod("collect", Activity::class.java)
+    private val collect = collector.getMethod("collect", android.content.Context::class.java)
     private val instrumentation get() = InstrumentationRegistry.getInstrumentation()
 
     @Suppress("UNCHECKED_CAST")

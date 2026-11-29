@@ -4,24 +4,24 @@ import Foundation
 public struct FeedbackDeliveryConfiguration: Sendable {
     public let baseURL: URL
     public let projectID: String
-    public let formID: String
+    public let triggerID: String
     public let publishableKey: String
     public let requestTimeout: TimeInterval
 
-    public init(baseURL: URL, projectID: String, formID: String, publishableKey: String,
+    public init(baseURL: URL, projectID: String, triggerID: String, publishableKey: String,
                 requestTimeout: TimeInterval = 30) throws {
         guard let components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false),
               ["http", "https"].contains(components.scheme?.lowercased() ?? ""),
               components.host?.isEmpty == false, components.user == nil, components.password == nil,
               components.query == nil, components.fragment == nil,
               !projectID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              !formID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !triggerID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               !publishableKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               publishableKey.rangeOfCharacter(from: .controlCharacters) == nil,
               requestTimeout.isFinite, requestTimeout > 0 else {
             throw FeedbackDeliveryError.invalidConfiguration
         }
-        self.baseURL = baseURL; self.projectID = projectID; self.formID = formID
+        self.baseURL = baseURL; self.projectID = projectID; self.triggerID = triggerID
         self.publishableKey = publishableKey; self.requestTimeout = requestTimeout
     }
 
@@ -31,10 +31,10 @@ public struct FeedbackDeliveryConfiguration: Sendable {
         while path.hasSuffix("/") { path.removeLast() }
         let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
         guard let project = projectID.addingPercentEncoding(withAllowedCharacters: allowed),
-              let form = formID.addingPercentEncoding(withAllowedCharacters: allowed) else {
+              let trigger = triggerID.addingPercentEncoding(withAllowedCharacters: allowed) else {
             throw FeedbackDeliveryError.invalidConfiguration
         }
-        components.percentEncodedPath = "\(path)/v1/sdk/projects/\(project)/forms/\(form)/\(action)"
+        components.percentEncodedPath = "\(path)/v1/sdk/projects/\(project)/triggers/\(trigger)" + (action.isEmpty ? "" : "/\(action)")
         guard let url = components.url else { throw FeedbackDeliveryError.invalidConfiguration }
         return url
     }
@@ -45,7 +45,7 @@ enum FeedbackDeliveryError: Error, LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .invalidConfiguration: return "Provide a valid feedback delivery URL, project, form, key and positive timeout."
+        case .invalidConfiguration: return "Provide a valid feedback delivery URL, project, trigger, key and positive timeout."
         case .invalidResponse: return "Feedback delivery received an invalid response."
         case .screenshotTooLarge: return "Screenshot exceeds 8 MiB. Remove it and try again."
         case .rejected(let status): return "Feedback delivery failed (HTTP \(status))."
@@ -57,6 +57,18 @@ enum FeedbackDeliveryError: Error, LocalizedError {
 /// and URLSession cancels its network request. No application-level retries are performed.
 struct FeedbackDelivery {
     let configuration: FeedbackDeliveryConfiguration
+
+    func loadConfiguration(session suppliedSession: URLSession? = nil) async throws -> FeedbackRuntimeConfiguration {
+        let session = suppliedSession ?? makeSession()
+        defer { if suppliedSession == nil { session.invalidateAndCancel() } }
+        var request = URLRequest(url: try configuration.endpoint(""), timeoutInterval: configuration.requestTimeout)
+        request.setValue(configuration.publishableKey, forHTTPHeaderField: "X-Feedback-Key")
+        let data = try await send(request, session: session)
+        guard data.count <= 16 * 1024 else { throw FeedbackDeliveryError.invalidResponse }
+        let value = try JSONDecoder().decode(FeedbackRuntimeConfiguration.self, from: data)
+        guard value.schemaVersion == 1 else { throw FeedbackDeliveryError.invalidResponse }
+        return value
+    }
 
     func submit(_ report: FeedbackReport, session suppliedSession: URLSession? = nil) async throws {
         try Task.checkCancellation()
@@ -98,7 +110,7 @@ struct FeedbackDelivery {
         var metadata = try JSONSerialization.jsonObject(with: report.metadataJSONData()) as! [String: Any]
         if let uploadID { metadata["uploadId"] = uploadID }
         let body = try JSONSerialization.data(withJSONObject: metadata)
-        let data = try await send(apiRequest("events", body: body), session: session)
+        let data = try await send(apiRequest("", body: body), session: session)
         try validateReceipt(decodeResponse(data).receipt, reportID: report.id)
     }
 
@@ -158,6 +170,14 @@ struct FeedbackDelivery {
         body.append(Data("\r\n--\(boundary)--\r\n".utf8))
         return body
     }
+}
+
+struct FeedbackRuntimeConfiguration: Decodable, Sendable {
+    let schemaVersion: Int
+    let type: FeedbackTriggerType
+    let enabled: Bool
+    let screenshotEnabled: Bool
+    let shakeEnabled: Bool
 }
 
 private struct UploadTicket: Decodable {

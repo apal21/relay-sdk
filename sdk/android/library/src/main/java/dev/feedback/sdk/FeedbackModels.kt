@@ -9,7 +9,9 @@ data class FeedbackConfiguration(
     val appVersion: String? = null,
     val appBuild: String? = null,
     val context: Map<String, Any?> = emptyMap(),
+    /** Host privacy restriction; true never overrides backend capture disabling. */
     val screenshotEnabled: Boolean = true,
+    /** Local-mode preference; connected clients use the backend shake setting. */
     val shakeEnabled: Boolean = false,
     val sdkPlatform: String = "android",
 )
@@ -23,11 +25,27 @@ data class FeedbackOpenOptions(
 data class FeedbackDeliveryConfiguration(
     val baseUrl: String,
     val projectId: String,
-    val formId: String,
+    val triggerId: String,
     val publishableKey: String,
     val connectTimeoutMillis: Int = 15_000,
     val readTimeoutMillis: Int = 30_000,
 )
+
+internal data class FeedbackRuntimeConfiguration(val enabled: Boolean, val screenshotEnabled: Boolean, val shakeEnabled: Boolean, val type: String) {
+    companion object {
+        fun fromJson(value: JSONObject): FeedbackRuntimeConfiguration {
+            require((value.opt("schemaVersion") as? Number)?.toDouble() == 1.0) { "Unsupported feedback configuration." }
+            fun boolean(name: String) = value.opt(name) as? Boolean ?: throw IllegalArgumentException("Invalid feedback configuration.")
+            val type = value.opt("type") as? String
+            require(type == "form" || type == "event") { "Unsupported trigger type." }
+            return FeedbackRuntimeConfiguration(boolean("enabled"), boolean("screenshotEnabled"), boolean("shakeEnabled"), type)
+        }
+    }
+}
+
+data class FeedbackInvocationOptions(val context: Map<String, Any?>? = null, val screenshotEnabled: Boolean = true, val reportId: String? = null)
+data class FeedbackInvocationResult(val status: String, val reportId: String? = null)
+class FeedbackInvocationException(val reportId: String, message: String = "Could not submit the event. Retry using the same reportId.") : Exception(message)
 
 data class FeedbackApp(val id: String, val version: String?, val build: String?)
 data class FeedbackSdk(val name: String = "feedback-android", val version: String = "0.1.0", val platform: String = "android")
@@ -51,9 +69,12 @@ data class FeedbackReport(
     val device: Map<String, Any?>,
     val context: Map<String, Any?>,
     val screenshot: FeedbackScreenshot?,
+    val type: String = "form",
+    val data: FeedbackPayload? = null,
 ) {
     /** Metadata plus the screenshot descriptor. Binary image data is deliberately omitted. */
     fun toJson(): JSONObject = JSONObject().apply {
+        put("type", type); data?.let { put("data", it.toJson()) }
         put("id", id); put("invokedAt", invokedAt); put("trigger", trigger); put("message", message)
         put("app", JSONObject().apply {
             put("id", app.id)

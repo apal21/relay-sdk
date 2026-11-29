@@ -1,7 +1,264 @@
 import XCTest
+import Network
 import UIKit
 import SwiftUI
 @testable import FeedbackSDK
+
+final class FeedbackPayloadTests: XCTestCase {
+    func testScalarsAndNumberPrecision() throws {
+        XCTAssertEqual(FeedbackPayload.snapshot("hello").value, .string("hello"))
+        XCTAssertEqual(FeedbackPayload.snapshot(nil).value, .null)
+        XCTAssertEqual(FeedbackPayload.snapshot(NSNumber(value: true)).value, .bool(true))
+        XCTAssertEqual(FeedbackPayload.snapshot(NSNumber(value: 1)).value, .number(1))
+        let large = try object(FeedbackPayload.snapshot(UInt64.max))
+        XCTAssertEqual((large["value"] as? [String: Any])?["value"] as? String, String(UInt64.max))
+        _ = try JSONEncoder().encode(FeedbackPayload.snapshot(Double.nan))
+    }
+
+    func testStoredFieldsCyclesAndRedaction() throws {
+        let node = PayloadNode(); node.next = node
+        defer { node.next = nil }
+        let value = try XCTUnwrap(try object(FeedbackPayload.snapshot(node))["value"] as? [String: Any])
+        XCTAssertEqual((value["next"] as? [String: Any])?["$ref"] as? String, "#")
+        XCTAssertEqual((value["password"] as? [String: Any])?["$type"] as? String, "redacted")
+        XCTAssertEqual(value["tokenCount"] as? Int, 42)
+        let set = try XCTUnwrap(try object(FeedbackPayload.snapshot(Set([node])))["value"] as? [String: Any])
+        let member = try XCTUnwrap((set["values"] as? [[String: Any]])?.first)
+        XCTAssertEqual((member["next"] as? [String: Any])?["$ref"] as? String, "#/values/0")
+    }
+
+    func testErrorDomainCodeUserInfoAndUnderlyingCause() throws {
+        let cause = NSError(domain: "Cause", code: 1, userInfo: [NSLocalizedDescriptionKey: "inner"])
+        let error = NSError(domain: "Example", code: 42, userInfo: [NSLocalizedDescriptionKey: "outer", NSUnderlyingErrorKey: cause, "accessToken": "private"])
+        let payload = FeedbackPayload.snapshot(error)
+        XCTAssertEqual(payload.type, "error")
+        let value = try XCTUnwrap(try object(payload)["value"] as? [String: Any])
+        XCTAssertEqual(value["message"] as? String, "outer")
+        XCTAssertEqual(value["domain"] as? String, "Example")
+        XCTAssertEqual(value["code"] as? Int, 42)
+        XCTAssertFalse(String(decoding: try JSONEncoder().encode(payload), as: UTF8.self).contains("private"))
+    }
+
+    func testCustomReflectionAndCyclicObjCCollectionsAreNotExecuted() throws {
+        var called = false
+        let custom = UnsafeReflection { called = true }
+        _ = FeedbackPayload.snapshot(custom)
+        XCTAssertFalse(called)
+        let array = NSMutableArray(); array.add(array)
+        defer { array.removeAllObjects() }
+        _ = try JSONEncoder().encode(FeedbackPayload.snapshot(array))
+    }
+
+    func testTraversalWireBoundsAndMixedKeyMaps() throws {
+        var deep: Any = 1
+        for _ in 0..<100 { deep = ["child": deep] }
+        for input: Any in [deep, Array(0..<10000), String(repeating: "🙂", count: 100000)] {
+            let payload = FeedbackPayload.snapshot(input)
+            XCTAssertTrue(payload.truncated)
+            XCTAssertLessThanOrEqual(try JSONEncoder().encode(payload).count, 32 * 1024)
+        }
+        let map: [AnyHashable: Any] = [1: "one", "password": "private"]
+        let encoded = try JSONEncoder().encode(FeedbackPayload.snapshot(map))
+        XCTAssertFalse(String(decoding: encoded, as: UTF8.self).contains("private"))
+        let value = try XCTUnwrap(try JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        XCTAssertEqual((value["value"] as? [String: Any])?["$type"] as? String, "map")
+        if case .string(let text) = FeedbackPayload.snapshot(String(repeating: "a", count: 8191) + "🙂").value {
+            XCTAssertLessThanOrEqual(text.utf8.count, 8192)
+            XCTAssertFalse(text.contains("�"))
+        } else { XCTFail("Expected a truncated string") }
+    }
+
+    private func object(_ payload: FeedbackPayload) throws -> [String: Any] {
+        try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(payload)) as? [String: Any])
+    }
+}
+
+private final class PayloadNode: Hashable {
+    var next: PayloadNode?; var password = "private"; var tokenCount = 42
+    static func == (lhs: PayloadNode, rhs: PayloadNode) -> Bool { lhs === rhs }
+    func hash(into hasher: inout Hasher) { hasher.combine(ObjectIdentifier(self)) }
+}
+private struct UnsafeReflection: CustomReflectable {
+    let called: () -> Void
+    var customMirror: Mirror { called(); return Mirror(reflecting: 1) }
+}
+
+@MainActor
+final class FeedbackInvocationTests: XCTestCase {
+    func testClosingDuringErrorNormalizationCannotPresentOrSubmit() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene); let host = UIViewController()
+        window.rootViewController = host; window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        let client = FeedbackClient(configuration: .init(screenshotEnabled: false)) { _ in XCTFail("Cancelled input must not submit") }
+        defer { client.destroy() }
+        let error = InspectableError { client.close() }
+        do { _ = try await client.invoke(error, from: host); XCTFail("Expected cancellation") }
+        catch { XCTAssertTrue(error is CancellationError) }
+        XCTAssertFalse(client.isOpen)
+        XCTAssertNil(host.presentedViewController)
+    }
+
+    func testCaptureDisablingWhileLoadingIsPermanentForThatForm() async throws {
+        for enabled in [true, false] { try await captureDisablingWhileLoading(type: "form", initiallyEnabled: enabled) }
+    }
+
+    func testCaptureDisablingWhileLoadingIsPermanentForThatEvent() async throws {
+        for enabled in [true, false] { try await captureDisablingWhileLoading(type: "event", initiallyEnabled: enabled) }
+    }
+
+    private func captureDisablingWhileLoading(type: String, initiallyEnabled: Bool) async throws {
+        let server = try TriggerSettingsServer(type: type, screenshot: true, held: true)
+        try await server.start(); defer { server.stop() }
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene); let host = UIViewController()
+        window.rootViewController = host; window.makeKeyAndVisible(); host.view.backgroundColor = .systemGreen
+        defer { window.isHidden = true }
+        window.layoutIfNeeded(); try await Task.sleep(nanoseconds: 100_000_000)
+        var reports: [FeedbackReport] = []
+        let submitted = expectation(description: "Report submitted")
+        let client = FeedbackClient(configuration: .init(screenshotEnabled: initiallyEnabled), remoteConfiguration: try server.source()) { reports.append($0); submitted.fulfill() }
+        defer { client.destroy() }
+        let invocation = Task { try await client.invoke("attached", from: host) }
+        await fulfillment(of: [server.requested], timeout: 3)
+        if initiallyEnabled { client.setScreenshotEnabled(false) }
+        client.setScreenshotEnabled(true)
+        server.release()
+        _ = try await invocation.value
+        if type == "form" { (host.presentedViewController as? FeedbackViewController)?.onSubmit?("Text only") }
+        await fulfillment(of: [submitted], timeout: 3)
+        XCTAssertEqual(reports.count, 1)
+        XCTAssertNil(reports.first?.screenshot, "Re-enabling must affect future invocations only")
+    }
+
+    func testEventsWithoutAWindowAwaitDeliveryAndRetainRetryID() async throws {
+        let server = try TriggerSettingsServer(type: "event", screenshot: false)
+        try await server.start(); defer { server.stop() }
+        var reports: [FeedbackReport] = []
+        let client = FeedbackClient(remoteConfiguration: try server.source()) { report in
+            reports.append(report)
+            if reports.count == 1 { throw NSError(domain: "private-token", code: 1) }
+        }
+        defer { client.destroy() }
+        let id = UUID().uuidString
+        do { _ = try await client.invoke(NSError(domain: "Example", code: 42), options: .init(reportID: id)); XCTFail("Expected delivery failure") }
+        catch let error as FeedbackInvocationError { XCTAssertEqual(error.reportID, id); XCTAssertFalse(error.localizedDescription.contains("private-token")) }
+        let result = try await client.invoke(NSError(domain: "Example", code: 42), options: .init(reportID: id))
+        XCTAssertEqual(result.status, .submitted); XCTAssertEqual(result.reportID, id)
+        XCTAssertFalse(client.isOpen); XCTAssertEqual(reports.count, 2)
+        XCTAssertEqual(reports[0].type, .event); XCTAssertEqual(reports[0].data?.type, "error")
+        XCTAssertNil(reports[0].screenshot); XCTAssertNil(reports[0].device["viewport"])
+        XCTAssertNotNil(reports[0].device["osName"])
+    }
+
+    func testEventCaptureFollowsBackendAndHostPermissionsWithoutOpeningAForm() async throws {
+        let server = try TriggerSettingsServer(type: "event", screenshot: true)
+        try await server.start(); defer { server.stop() }
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene); let host = UIViewController()
+        window.rootViewController = host; window.makeKeyAndVisible(); host.view.backgroundColor = .systemGreen
+        defer { window.isHidden = true }
+        window.layoutIfNeeded()
+        try await Task.sleep(nanoseconds: 100_000_000) // Let the host render its first frame before capture.
+        var screenshots: [Bool] = []
+        let client = FeedbackClient(configuration: .init(screenshotEnabled: false), remoteConfiguration: try server.source()) { report in screenshots.append(report.screenshot != nil) }
+        defer { client.destroy() }
+        _ = try await client.invoke("first", from: host)
+        client.setScreenshotEnabled(true)
+        _ = try await client.invoke("second", from: host)
+        _ = try await client.invoke("third", from: host, options: .init(screenshotEnabled: false))
+        XCTAssertEqual(screenshots, [false, true, false])
+        XCTAssertNil(host.presentedViewController)
+        client.handleShake(in: window)
+        XCTAssertFalse(client.isOpen, "Event triggers never auto-submit through a shake")
+    }
+
+    func testCloseCancelsPendingEventAndTheClientCanBeUsedAgain() async throws {
+        let server = try TriggerSettingsServer(type: "event", screenshot: false)
+        try await server.start(); defer { server.stop() }
+        let entered = expectation(description: "Event handler entered")
+        var wait = true
+        let client = FeedbackClient(remoteConfiguration: try server.source()) { _ in
+            if wait { entered.fulfill(); try await Task.sleep(nanoseconds: 60_000_000_000) }
+        }
+        defer { client.destroy() }
+        let task = Task { try await client.invoke("pending") }
+        await fulfillment(of: [entered], timeout: 3)
+        client.close()
+        do { _ = try await task.value; XCTFail("Canceled events must not succeed") } catch { XCTAssertTrue(error is CancellationError) }
+        wait = false
+        let result = try await client.invoke("next")
+        XCTAssertEqual(result.status, .submitted)
+    }
+
+    func testFormTriggerIncludesSuppliedData() async throws {
+        let server = try TriggerSettingsServer(type: "form", screenshot: false)
+        try await server.start(); defer { server.stop() }
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene); let host = UIViewController()
+        window.rootViewController = host; window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        let submitted = expectation(description: "Form submitted")
+        var report: FeedbackReport?
+        let client = FeedbackClient(remoteConfiguration: try server.source()) { value in report = value; submitted.fulfill() }
+        defer { client.destroy() }
+        let result = try await client.invoke(["count": 42], from: host)
+        XCTAssertEqual(result.status, .presented)
+        var inspected = false
+        let repeated = try await client.invoke(InspectableError { inspected = true }, from: host)
+        XCTAssertEqual(repeated.status, .alreadyOpen)
+        XCTAssertFalse(inspected, "An existing draft must ignore new input without inspecting it")
+        let form = try XCTUnwrap(host.presentedViewController as? FeedbackViewController)
+        form.onSubmit?("User feedback")
+        await fulfillment(of: [submitted], timeout: 3)
+        XCTAssertEqual(report?.type, .form); XCTAssertEqual(report?.message, "User feedback")
+        XCTAssertEqual(report?.data?.value, .object(["count": .number(42)]))
+    }
+}
+
+private struct InspectableError: LocalizedError {
+    let onRead: @MainActor @Sendable () -> Void
+    var errorDescription: String? {
+        MainActor.assumeIsolated { onRead() }
+        return "Test error"
+    }
+}
+
+private final class TriggerSettingsServer {
+    private let listener: NWListener
+    private let queue = DispatchQueue(label: "feedback.test.trigger")
+    private let settings: Data
+    let requested = XCTestExpectation(description: "Trigger settings requested")
+    private let gate: DispatchSemaphore?
+    init(type: String, screenshot: Bool, held: Bool = false) throws {
+        listener = try NWListener(using: .tcp, on: .any)
+        gate = held ? DispatchSemaphore(value: 0) : nil
+        settings = try JSONSerialization.data(withJSONObject: ["schemaVersion": 1, "type": type, "enabled": true, "screenshotEnabled": screenshot, "shakeEnabled": true])
+    }
+    func start() async throws {
+        let ready = XCTestExpectation(description: "Trigger HTTP fixture ready")
+        let body = settings
+        listener.stateUpdateHandler = { state in if case .ready = state { ready.fulfill() } }
+        listener.newConnectionHandler = { [queue, gate, requested] connection in
+            connection.start(queue: queue)
+            connection.receive(minimumIncompleteLength: 1, maximumLength: 4096) { _, _, _, _ in
+                requested.fulfill()
+                _ = gate?.wait(timeout: .now() + 4)
+                var response = Data("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n".utf8)
+                response.append(body)
+                connection.send(content: response, completion: .contentProcessed { _ in connection.cancel() })
+            }
+        }
+        listener.start(queue: queue)
+        await XCTWaiter.fulfillment(of: [ready], timeout: 3)
+        guard listener.port != nil else { throw NSError(domain: "Trigger fixture", code: 1) }
+    }
+    func source() throws -> FeedbackDeliveryConfiguration {
+        try FeedbackDeliveryConfiguration(baseURL: URL(string: "http://127.0.0.1:\(listener.port!.rawValue)")!, projectID: "project", triggerID: "trigger", publishableKey: "pk_test", requestTimeout: 2)
+    }
+    func release() { gate?.signal() }
+    func stop() { release(); listener.cancel() }
+}
 
 final class FeedbackModelTests: XCTestCase {
     func testMetadataSeparatesImageBytesAndPreservesNestedContext() throws {
@@ -511,11 +768,94 @@ final class FeedbackDeliveryTests: XCTestCase {
         super.tearDown()
     }
 
+    func testConfigurationUsesAuthenticatedGetAndRequiresTypedVersionedSettings() async throws {
+        var requests = 0
+        DeliveryURLProtocol.handler = { request, transport in
+            requests += 1
+            XCTAssertTrue(request.url!.absoluteString.hasSuffix("/triggers/form"))
+            XCTAssertEqual(request.httpMethod, "GET")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "X-Feedback-Key"), "pk_test")
+            XCTAssertNil(request.httpBody)
+            transport.respond(200, json: ["schemaVersion": 1, "type": "form", "enabled": false, "screenshotEnabled": false, "shakeEnabled": true])
+        }
+        let session = makeSession(); defer { session.invalidateAndCancel() }
+        let settings = try await FeedbackDelivery(configuration: configuration()).loadConfiguration(session: session)
+        XCTAssertFalse(settings.enabled); XCTAssertFalse(settings.screenshotEnabled); XCTAssertTrue(settings.shakeEnabled)
+        XCTAssertEqual(requests, 1)
+        for value: [String: Any] in [
+            [:], ["schemaVersion": 2, "type": "form", "enabled": true, "screenshotEnabled": true, "shakeEnabled": false],
+            ["schemaVersion": 1, "type": "form", "enabled": "true", "screenshotEnabled": true, "shakeEnabled": false],
+            ["schemaVersion": 1, "type": "form", "enabled": true, "shakeEnabled": false],
+        ] {
+            DeliveryURLProtocol.handler = { _, transport in transport.respond(200, json: value) }
+            do { _ = try await FeedbackDelivery(configuration: configuration()).loadConfiguration(session: session); XCTFail("Invalid settings must fail closed") }
+            catch { }
+        }
+    }
+
+    func testConfigurationCancellationStopsItsNetworkRequest() async throws {
+        let started = expectation(description: "Configuration started")
+        let stopped = expectation(description: "Configuration canceled")
+        DeliveryURLProtocol.handler = { _, _ in started.fulfill() }
+        DeliveryURLProtocol.onStop = { stopped.fulfill() }
+        let session = makeSession(); defer { session.invalidateAndCancel() }
+        let delivery = FeedbackDelivery(configuration: try configuration())
+        let task = Task { try await delivery.loadConfiguration(session: session) }
+        await fulfillment(of: [started], timeout: 2)
+        task.cancel()
+        do { _ = try await task.value; XCTFail("Canceled settings must not be applied") } catch { }
+        await fulfillment(of: [stopped], timeout: 2)
+    }
+
+    @MainActor func testConnectedClientLoadsOnceBeforeShakeAndHonorsRemoteDisablement() async throws {
+        let queue = DispatchQueue(label: "feedback.test.configuration")
+        let listener = try NWListener(using: .tcp, on: .any)
+        defer { listener.cancel() }
+        let started = expectation(description: "Local configuration server ready")
+        var requests = 0
+        var enabled = true
+        listener.stateUpdateHandler = { state in if case .ready = state { started.fulfill() } }
+        listener.newConnectionHandler = { connection in
+            connection.start(queue: queue)
+            connection.receive(minimumIncompleteLength: 1, maximumLength: 4096) { _, _, _, _ in
+                requests += 1
+                let body = "{\"schemaVersion\":1,\"type\":\"form\",\"enabled\":\(enabled),\"screenshotEnabled\":false,\"shakeEnabled\":true}"
+                let response = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)"
+                connection.send(content: Data(response.utf8), completion: .contentProcessed { _ in connection.cancel() })
+            }
+        }
+        listener.start(queue: queue)
+        await fulfillment(of: [started], timeout: 3)
+        let port = try XCTUnwrap(listener.port)
+        let source = try FeedbackDeliveryConfiguration(baseURL: URL(string: "http://127.0.0.1:\(port.rawValue)")!, projectID: "p", triggerID: "f", publishableKey: "pk_test", requestTimeout: 2)
+        let feedback = FeedbackClient(remoteConfiguration: source) { _ in }
+        defer { feedback.destroy() }
+        async let first: Void = feedback.refreshConfiguration()
+        async let second: Void = feedback.refreshConfiguration()
+        try await first; try await second
+        XCTAssertEqual(queue.sync { requests }, 1)
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        let host = UIViewController(); window.rootViewController = host; window.makeKeyAndVisible()
+        _ = host.view
+        defer { window.isHidden = true }
+        feedback.handleShake(in: window)
+        XCTAssertTrue(feedback.isOpen, "Backend shake=true overrides the local default of false")
+        let form = try XCTUnwrap(host.presentedViewController as? FeedbackViewController)
+        func views(_ view: UIView) -> [UIView] { [view] + view.subviews.flatMap(views) }
+        XCTAssertNil((views(form.view).first { $0.accessibilityIdentifier == "feedback.screenshot" } as? UIImageView)?.image)
+        queue.sync { enabled = false }
+        try await feedback.refreshConfiguration()
+        XCTAssertFalse(feedback.isOpen)
+        guard case .unavailable(let reason) = feedback.open(from: host) else { return XCTFail("Disabled forms must not open") }
+        XCTAssertTrue(reason.contains("disabled"))
+    }
+
     func testTextOnlyMakesOneAuthenticatedEventRequest() async throws {
         var requests = 0
         DeliveryURLProtocol.handler = { request, transport in
             requests += 1
-            XCTAssertEqual(request.url?.absoluteString, "https://feedback.example/prefix/v1/sdk/projects/project%2Fpart/forms/form/events")
+            XCTAssertEqual(request.url?.absoluteString, "https://feedback.example/prefix/v1/sdk/projects/project%2Fpart/triggers/form")
             XCTAssertEqual(request.httpMethod, "POST")
             XCTAssertEqual(request.value(forHTTPHeaderField: "X-Feedback-Key"), "pk_test")
             let body = try! self.jsonBody(request)
@@ -556,7 +896,7 @@ final class FeedbackDeliveryTests: XCTestCase {
                 XCTAssertTrue(text.contains("name=\"file\"; filename=\"feedback.png\"\r\nContent-Type: image/png\r\n\r\n"))
                 transport.respond(204)
             } else {
-                XCTAssertTrue(request.url!.path.hasSuffix("/events"))
+                XCTAssertTrue(request.url!.path.hasSuffix("/triggers/form"))
                 XCTAssertEqual(request.value(forHTTPHeaderField: "X-Feedback-Key"), "pk_test")
                 let body = try! self.jsonBody(request)
                 XCTAssertEqual(body["id"] as? String, "stable-report")
@@ -651,14 +991,14 @@ final class FeedbackDeliveryTests: XCTestCase {
     }
 
     func testInvalidConfigurationIsRejected() {
-        XCTAssertThrowsError(try FeedbackDeliveryConfiguration(baseURL: URL(string: "ftp://example.com")!, projectID: "p", formID: "f", publishableKey: "key"))
-        XCTAssertThrowsError(try FeedbackDeliveryConfiguration(baseURL: URL(string: "https://example.com?key=bad")!, projectID: "p", formID: "f", publishableKey: "key"))
-        XCTAssertThrowsError(try FeedbackDeliveryConfiguration(baseURL: URL(string: "https://example.com")!, projectID: "p", formID: "f", publishableKey: "bad\r\nheader"))
-        XCTAssertThrowsError(try FeedbackDeliveryConfiguration(baseURL: URL(string: "https://example.com")!, projectID: "p", formID: "f", publishableKey: "key", requestTimeout: .infinity))
+        XCTAssertThrowsError(try FeedbackDeliveryConfiguration(baseURL: URL(string: "ftp://example.com")!, projectID: "p", triggerID: "f", publishableKey: "key"))
+        XCTAssertThrowsError(try FeedbackDeliveryConfiguration(baseURL: URL(string: "https://example.com?key=bad")!, projectID: "p", triggerID: "f", publishableKey: "key"))
+        XCTAssertThrowsError(try FeedbackDeliveryConfiguration(baseURL: URL(string: "https://example.com")!, projectID: "p", triggerID: "f", publishableKey: "bad\r\nheader"))
+        XCTAssertThrowsError(try FeedbackDeliveryConfiguration(baseURL: URL(string: "https://example.com")!, projectID: "p", triggerID: "f", publishableKey: "key", requestTimeout: .infinity))
     }
 
     private func configuration() throws -> FeedbackDeliveryConfiguration {
-        try .init(baseURL: URL(string: "https://feedback.example/prefix/")!, projectID: "project/part", formID: "form", publishableKey: "pk_test")
+        try .init(baseURL: URL(string: "https://feedback.example/prefix/")!, projectID: "project/part", triggerID: "form", publishableKey: "pk_test")
     }
     private func report(png: Data? = nil) -> FeedbackReport {
         .init(id: "stable-report", invokedAt: "2026-01-01T00:00:00Z", trigger: .code, message: "Feedback",

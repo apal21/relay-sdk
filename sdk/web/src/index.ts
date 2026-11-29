@@ -1,12 +1,17 @@
 import { captureViewport } from "./capture";
 import { copyContext } from "./context";
-import { createDelivery, ScreenshotTooLargeError } from "./delivery";
+import { configurationLoader, createDelivery, ScreenshotTooLargeError } from "./delivery";
 import { mountDialog, type DialogView } from "./dialog";
 import { snapshotDevice } from "./metadata";
 import { matchesShortcut, validateShortcut } from "./shortcut";
-import type { FeedbackClient, FeedbackContext, FeedbackOptions, FeedbackReport, KeyboardShortcut, OpenOptions, Screenshot, SubmissionHandler } from "./types";
+import { snapshotPayload } from "./payload";
+import type { FeedbackClient, FeedbackContext, FeedbackInvocationOptions, FeedbackInvocationResult, FeedbackOptions, FeedbackPayload, FeedbackReport, KeyboardShortcut, OpenOptions, Screenshot, SubmissionHandler } from "./types";
 
-export type { FeedbackClient, FeedbackContext, FeedbackDelivery, FeedbackOptions, FeedbackReport, JSONValue, KeyboardShortcut, OpenOptions, Screenshot, SubmissionHandler } from "./types";
+export type { FeedbackClient, FeedbackContext, FeedbackDelivery, FeedbackInvocationOptions, FeedbackInvocationResult, FeedbackOptions, FeedbackPayload, FeedbackReport, JSONValue, KeyboardShortcut, OpenOptions, Screenshot, SubmissionHandler } from "./types";
+
+export class FeedbackInvocationError extends Error {
+  constructor(readonly reportId: string, message = "Could not submit the event. Retry using the same reportId.") { super(message); }
+}
 
 interface Draft {
   base?: Omit<FeedbackReport, "message" | "screenshot">;
@@ -17,6 +22,7 @@ interface Draft {
   view?: DialogView;
   presentation: Promise<void>;
   presented: () => void;
+  releaseSignal?: () => void;
 }
 
 function uuid(): string {
@@ -52,20 +58,64 @@ export function createFeedback(options: FeedbackOptions): FeedbackClient {
   if (!privateSelectors.every((selector) => typeof selector === "string" && selector.trim())) throw new TypeError("privateSelectors must contain CSS selectors.");
   let context: FeedbackContext = copyContext(options.context ?? {});
   let screenshotsEnabled = options.screenshot !== false;
-  let shortcut = options.shortcut ? validateShortcut(options.shortcut) : undefined;
+  if (options.delivery && options.remoteConfiguration) throw new TypeError("delivery already supplies the configuration service.");
+  const source = options.delivery ?? options.remoteConfiguration;
+  const loadConfiguration = source ? configurationLoader(source) : undefined;
+  let shortcut = !loadConfiguration && options.shortcut ? validateShortcut(options.shortcut) : undefined;
+  let runtime: { type: "form" | "event"; enabled: boolean; screenshotEnabled: boolean } | undefined;
+  let invocation: { controller: AbortController; capture: AbortController; screenshotAllowed: boolean } | undefined;
+  let refreshing: { controller: AbortController; promise: Promise<void> } | undefined;
   let destroyed = false;
   let active: Draft | undefined;
   let listening = false;
   let lastShortcutAt = -Infinity;
 
   function ensureLive() { if (destroyed) throw new Error("Feedback client has been destroyed."); }
+  function removeScreenshot() {
+    if (invocation) { invocation.screenshotAllowed = false; invocation.capture.abort(); }
+    if (!active) return;
+    active.screenshotAllowed = false;
+    active.capture.abort();
+    delete active.screenshot;
+    active.view?.removeScreenshot();
+  }
+  async function refreshConfiguration(): Promise<void> {
+    ensureLive();
+    if (!loadConfiguration) return Promise.resolve();
+    if (refreshing) return refreshing.promise;
+    const controller = new AbortController();
+    const promise = loadConfiguration(controller.signal).then(value => {
+      if (destroyed || controller.signal.aborted) throw new Error("Feedback configuration was cancelled.");
+      if (!value || typeof value !== "object" || Array.isArray(value)) throw new TypeError("Invalid feedback configuration.");
+      const settings = value as Record<string, unknown>;
+      if (settings.schemaVersion !== 1 || !["form", "event"].includes(settings.type as string) || ![settings.enabled, settings.screenshotEnabled, settings.shakeEnabled].every(value => typeof value === "boolean")) {
+        throw new TypeError("Unsupported or invalid feedback configuration.");
+      }
+      const nextShortcut = settings.shortcut == null ? undefined : validateShortcut(settings.shortcut as KeyboardShortcut);
+      const previouslyLoaded = runtime !== undefined;
+      const changedType = runtime !== undefined && runtime.type !== settings.type;
+      runtime = { type: settings.type as "form" | "event", enabled: settings.enabled as boolean, screenshotEnabled: settings.screenshotEnabled as boolean };
+      shortcut = runtime.enabled && runtime.type === "form" ? nextShortcut : undefined;
+      updateListener();
+      if (changedType || (!runtime.enabled && previouslyLoaded)) close();
+      else if (!runtime.enabled || !runtime.screenshotEnabled) removeScreenshot();
+      ensureLive();
+    }).finally(() => { if (refreshing?.controller === controller) refreshing = undefined; });
+    refreshing = { controller, promise };
+    return promise;
+  }
   function close(): void {
+    // Detach owned work before cancellation callbacks can start another invocation.
+    const operation = invocation;
     const draft = active;
-    if (!draft) return;
+    invocation = undefined;
     active = undefined;
+    operation?.capture.abort(); operation?.controller.abort();
+    if (!draft) return;
     draft.capture.abort();
     draft.submit?.abort();
     draft.view?.destroy();
+    draft.releaseSignal?.();
     delete draft.view;
     delete draft.screenshot;
     draft.presented();
@@ -89,6 +139,7 @@ export function createFeedback(options: FeedbackOptions): FeedbackClient {
         ...(base.device.visualViewport ? { visualViewport: { ...base.device.visualViewport } } : {}),
       },
       context: copyContext(base.context),
+      ...(base.data ? { data: JSON.parse(JSON.stringify(base.data)) as FeedbackPayload } : {}),
       message,
       ...(draft.screenshot ? { screenshot: { ...draft.screenshot } } : {}),
     };
@@ -108,35 +159,47 @@ export function createFeedback(options: FeedbackOptions): FeedbackClient {
       }
     }
   }
-  async function open(options: OpenOptions = {}, trigger: "code" | "shortcut" = "code"): Promise<void> {
+  async function open(options: OpenOptions = {}, trigger: "code" | "shortcut" = "code", data?: FeedbackPayload,
+                      signal?: AbortSignal, prepared?: Omit<FeedbackReport, "message" | "screenshot">): Promise<void> {
     ensureLive();
     assertBrowser();
+    if (invocation) throw new Error("A trigger invocation is already in progress.");
     if (active) return active.presentation;
     const capture = new AbortController();
     let presented!: () => void;
     let failedPresentation!: (error: unknown) => void;
     const presentation = new Promise<void>((resolve, reject) => { presented = resolve; failedPresentation = reject; });
-    const draft: Draft = { capture, screenshotAllowed: false, presentation, presented };
+    const draft: Draft = { capture, screenshotAllowed: screenshotsEnabled, presentation, presented };
     // Reserve the opening before host-controlled context/diagnostic getters can reenter.
     active = draft;
     void (async () => {
       try {
+        if (signal) {
+          const cancel = () => { if (active === draft) close(); };
+          draft.releaseSignal = () => signal.removeEventListener("abort", cancel);
+          if (signal.aborted) { cancel(); return; }
+          signal.addEventListener("abort", cancel, { once: true });
+        }
         const screenshot = options.screenshot;
         if (screenshot !== undefined && typeof screenshot !== "boolean") throw new TypeError("screenshot must be boolean.");
         const draftContext = copyContext(options.context ?? context);
-        draft.screenshotAllowed = screenshotsEnabled && screenshot !== false;
-        draft.base = {
-          id: uuid(), invokedAt: new Date().toISOString(), trigger,
+        draft.base = prepared ? { ...prepared, type: "form" } : {
+          type: "form", id: uuid(), invokedAt: new Date().toISOString(), trigger,
           app: { ...app },
           sdk: { name: "@feedback-sdk/web", version: "0.1.0", platform: "web" },
-          device: snapshotDevice(), context: draftContext,
+          device: snapshotDevice(), context: draftContext, ...(data ? { data } : {}),
         };
+        if (loadConfiguration && !runtime) await refreshConfiguration();
         if (active !== draft) return;
+        if (runtime && !runtime.enabled) throw new Error("Feedback is disabled by the service.");
+        if (runtime?.type === "event") throw new Error("Use invoke(data) for an event trigger.");
+        draft.screenshotAllowed = draft.screenshotAllowed && screenshotsEnabled && screenshot !== false && (!loadConfiguration || runtime?.screenshotEnabled === true);
         if (draft.screenshotAllowed) {
           const screenshot = await captureViewport({ signal: capture.signal, privateSelectors }).catch(() => undefined);
           if (screenshot && active === draft && draft.screenshotAllowed && !capture.signal.aborted) draft.screenshot = screenshot;
         }
         if (active !== draft) return;
+        if (runtime && !runtime.enabled) throw new Error("Feedback is disabled by the service.");
         const view = mountDialog({
           ...(draft.screenshot ? { screenshot: draft.screenshot } : {}),
           captureFailed: draft.screenshotAllowed && !draft.screenshot,
@@ -154,6 +217,7 @@ export function createFeedback(options: FeedbackOptions): FeedbackClient {
           active = undefined;
           capture.abort();
           draft.view?.destroy();
+          draft.releaseSignal?.();
           delete draft.screenshot;
           failedPresentation(error);
         }
@@ -161,9 +225,68 @@ export function createFeedback(options: FeedbackOptions): FeedbackClient {
     })();
     return presentation;
   }
+  async function invoke(input?: unknown, options: FeedbackInvocationOptions = {}): Promise<FeedbackInvocationResult> {
+    ensureLive();
+    if (typeof window === "undefined" || typeof document === "undefined") throw new Error("Triggers can only be invoked in a browser.");
+    if (invocation) throw new Error("A trigger invocation is already in progress.");
+    if (active) return { status: "alreadyOpen" };
+    const operation = { controller: new AbortController(), capture: new AbortController(), screenshotAllowed: screenshotsEnabled };
+    let id: string | undefined;
+    let signal: AbortSignal | undefined;
+    let eventStarted = false;
+    invocation = operation;
+    const cancel = () => { operation.controller.abort(signal?.reason); operation.capture.abort(); };
+    const check = () => { if (destroyed || operation.controller.signal.aborted || invocation !== operation) throw new Error("Trigger invocation was cancelled."); };
+    try {
+      id = options.reportId ?? uuid();
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) throw new TypeError("reportId must be a UUID.");
+      const screenshot = options.screenshot;
+      if (screenshot !== undefined && typeof screenshot !== "boolean") throw new TypeError("screenshot must be boolean.");
+      signal = options.signal;
+      if (signal !== undefined && (!signal || typeof signal.aborted !== "boolean" || typeof signal.addEventListener !== "function" || typeof signal.removeEventListener !== "function")) throw new TypeError("signal must be an AbortSignal.");
+      if (signal?.aborted) cancel(); else signal?.addEventListener("abort", cancel, { once: true });
+      check();
+      const data = snapshotPayload(input);
+      const report: FeedbackReport = {
+        type: "event", id, invokedAt: new Date().toISOString(), trigger: "code", message: "",
+        app: { ...app }, sdk: { name: "@feedback-sdk/web", version: "0.1.0", platform: "web" },
+        device: snapshotDevice(), context: copyContext(options.context ?? context), data,
+      };
+      check();
+      if (loadConfiguration && !runtime) await refreshConfiguration();
+      check();
+      if (runtime && !runtime.enabled) throw new Error("The trigger is disabled by the service.");
+      if (!runtime || runtime.type === "form") {
+        invocation = undefined;
+        await open({ context: report.context, screenshot: operation.screenshotAllowed && screenshotsEnabled && screenshot !== false }, "code", data, signal, report);
+        if (signal?.aborted || destroyed || (active as Draft | undefined)?.base?.id !== id) throw new Error("Trigger invocation was cancelled.");
+        return { status: "presented" };
+      }
+      eventStarted = true;
+      operation.screenshotAllowed = operation.screenshotAllowed && screenshotsEnabled && screenshot !== false && runtime.screenshotEnabled;
+      if (operation.screenshotAllowed && document.body) {
+        const image = await captureViewport({ signal: operation.capture.signal, privateSelectors }).catch(() => undefined);
+        check();
+        if (image && operation.screenshotAllowed) report.screenshot = image;
+      }
+      check();
+      const result = onSubmit!(report, { signal: operation.controller.signal });
+      if (!result || typeof result.then !== "function") throw new TypeError("onSubmit must return a Promise.");
+      await result;
+      check();
+      return { status: "submitted", reportId: id };
+    } catch (error) {
+      if (operation.controller.signal.aborted || destroyed) throw new Error("Trigger invocation was cancelled.");
+      if (eventStarted) throw new FeedbackInvocationError(id!, error instanceof ScreenshotTooLargeError ? "Event screenshot exceeds 8 MiB. Retry with screenshot: false and the same reportId." : undefined);
+      throw error;
+    } finally {
+      if (invocation === operation) invocation = undefined;
+      if (signal && typeof signal.removeEventListener === "function") signal.removeEventListener("abort", cancel);
+    }
+  }
   function onKeyDown(event: KeyboardEvent) {
     const now = performance.now();
-    if (destroyed || active || !shortcut || now - lastShortcutAt < 2_000 || !matchesShortcut(event, shortcut)) return;
+    if (destroyed || active || invocation || !shortcut || now - lastShortcutAt < 2_000 || !matchesShortcut(event, shortcut)) return;
     event.preventDefault();
     lastShortcutAt = now;
     // Keyboard events have no Promise consumer. Failures leave the host untouched.
@@ -174,8 +297,13 @@ export function createFeedback(options: FeedbackOptions): FeedbackClient {
     if (shortcut && !listening) { document.addEventListener("keydown", onKeyDown); listening = true; }
     if (!shortcut && listening) { document.removeEventListener("keydown", onKeyDown); listening = false; }
   }
-  updateListener();
+  if (loadConfiguration && typeof window !== "undefined") {
+    // Initialization failures stay observable through open()/refreshConfiguration().
+    void refreshConfiguration().catch(() => undefined);
+  } else if (!loadConfiguration) updateListener();
   return {
+    invoke,
+    refreshConfiguration,
     open: (options) => open(options),
     close,
     setContext(value) { ensureLive(); context = copyContext(value); },
@@ -184,22 +312,18 @@ export function createFeedback(options: FeedbackOptions): FeedbackClient {
       ensureLive();
       if (typeof enabled !== "boolean") throw new TypeError("Screenshot enablement must be boolean.");
       screenshotsEnabled = enabled;
-      if (!enabled && active) {
-        // Apply disabling to the active capture/preview too; enabling never resurrects discarded bytes.
-        active.screenshotAllowed = false;
-        active.capture.abort();
-        delete active.screenshot;
-        active.view?.removeScreenshot();
-      }
+      if (!enabled) removeScreenshot();
     },
     setShortcut(value: KeyboardShortcut | null) {
       ensureLive();
+      if (loadConfiguration) throw new Error("Configure the keyboard shortcut on the backend.");
       shortcut = value ? validateShortcut(value) : undefined;
       updateListener();
     },
     destroy() {
       if (destroyed) return;
       destroyed = true;
+      refreshing?.controller.abort();
       close();
       onSubmit = undefined;
       shortcut = undefined;

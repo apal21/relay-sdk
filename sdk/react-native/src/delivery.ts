@@ -15,13 +15,13 @@ function httpURL(value: string, base: boolean): string {
 /** Uses React Native fetch/FormData with the native temporary PNG URI. */
 export function createDelivery(configuration: FeedbackDelivery): SubmissionHandler {
   if (!configuration || typeof configuration !== "object") throw new TypeError("Feedback requires delivery configuration.");
-  const values = [configuration.baseUrl, configuration.projectId, configuration.formId, configuration.publishableKey];
+  const values = [configuration.baseUrl, configuration.projectId, configuration.triggerId, configuration.publishableKey];
   if (values.some(value => typeof value !== "string" || !value.trim())) throw new TypeError("Feedback delivery fields must be nonempty strings.");
-  const [base, project, form, key] = values as [string, string, string, string];
+  const [base, project, trigger, key] = values as [string, string, string, string];
   if (/[^\x21-\x7e]/.test(key)) throw new TypeError("Feedback publishableKey must contain visible ASCII characters.");
   const timeoutMs = configuration.timeoutMs ?? 30_000;
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0 || timeoutMs > 2_147_483_647) throw new TypeError("Feedback timeoutMs must be a positive timer-safe integer.");
-  const endpoint = `${httpURL(base.trim(), true)}/v1/sdk/projects/${encodeURIComponent(project.trim())}/forms/${encodeURIComponent(form.trim())}`;
+  const endpoint = `${httpURL(base.trim(), true)}/v1/sdk/projects/${encodeURIComponent(project.trim())}/triggers/${encodeURIComponent(trigger.trim())}`;
   return async (report, { signal }) => {
     const request = async (url: string, init: RequestInit, readJSON = false): Promise<unknown> => {
       const controller = new AbortController();
@@ -44,7 +44,7 @@ export function createDelivery(configuration: FeedbackDelivery): SubmissionHandl
       }
     };
     const json = async (route: string, body: unknown): Promise<Record<string, unknown>> => {
-      const result = await request(`${endpoint}/${route}`, {
+      const result = await request(route ? `${endpoint}/${route}` : endpoint, {
         method: "POST", headers: { "Content-Type": "application/json", "X-Feedback-Key": key }, body: JSON.stringify(body),
       }, true);
       if (!result || typeof result !== "object" || Array.isArray(result)) throw new Error("Invalid feedback response.");
@@ -79,7 +79,7 @@ export function createDelivery(configuration: FeedbackDelivery): SubmissionHandl
       await request(httpURL(ticket.url, false), { method: "POST", body: multipart });
       uploadId = ticket.uploadId;
     }
-    const result = await json("events", { ...metadata, ...(screenshot ? { screenshot, uploadId } : {}) });
+    const result = await json("", { ...metadata, ...(screenshot ? { screenshot, uploadId } : {}) });
     if (!accepted(result)) throw new Error("Missing feedback receipt.");
   };
 }

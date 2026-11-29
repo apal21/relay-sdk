@@ -1,11 +1,11 @@
 # Feedback SDKs
 
-The four SDKs open the same fixed form: a text area, an optional screenshot preview with Remove, Submit and Close. Reports include app identity, device diagnostics and explicitly supplied context. There are no dynamic fields, media pickers or persistent queues.
+The four SDKs use one backend trigger per client. Its type chooses the action: `form` opens a text area, optional screenshot preview with Remove, Submit and Close; `event` sends supplied data without UI. Both reports include app identity, diagnostics and explicitly supplied context. There are no dynamic fields, media pickers, automatic error interception or persistent queues.
 
 ## 1. Choose a submission mode
 
-- **Custom handler:** your app receives a report and completes asynchronously. The handler can accept locally or use your existing delivery system.
-- **Built-in delivery:** provide a compatible service URL, project ID, form ID and publishable key. The SDK handles report and screenshot submission.
+- **Built-in delivery:** provide a compatible service URL, project ID, trigger ID and publishable key. The SDK loads backend behavior and handles report/screenshot submission.
+- **Custom handler:** your app receives a report and completes asynchronously. Add `remoteConfiguration` with the same service values to keep behavior managed by the backend, or omit it for explicit backend-free local mode.
 
 Configure exactly one mode. Neither mode requires an administrator login in the SDK. Built-in delivery needs a deployed service and issued identifiers; no service or account is created automatically.
 
@@ -28,13 +28,15 @@ A platform guide includes its required installation steps, working initializatio
 
 ## 4. Initialize once
 
-Keep the client alive between button taps. Create the native/web client or await React Native initialization, choose one submission mode, then connect your app's action to `open`.
+Keep the client alive between calls. Create the native/web client or await React Native initialization, choose one submission mode, then connect your app's action to `invoke(data)`. Each client has exactly one trigger ID; an invocation cannot change it.
 
-Swift and Android callers provide a live presentation host. React Native uses its foreground native host; web opens in the current document. Release the client when the integration's owner is permanently retired.
+Form triggers need a live presentation host: a UIKit controller, Android Activity, React Native's foreground native host or the current browser document. Native event triggers can run without a window/Activity and omit its screenshot and window-specific diagnostics. Release the client when the integration's owner is permanently retired.
+
+Connected clients fetch `GET /v1/sdk/projects/{projectId}/triggers/{triggerId}` using `X-Feedback-Key`. Reports use **POST to that exact URL**. `invoke` waits for initial settings; React Native initialization already awaits them. The form-only `open` convenience still needs native configuration readiness. No capture or automatic trigger runs before valid settings arrive.
 
 ## 5. Understand opening and submission
 
-A **draft** is the open form in memory. A **report** is its submission data. An **attempt** is one press of Submit.
+A **draft** is the open form in memory. A **report** is submitted data. An **attempt** is one submission to the host handler or service.
 
 Opening copies context and diagnostic readings, records the time/trigger, and attempts capture before adding SDK UI. Capture failure still permits text feedback. Another opening while a draft is active reuses it and does not replace its options. An opening result confirms presentation, not report acceptance.
 
@@ -46,20 +48,28 @@ Submit requires nonblank trimmed text. While awaiting submission, editing, Submi
 
 Custom handlers have no SDK-imposed timeout and must cooperate with cancellation. Built-in delivery has network timeouts. Closing cannot undo work already accepted by a server.
 
+For an event trigger, `invoke(data)` captures permitted details and awaits submission without opening a form. For a form trigger, it attaches the supplied data to the draft and returns after presentation; the user still must press Submit. Results distinguish `presented`, `alreadyOpen` and `submitted`. `open()` remains a form-only convenience.
+
+Strings, errors and other supplied values become a bounded JSON-safe `data` object. Circular/shared references use `$ref` markers; special values use `$type` markers. Common credential keys are redacted, and large values are truncated. This is a diagnostic snapshot, not a lossless object serializer. See the [payload rules](CONTRACT.md#11-supplied-data-and-errors) for limits and platform differences.
+
+Only one invocation is active per client. Event submission failure exposes its report ID through `FeedbackInvocationError` (Kotlin: `FeedbackInvocationException`). A deliberate retry can pass that UUID in invocation options. Keep the original input if you need to retry; the SDK adds no event queue or automatic retry.
+
 ## 6. Configure optional behavior
 
 | Setting | Default | Behavior |
 | --- | --- | --- |
-| Capture | Enabled | Global disabling wins over per-opening settings and removes an active image. |
-| Mobile shake | Disabled | iOS needs explicit motion forwarding; Android tracks a foreground Activity. |
-| Web shortcut | Disabled | Requires an explicit combination; runs in the focused document outside editable controls. |
+| Capture | Backend setting | Applies to form and event triggers. A host privacy prohibition also wins over per-invocation settings and removes an active image. |
+| Mobile shake | Backend setting | iOS needs explicit motion forwarding; Android tracks a foreground Activity. |
+| Web shortcut | Backend setting | Runs only in the focused document outside editable controls. |
 | Context | Empty | JSON values deliberately supplied by the host, copied for each opening. |
 
-Per-opening context replaces configured context rather than merging. Changes affect future openings only. On logout, close any draft containing the previous user's context, then clear context. Re-enabling capture does not restore a discarded screenshot. Automatic triggers have a two-second cooldown and do not open duplicate forms.
+Per-invocation context replaces configured context rather than merging. Changes affect future invocations only. On logout, close active work containing the previous user's context, then clear context. Re-enabling capture does not restore a discarded screenshot. Automatic shake/shortcut runs only for form triggers, has a two-second cooldown and does not open duplicate forms.
+
+`refreshConfiguration` applies backend changes and shares concurrent fetches. Settings stay in memory, with no polling or persistent cache; changes are not pushed instantly. Initial failures leave feedback unavailable. Failed refreshes preserve the last valid settings. Disabling or changing the trigger type cancels active work. Local mode uses the fixed form, capture-on/automatic-trigger-off defaults and existing local setters.
 
 ## 7. Handle data and cleanup
 
-Reports contain a stable ID, invocation time/trigger, trimmed message, app/SDK information, available diagnostics, context and an optional PNG.
+Reports contain `type` (`form` or `event`), a stable ID, invocation time/method, message, app/SDK information, available diagnostics, context, optional normalized `data` and an optional PNG. Event messages are empty; form messages must contain trimmed text. `trigger` still means `code`, `shake` or `shortcut`; the configured `triggerId` identifies the backend route.
 
 | Platform | Image value |
 | --- | --- |
@@ -70,7 +80,7 @@ Reports contain a stable ID, invocation time/trigger, trimmed message, app/SDK i
 
 Metadata serialization excludes binary image bytes. Consume an RN image before its handler resolves, rejects or is canceled; a retry supplies a new URI. Kotlin handlers must read/copy image bytes before completing the attempt.
 
-`close()` discards one draft. Swift/Kotlin/web `destroy()` permanently retires that client. React Native `shutdown()` releases its integration and permits a later awaited `initialize()`. Process termination loses in-memory drafts.
+`close()` discards a draft or cancels the current event submission. Swift/Kotlin/web `destroy()` permanently retires that client. React Native `shutdown()` releases its integration and permits a later awaited `initialize()`. Process termination loses in-memory work.
 
 ## 8. Capture and diagnostics
 
@@ -94,11 +104,11 @@ Each platform guide includes its exact initializer. All use four separate values
 | --- | --- |
 | `baseUrl` | Service HTTPS base URL, without the `/v1/sdk/...` route |
 | `projectId` | Project ID issued by the service |
-| `formId` | Feedback-form ID belonging to that project |
+| `triggerId` | Trigger ID belonging to that project; its backend type selects form or event behavior |
 | `publishableKey` | Active submission-only project key |
 
 Publishable keys are visible in distributed apps and cannot prove an authentic installation. Do not include administrator tokens or server credentials.
 
-Text-only feedback uses one API request. With a screenshot, the SDK obtains a temporary upload ticket, uploads PNG bytes and finalizes the event before completing submission. Failure preserves the selected image. Images over the default 8 MiB limit produce a removable-image error. Retries retain their report ID; a compatible service returns the original receipt for an already accepted report.
+Text/data-only submission uses one POST to the trigger URL. With a screenshot, the SDK obtains a ticket at that URL's `/uploads` child, uploads PNG bytes and POSTs metadata to the trigger URL before completing submission. Form failure preserves the selected image; an event failure returns its report ID for an explicit retry. Images over the default 8 MiB limit produce an actionable error. A compatible service deduplicates by project/report ID and returns the original receipt for accepted retries.
 
 Licensing remains `UNLICENSED`, and no package has been published to a registry.

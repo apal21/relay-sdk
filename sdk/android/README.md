@@ -1,8 +1,10 @@
 # Android feedback SDK
 
-Version 0.1.0 opens a native form with feedback text, an optional automatic screenshot that the user can remove, Submit and Close. Open it from code or opt into foreground shake. The form uses Android Views and works over a Views or Compose host.
+Version 0.1.0 follows a backend trigger: `form` opens feedback text, an optional removable screenshot, Submit and Close; `event` sends supplied data without UI. The form uses Android Views over a Views or Compose host, with optional foreground shake.
 
-Choose a custom submission callback or built-in HTTP delivery. The local callback below works without a backend. Direct delivery needs a compatible deployed API, project/form IDs and a publishable key. A package ID is metadata, not proof of an authentic app installation.
+Production setup uses a compatible deployed API, project/trigger IDs and a publishable key. Each client has one trigger ID. The SDK fetches its behavior from that backend and submits directly to it. Custom callbacks and an explicit backend-free local mode remain available. A package ID is metadata, not proof of an authentic installation.
+
+For agent-assisted integration, explicitly point your coding agent to [AGENTS.md](AGENTS.md). Instructions inside an SDK may not be discovered automatically from your app's working folder.
 
 ## 1. Requirements
 
@@ -69,44 +71,54 @@ package com.example.myapp
 
 import android.app.Application
 import dev.feedback.sdk.FeedbackClient
+import dev.feedback.sdk.FeedbackDeliveryConfiguration
 
 class FeedbackApplication : Application() {
     lateinit var feedback: FeedbackClient
         private set
-    var lastReportJson: String? = null
-        private set
-
     override fun onCreate() {
         super.onCreate()
-        feedback = FeedbackClient(this) { report, completion ->
-            lastReportJson = report.toJson().toString(2)
-            completion.success() // Accepted locally; nothing was uploaded.
-        }
+        feedback = FeedbackClient(this, delivery = FeedbackDeliveryConfiguration(
+            baseUrl = "https://your-api.example.com",
+            projectId = "your-project-uuid",
+            triggerId = "your-trigger-uuid",
+            publishableKey = "your-publishable-project-key",
+        ))
     }
 }
 ```
 
 Add `android:name="com.example.myapp.FeedbackApplication"` to the existing `<application>` element in **app/src/main/AndroidManifest.xml**. If you already have an Application subclass, merge the property and initialization into it instead.
 
-The callback runs on the UI thread. Start real asynchronous work there and return promptly; do not block it with networking or disk I/O. The example stores only metadata in memory, available in the debugger until process death.
+Replace all four service placeholders. Initialization starts a configuration request automatically; no local shake or screenshot preference is needed.
 
-### Built-in delivery instead
+### Backend configuration and delivery
 
-Replace the initialization above with this block and import `dev.feedback.sdk.FeedbackDeliveryConfiguration`:
+The initialization above uses built-in delivery. The service must return configuration from:
 
-```kotlin
-feedback = FeedbackClient(
-    this,
-    delivery = FeedbackDeliveryConfiguration(
-        baseUrl = "https://your-api.example.com",
-        projectId = "your-project-uuid",
-        formId = "your-form-uuid",
-        publishableKey = "your-publishable-project-key",
-    ),
-)
+```http
+GET /v1/sdk/projects/{projectId}/triggers/{triggerId}
+X-Feedback-Key: your-publishable-project-key
 ```
 
-Use the actual API base URL and issued values. This overload replaces the callback. It uses platform networking, sends PNG bytes directly to the signed S3 destination, then submits metadata and verifies the receipt. Connect/read timeouts default to 15,000/30,000 ms; override `connectTimeoutMillis` and `readTimeoutMillis` if needed. Images over 8 MiB produce a removal/retry error. There is no persistent queue or automatic background retry.
+```json
+{
+  "schemaVersion": 1,
+  "type": "form",
+  "enabled": true,
+  "screenshotEnabled": true,
+  "shakeEnabled": true,
+  "shortcut": null
+}
+```
+
+`type` must be `form` or `event`; the three booleans are required. `shortcut` is for web. Events ignore shake/shortcut; their screenshots still follow `screenshotEnabled`. Invalid types/settings/versions leave a new client unavailable. `invoke` waits for initial loading. `refreshConfiguration { result -> ... }` reloads settings; simultaneous callers share a request and callbacks run on the main thread. The form-only `open` method requires successful loading first.
+
+Settings stay in memory until refresh or destruction, with no polling or disk cache. Failed refreshes preserve the last valid settings; disabling or changing type cancels active work. Changes are not pushed instantly.
+
+POST report JSON to **the exact GET URL**, with `Content-Type: application/json` and `X-Feedback-Key`. An image first requests a ticket at the URL's `/uploads` child, uploads PNG bytes to the returned storage URL without the key, then POSTs metadata and `uploadId` to the trigger URL. Acceptance requires `{ receipt: { eventId, reportId, receivedAt } }` with the matching report ID; the service must deduplicate retries. There are no `/configuration` or `/events` suffixes, and the old `formId` setting is removed.
+
+Connect/read timeouts default to 15,000/30,000 ms, including configuration; override `connectTimeoutMillis` and `readTimeoutMillis` if needed. An image over 8 MiB preserves a form for removal/retry; an event can retry with capture disabled. There is no persistent queue or automatic background retry.
 
 ## 4. Open it from your Activity
 
@@ -127,9 +139,9 @@ class MainActivity : Activity() {
         setContentView(Button(this).apply {
             text = "Send feedback"
             setOnClickListener {
-                feedback.open(this@MainActivity) { result ->
-                    result.exceptionOrNull()?.let {
-                        Toast.makeText(this@MainActivity, "Could not open feedback", Toast.LENGTH_SHORT).show()
+                feedback.invoke(mapOf("source" to "feedback-button"), activity = this@MainActivity) { result ->
+                    if (result.isFailure) {
+                        Toast.makeText(this@MainActivity, "Feedback unavailable. Try again.", Toast.LENGTH_SHORT).show()
                     }
                 }
             }
@@ -145,13 +157,29 @@ For **Compose**, retain your generated `ComponentActivity`. Inside its `onCreate
 ```kotlin
 val feedback = (application as FeedbackApplication).feedback
 setContent {
-    Button(onClick = { feedback.open(this@MainActivity) }) {
+    Button(onClick = {
+        feedback.invoke(activity = this@MainActivity) { result ->
+            // Show your app's error message if result.isFailure.
+        }
+    }) {
         Text("Send feedback")
     }
 }
 ```
 
-The invoking Activity must be attached, visible and focused. The trailing callback reports **presentation**, not submission. `isOpen` reports an active draft; another `open` reuses it. Presentation can fail if the host leaves the foreground before capture/presentation finishes.
+A form needs an attached, visible and focused Activity. `result.getOrNull()?.status` is `presented`, `alreadyOpen` or `submitted`; only `submitted` confirms acceptance and includes `reportId`. A form result returns after presentation, before the user submits. `isOpen` reports an active form, and another invocation keeps its original data/options. A second call during an event fails as busy. Presentation can fail if the host leaves the foreground.
+
+`feedback.open(activity)` remains a form-only convenience after configuration has loaded; it reports presentation and rejects an event trigger.
+
+### Send strings, objects or errors
+
+From your own error handler, use `feedback.invoke(error, activity = this) { result -> ... }`, where `error` is the caught Throwable. With backend `type: "event"`, it submits without UI and waits for the handler/service before calling back. An event may omit `activity`; then it sends without an image or window-specific diagnostics. No global exception handler is installed.
+
+Input becomes `report.data` with `type`, JSON-safe `value` and `truncated`. Maps, lists, arrays, JSONObject/JSONArray, scalars, dates, enums and public instance fields are supported. Throwable adds its type, message, up to 50 stack frames, cause and suppressed errors. Private fields, ordinary property getters and custom `toString` are skipped. Pass a map to choose fields from a Kotlin data class. Circular/shared identities use `$ref` paths; special values use `$type` markers. Byte arrays record length only.
+
+Limits are 8 nested levels, 500 nodes, 50 entries per container, 8 KiB strings and a 32 KiB encoded envelope, with a soft 25 ms traversal budget. Custom iterators/error implementations cannot be preempted. Large content sets `truncated: true`. Common credential keys are redacted, but secrets in strings/stacks are not detected. Context retains its stricter JSON rules.
+
+On event delivery failure, `result.exceptionOrNull()` is `FeedbackInvocationException` with `reportId`. Save the input/ID, then explicitly retry using `FeedbackInvocationOptions(reportId = failed.reportId)`; there is no retained event draft. For an oversized event image, also set `screenshotEnabled = false`. Backend screenshot disabling and host privacy restrictions always win. Event capture has no preview or user Submit step. `close()` cancels the current invocation cooperatively.
 
 ## 5. Optional context, capture and shake
 
@@ -164,12 +192,12 @@ feedback.open(this, dev.feedback.sdk.FeedbackOpenOptions(
     screenshotEnabled = false,
 ))
 feedback.setScreenshotEnabled(false)
-feedback.setShakeEnabled(true)
+feedback.setShakeEnabled(false) // Optional host suppression; backend controls normal enablement.
 ```
 
 Per-open context **replaces** global context. Context accepts strings, booleans, null, finite standard numbers, lists and string-keyed maps, up to 32 levels. Arbitrary objects, byte arrays and non-finite numbers are rejected. Keep context small and exclude secrets; a delivery service may impose additional byte limits.
 
-Context and diagnostics are detached at invocation; later settings do not rewrite an active draft. Capture defaults to enabled; shake defaults to disabled. Initial settings and optional app metadata overrides can also be passed through `FeedbackConfiguration(appId, appVersion, appBuild, context, screenshotEnabled, shakeEnabled)` as the constructor's `configuration` argument, using named arguments as needed.
+Context and diagnostics are detached at invocation. In connected mode, the backend controls capture/shake; `FeedbackConfiguration` is still available for app metadata and host privacy restrictions. Its local shake preference is ignored in connected mode. Backend or host capture disabling wins over per-opening enabling. `setShakeEnabled(true)` only removes a host suppression and cannot override the backend.
 
 Global capture disabling removes an active image and drops pending capture results. Re-enabling affects future openings and never restores a discarded image. It cannot recall bytes your handler already copied.
 
@@ -179,27 +207,28 @@ Shake listens only while foregrounded, suppresses triggers while a draft is acti
 
 | Report field                 | Meaning                                                            |
 | ---------------------------- | ------------------------------------------------------------------ |
-| `id`, `invokedAt`, `trigger` | Stable draft UUID, UTC ISO-8601 invocation time, `code` or `shake` |
-| `message`                    | Trimmed, nonempty feedback                                         |
+| `type`, `id`, `invokedAt`, `trigger` | Form/event, report UUID, UTC invocation time, invocation method `code` or `shake` |
+| `message`, `data`             | Nonempty trimmed form text (empty for events), optional normalized supplied data |
 | `app`, `sdk`                 | App ID/version/build and SDK name/version/platform                 |
 | `device`, `context`          | Invocation-time diagnostic and custom snapshots                    |
 | `screenshot`                 | Optional PNG: `mimeType`, pixel `width`/`height`, `byteSize` and copied `data: ByteArray` |
 
 `report.toJson()` contains metadata and the screenshot descriptor, never binary image bytes. Read/copy `report.screenshot?.data` **before either completion result**; the SDK erases its attempt image afterward, including failure. The original draft image remains available for retry. Copies you make are your responsibility to release.
 
-Call `completion.success()` only after work succeeds; it closes and clears the draft. Call `completion.failure("Try again")` to show an error and retain the text, selected image and ID. Completion is safe from any thread; duplicate/late results are ignored. While pending, editing/Submit/removal are disabled and Close remains available. Custom callbacks have no SDK submission timeout.
+Call `completion.success()` only after work succeeds; it closes and clears the draft. Call `completion.failure("Try again")` to show a chosen message and retain the text, selected image and ID. Unexpected exceptions show a generic error instead of exposing their details. Completion is safe from any thread; duplicate/late results are ignored. While pending, editing/Submit/removal are disabled and Close remains available. Custom callbacks have no SDK submission timeout.
 
-For a working local delay/cancellation example, replace the original callback body with:
+For backend-free development, replace client initialization with this callback overload. Local mode defaults to screenshots on and shake off; use `FeedbackConfiguration` or setters to change those local defaults:
 
 ```kotlin
-lastReportJson = report.toJson().toString(2)
-val handler = android.os.Handler(android.os.Looper.getMainLooper())
-val finish = Runnable { completion.failure("Local test failure. Submit to retry.") }
-completion.onCancel { handler.removeCallbacks(finish) }
-handler.postDelayed(finish, 800)
+feedback = FeedbackClient(this) { _, completion ->
+    val handler = android.os.Handler(android.os.Looper.getMainLooper())
+    val finish = Runnable { completion.failure("Local test failure. Submit to retry.") }
+    completion.onCancel { handler.removeCallbacks(finish) }
+    handler.postDelayed(finish, 800)
+}
 ```
 
-This fails locally after 800 ms; Close cancels the pending task. Replace that task with your actual operation and call success when it finishes. A cancellation hook registered after cancellation runs immediately.
+This local mode always uses the fixed form. The example fails after 800 ms; Close cancels the task. Replace it with your actual asynchronous operation and call success when it finishes. The callback runs on the UI thread: return promptly. A cancellation hook registered after cancellation runs immediately. To combine a custom callback with backend settings, pass `remoteConfiguration = FeedbackDeliveryConfiguration(...)` with the same four service fields instead of `delivery`.
 
 The form is a Dialog in the host Activity and does not pause its timers. A presented draft survives that host's rotation/configuration recreation in memory; backgrounding hides it until the same host resumes. Moving to another Activity cancels the old draft. Process death loses it.
 
@@ -228,7 +257,7 @@ Available RAM includes reclaimable memory; it is not guaranteed allocation headr
 
 There is no polling, disk-space query, directory scan, speed test or process profiling. No user-assigned device name, persistent ID, SSID, IP, location, timezone, permission inventory, logs, clipboard or account identity is fetched automatically.
 
-The library manifest merges `INTERNET` and `ACCESS_NETWORK_STATE`, both normal permissions without runtime prompts. Native PNGs stay in memory; built-in delivery transmits only after Submit. Explain collection to users and update applicable store/privacy disclosures; permission-free access does not waive those obligations.
+The library manifest merges `INTERNET` and `ACCESS_NETWORK_STATE`, both normal permissions without runtime prompts. Native PNGs stay in memory; delivery starts after form Submit or explicit event invocation. Explain collection and update applicable store/privacy disclosures; permission-free access does not waive those obligations.
 
 ## 8. SDK development checks and troubleshooting
 

@@ -29,12 +29,36 @@ public enum JSONValue: Codable, Equatable, Sendable {
 
 public enum FeedbackTrigger: String, Codable, Sendable { case code, shake, shortcut }
 public enum FeedbackSDKPlatform: String, Codable, Sendable { case ios, reactNative = "react-native" }
+public enum FeedbackTriggerType: String, Codable, Sendable { case form, event }
+public enum FeedbackInvocationStatus: String, Codable, Sendable { case presented, alreadyOpen, submitted }
+
+public struct FeedbackInvocationOptions: Sendable {
+    public var context: [String: JSONValue]?
+    public var screenshotEnabled: Bool?
+    public var reportID: String?
+    public init(context: [String: JSONValue]? = nil, screenshotEnabled: Bool? = nil, reportID: String? = nil) {
+        self.context = context; self.screenshotEnabled = screenshotEnabled; self.reportID = reportID
+    }
+}
+
+public struct FeedbackInvocationResult: Encodable, Sendable {
+    public let status: FeedbackInvocationStatus
+    public let reportID: String?
+    enum CodingKeys: String, CodingKey { case status; case reportID = "reportId" }
+}
+
+public struct FeedbackInvocationError: Error, LocalizedError, Sendable {
+    public let reportID: String
+    public var errorDescription: String? { "Could not submit the event. Retry using the same reportId." }
+}
 
 public struct FeedbackConfiguration: Sendable {
     public var appID: String?
     public var appVersion: String?
     public var appBuild: String?
+    /// A host privacy restriction; true never overrides backend capture disabling.
     public var screenshotEnabled: Bool
+    /// Local-mode preference. Connected clients use the backend shake setting.
     public var shakeEnabled: Bool
     public var sdkPlatform: FeedbackSDKPlatform
 
@@ -96,6 +120,7 @@ public struct FeedbackSDKInfo: Codable, Sendable {
 
 /// The screenshot bytes are deliberately excluded from JSON serialization.
 public struct FeedbackReport: Encodable, Sendable {
+    public let type: FeedbackTriggerType
     public let id: String
     public let invokedAt: String
     public let trigger: FeedbackTrigger
@@ -105,19 +130,22 @@ public struct FeedbackReport: Encodable, Sendable {
     public let device: [String: JSONValue]
     public let context: [String: JSONValue]
     public let screenshot: FeedbackScreenshot?
+    public let data: FeedbackPayload?
 
     public init(id: String, invokedAt: String, trigger: FeedbackTrigger, message: String,
                 app: FeedbackApp, sdk: FeedbackSDKInfo, device: [String: JSONValue],
-                context: [String: JSONValue], screenshot: FeedbackScreenshot?) {
+                context: [String: JSONValue], screenshot: FeedbackScreenshot?, type: FeedbackTriggerType = .form, data: FeedbackPayload? = nil) {
+        self.type = type; self.data = data
         self.id = id; self.invokedAt = invokedAt; self.trigger = trigger; self.message = message
         self.app = app; self.sdk = sdk; self.device = device; self.context = context; self.screenshot = screenshot
     }
 
-    enum CodingKeys: String, CodingKey { case id, invokedAt, trigger, message, app, sdk, device, context, screenshot }
+    enum CodingKeys: String, CodingKey { case type, id, invokedAt, trigger, message, app, sdk, device, context, screenshot, data }
     private struct ScreenshotDescriptor: Encodable { let mimeType: String; let width: Int; let height: Int; let byteSize: Int }
 
     public func encode(to encoder: Encoder) throws {
         var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encode(type, forKey: .type); try values.encodeIfPresent(data, forKey: .data)
         try values.encode(id, forKey: .id); try values.encode(invokedAt, forKey: .invokedAt)
         try values.encode(trigger, forKey: .trigger); try values.encode(message, forKey: .message)
         try values.encode(app, forKey: .app); try values.encode(sdk, forKey: .sdk)

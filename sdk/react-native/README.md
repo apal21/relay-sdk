@@ -1,8 +1,10 @@
 # React Native feedback SDK
 
-`@feedback-sdk/react-native` opens a native form with a message field, an optional removable screenshot, Submit and Close. Open it from code or enable shake. Swift/Kotlin own the UI, capture and diagnostics; your app chooses an asynchronous submission handler or built-in delivery.
+`@feedback-sdk/react-native` follows one backend trigger: `form` opens a message field, optional removable screenshot, Submit and Close; `event` sends supplied data without UI. Swift/Kotlin own UI, capture and diagnostics. Choose an asynchronous submission handler or built-in delivery. Shake applies only to forms.
 
 This version is unpublished. Install its local npm tarball. The installed package contains the native implementation and needs no sibling SDK checkout. Its only runtime requirements are its React and React Native peers.
+
+For agent-assisted integration, explicitly point your coding agent to [AGENTS.md](AGENTS.md), also included in the npm archive. Instructions inside dependencies may not be discovered automatically from your app's working folder.
 
 ## 1. Requirements
 
@@ -16,7 +18,7 @@ This version is unpublished. Install its local npm tarball. The installed packag
 
 Install this SDK into an existing native React Native app. It must be compiled into the native binary; Metro refresh alone cannot install Swift/Kotlin. Expo Go is unsupported. An Expo app needs its own native build, with a React Native version in the peer range above. Its platform minimums may be higher than the SDK's.
 
-iOS opening currently requires a foreground `UIWindowScene`. A scene-less AppDelegate-only host is unsupported. Android opening requires a foreground Activity. Web builds use a separate web SDK.
+iOS form presentation requires a foreground `UIWindowScene`; a scene-less AppDelegate-only host cannot present forms. Android forms require a foreground Activity. Event submission can run without a native UI host, omitting its image/window-specific diagnostics. Web builds use a separate web SDK.
 
 ## 2. Pack and install
 
@@ -53,7 +55,7 @@ Autolinking adds the native module. React Native Codegen generates bindings from
 
 ## 3. Initialize once in `App.tsx`
 
-This complete screen opens feedback without a backend. Its handler accepts and discards each report locally; it uploads and stores nothing. Replace that handler with your own awaited operation or the direct-delivery configuration below to collect feedback.
+This complete screen loads behavior from your backend and submits directly to it. Replace the service URL, project ID, trigger ID and publishable key. One initialization owns one trigger ID; it cannot change per call. No local shake or screenshot preference is needed.
 
 ```tsx
 import React, { useEffect, useState } from 'react';
@@ -68,11 +70,11 @@ export default function App() {
     let active = true;
     setReady(false);
     void Feedback.initialize({
-      screenshotEnabled: true,
-      shakeEnabled: false,
-      onSubmit: async (_report, { signal }) => {
-        if (signal.aborted) throw new Error('Submission cancelled');
-        if (active) setStatus('Accepted locally; nothing uploaded.');
+      delivery: {
+        baseUrl: 'https://your-api.example.com',
+        projectId: 'your-project-uuid',
+        triggerId: 'your-trigger-uuid',
+        publishableKey: 'your-publishable-project-key',
       },
     }).then(() => {
       if (active) { setReady(true); setStatus('Ready'); }
@@ -86,7 +88,9 @@ export default function App() {
   }, []);
 
   const open = () => {
-    void Feedback.open().catch(() => setStatus('Could not open feedback.'));
+    void Feedback.invoke({ source: 'feedback-button' }).then(result => {
+      if (result.status === 'submitted') setStatus('Report sent.');
+    }).catch(() => setStatus('Feedback unavailable. Try again.'));
   };
   return <View style={{ flex: 1, justifyContent: 'center', padding: 24, gap: 16 }}>
     <Text>{status}</Text>
@@ -97,36 +101,50 @@ export default function App() {
 
 Keep one initialization owner near the app root. Await initialization before other operations. Lifecycle transitions are serialized, including React StrictMode's setup/cleanup/setup. A second initialization while already initialized rejects; intentionally restart with `await Feedback.shutdown()` before initializing again. Operations reject while a transition is pending.
 
+Connected initialization waits for a valid backend configuration before resolving. A failure rejects initialization and permits retry; no automatic trigger is enabled first. Settings are fetched by the canonical Swift/Kotlin SDK, without another configuration library or a JavaScript copy of the parser.
+
 ## 4. Open and configure feedback
 
 After initialization, call this from a button or another app action:
 
 ```ts
-const result = await Feedback.open({
+const result = await Feedback.invoke({ source: 'checkout' }, {
   context: { screen: 'Checkout' },
-  screenshotEnabled: true,
 });
-// 'presented' or 'alreadyOpen'; this is not a submission receipt.
+// result.status: 'presented', 'alreadyOpen' or 'submitted'.
 ```
 
-Omit the options for the defaults. An active draft returns `alreadyOpen` and ignores new opening options. A new draft copies its context; per-opening context replaces the configured context completely.
+Omit input/options when unnecessary. With a form trigger, the result returns after presentation; the user still must enter text and Submit. With an event trigger, it waits for acceptance and returns `submitted` plus `reportId`, without UI. An open draft returns `alreadyOpen` and keeps its original data/options. A second in-progress event rejects as busy. Per-invocation context replaces configured context completely.
+
+`Feedback.open(options)` remains a form-only convenience returning `'presented'` or `'alreadyOpen'`; it rejects for event triggers.
+
+### Send strings, objects or errors
+
+From your own error handler, call `await Feedback.invoke(error)`. Backend `type: 'event'` submits without a form. No global error listener or automatic error boundary is installed.
+
+JavaScript snapshots input into `report.data = { type, value, truncated }` before crossing the native bridge. Own data properties and available error name/message/stack/cause/code are preserved. Circular/shared identities use `$ref` paths; maps, sets, dates, bigint and special values use `$type` markers. Binary values record byte length only. Ordinary getters, `toJSON` and custom `toString` are skipped. Native error formatting and proxies may still execute host/runtime code. Pass a small plain object for exact control; context keeps its separate strict-JSON rules.
+
+The snapshot stops at 8 nested levels, 500 nodes or 50 entries per container, limits strings to 8 KiB and encoded data to 32 KiB, and checks a soft 25 ms budget. Larger content sets `truncated: true`. Common credential keys are redacted, but secrets inside strings/stacks are not detected. No new runtime library is added.
+
+An event delivery failure throws exported `FeedbackInvocationError` with `reportId`. Save the original input/ID; explicitly retry using `Feedback.invoke(originalInput, { reportId })`. No failed-event draft is retained and nothing retries automatically. An oversized event image can retry with `screenshotEnabled: false` and the same ID. `close()`/`shutdown()` cancels pending work cooperatively. Event screenshots follow the backend flag plus host privacy restrictions; they have no preview or user Submit step.
 
 | Method | Effect |
 | --- | --- |
 | `replaceContext({ userId: 'app-supplied-id' })` | Replace context for future openings |
 | `clearContext()` | Clear context for future openings |
 | `setScreenshotEnabled(false)` | Disable capture globally and discard an active image |
-| `setShakeEnabled(true)` | Enable shake; iOS also requires motion forwarding below |
-| `close()` | Discard the active draft and cancel pending submission |
+| `refreshConfiguration()` | Fetch and apply backend changes |
+| `setShakeEnabled(false)` | Temporarily suppress backend-enabled shake at the host |
+| `close()` | Discard the active draft or cancel a pending event |
 | `shutdown()` | Release native client/listeners; later initialization is allowed |
 
 Call these as `await Feedback.method(...)`. Context accepts plain JSON objects/arrays, strings, finite numbers, booleans and null; its root must be an object. Cycles, class instances, functions and undefined are rejected. Limits are 20 nesting levels and 64 KiB of UTF-8 JSON. Later caller mutations do not change an opening snapshot. On logout, close the existing draft before clearing identity: `await Feedback.close(); await Feedback.clearContext();`.
 
-Initialization also accepts `context`, `appId`, `appVersion` and `appBuild`. App metadata defaults to the native bundle/package. Global capture disabling wins over per-opening enabling; enabling later does not restore a discarded image.
+Initialization also accepts `context`, `appId`, `appVersion` and `appBuild`. App metadata defaults to the native bundle/package. Backend and host capture prohibitions both win over per-opening enabling. `setScreenshotEnabled(true)` only permits the backend setting; it does not restore an image. In connected mode, `setShakeEnabled(true)` only removes a host suppression; it cannot override the backend.
 
 ## 5. Optional shake integration
 
-Shake defaults to disabled. Android starts foreground accelerometer tracking after `setShakeEnabled(true)` and needs no motion hook. iOS needs explicit UIKit forwarding, followed by the same JavaScript call. Both platforms suppress triggers while feedback is open and apply a two-second cooldown.
+The backend's `shakeEnabled` controls shake. Android starts foreground accelerometer tracking automatically when enabled and needs no motion hook. iOS still needs explicit UIKit forwarding because the backend cannot install a responder hook. Do not call `setShakeEnabled(true)` during normal connected setup. Both platforms suppress triggers while feedback is open and apply a two-second cooldown.
 
 If your existing SceneDelegate owns window creation, import `FeedbackSDK` and replace only its window constructor, retaining the existing React Native root setup:
 
@@ -198,36 +216,46 @@ UIKit's responder chain controls motion delivery; check the optional gesture on 
 
 | Report field | Meaning |
 | --- | --- |
-| `id` | Draft UUID, stable across retries; use for backend deduplication |
+| `type`, `id` | Form/event and report UUID; form retries retain it, event retries can explicitly reuse it |
 | `invokedAt`, `trigger` | Opening time and `code`/`shake` for native triggers |
-| `message` | Trimmed, nonempty feedback text |
+| `message`, `data` | Nonempty trimmed form text (empty for events), optional normalized supplied data |
 | `app`, `sdk` | App metadata and SDK identity; `sdk.platform` is `react-native` |
 | `device`, `context` | Opening diagnostics and your copied custom values |
 | `screenshot` | Optional `{ uri, mimeType: 'image/png', width, height, byteSize }` |
 
 The URI is an **app-private temporary file**, not base64 or a public URL. Read/copy it before the handler settles, whether it resolves or rejects. A rejected attempt deletes its file while the native draft may retain its image for retry. Every retry supplies a new URI; never retain an old URI as a durable attachment. Stop reading on cancellation and clean up copies owned by your app. JSON serialization does not upload PNG bytes.
 
+These lifetime rules also apply to event reports. Native submission waits for the JavaScript handler's acknowledgement, including all upload/finalization work, before releasing the temporary image. `trigger` describes the invocation method; configured `triggerId` identifies the backend route.
+
 Close, shutdown and native runtime teardown abort `signal`; observe it in pending work, including passing it to `fetch`. Late results are ignored. Cancellation cannot retract a request already accepted by a server. Custom handlers have no SDK-imposed timeout. Drafts are in memory only, with no persistent/offline queue.
 
 ## 7. Use built-in delivery
 
-Replace the existing `Feedback.initialize({ ... })` call's options with this delivery configuration, keeping the effect's `.then`, `.catch` and cleanup handling. Do not add another initialization:
+The initialization above uses built-in delivery. The service must return configuration from this route using the project key:
 
-```ts
-Feedback.initialize({
-  delivery: {
-    baseUrl: 'https://your-api.example.com',
-    projectId: 'your-project-uuid',
-    formId: 'your-form-uuid',
-    publishableKey: 'your-publishable-project-key',
-    timeoutMs: 30_000,
-  },
-})
+```http
+GET /v1/sdk/projects/{projectId}/triggers/{triggerId}
+X-Feedback-Key: your-publishable-project-key
 ```
 
-Exactly one submission mode is required. Supply a deployed compatible service and explicitly issued project/form/key values. The service must implement `/v1/sdk/projects/{projectId}/forms/{formId}/uploads` and `/events`: text-only feedback posts an event; image feedback obtains a presigned multipart upload, uploads the file, then finalizes the event. Success requires `{ receipt: { eventId, reportId, receivedAt } }` with a matching report ID. The project key is sent to the API in `X-Feedback-Key`, never to storage.
+```json
+{
+  "schemaVersion": 1,
+  "type": "form",
+  "enabled": true,
+  "screenshotEnabled": true,
+  "shakeEnabled": true,
+  "shortcut": null
+}
+```
 
-The per-request timeout defaults to 30 seconds, including JSON response reading. Direct delivery rejects images above 8 MiB before upload and permits retry after image removal. The private file remains available until the delivery handler settles. Keys are publishable; app IDs and diagnostics do not authenticate app ownership. The server enforces acceptance and abuse limits.
+`type` must be `form` or `event`; the three booleans are required. `shortcut` is for web. Events ignore shake/shortcut, while `screenshotEnabled` also controls event/error capture. Unknown types/versions and invalid settings fail initialization. Settings stay in memory until refresh/shutdown, with no polling or disk cache. `refreshConfiguration()` shares concurrent requests and applies changes. A failed refresh preserves the last valid settings; disabling or changing type cancels active work. Changes are not pushed instantly.
+
+Exactly one submission mode is required. POST report JSON to **the exact GET URL**, with `Content-Type: application/json` and `X-Feedback-Key`. An image first requests a ticket at that URL's `/uploads` child, uploads its file to the returned storage URL without the key, then POSTs metadata and `uploadId` to the trigger URL. Success requires `{ receipt: { eventId, reportId, receivedAt } }` with the matching report ID; the service must deduplicate retries. There are no `/configuration` or `/events` suffixes; the old `formId` setting is removed.
+
+For custom submission with backend settings, replace `delivery` with `remoteConfiguration` containing the same values, and supply `onSubmit`. For backend-free development, supply only `onSubmit`; local mode always uses the fixed form, defaults to capture on/shake off and accepts local settings. Do not combine `delivery` and `remoteConfiguration`.
+
+`delivery.timeoutMs` defaults to 30 seconds per request, including configuration/response reading. Direct delivery rejects images above 8 MiB before upload and permits retry after image removal. The private file remains available until delivery settles. Keys are publishable; app IDs and diagnostics do not authenticate app ownership. The server enforces acceptance and abuse limits.
 
 ## 8. Capture, diagnostics and privacy
 
@@ -237,7 +265,7 @@ Diagnostics are a best-effort opening snapshot, retained on retry. Missing readi
 
 `memoryAvailableAppBytes` on iOS is app allocation headroom; Android's `memoryAvailableSystemBytes` is available system memory. `memoryTotalBytes` is physical RAM on iOS and kernel-accessible RAM on Android. Neither available-memory value measures app usage. Disk space and device uptime are omitted. Viewport dimensions and nested `safeAreaInsets` use iOS points or Android dp; display and screenshot dimensions use pixels. Screenshot scaling can make these differ.
 
-The SDK does not collect personal device names, persistent device IDs, SSIDs, location, contacts, clipboard, request/console histories or logged-in identity. Add a user ID only through deliberate context. No runtime permission prompts are requested. The package includes an iOS privacy manifest and Android network-state/Internet declarations; review your app's disclosures for its actual data use.
+The SDK does not query personal device names, persistent IDs, SSIDs, location, contacts, clipboard, request/console histories or logged-in identity. Identifying values may still appear in screenshots or explicitly supplied text, context and data. No runtime permission prompts are requested. The package includes an iOS privacy manifest and Android network-state/Internet declarations; review your app's disclosures for its actual data use.
 
 ## 9. SDK development and troubleshooting
 
@@ -249,7 +277,8 @@ From `sdk/react-native`, use `npm run build`, `npm test` and `npm run codegen` t
 | Invalid hook call / duplicate React | Install the tarball instead of linking the SDK development directory |
 | Already initialized / initialize-before-use | Keep one owner, await initialization and avoid pending lifecycle transitions |
 | iOS cannot open | Ensure one foreground scene/key window and a visible root controller |
-| Shake does nothing or opens two interfaces | Install one iOS forwarding hook, enable SDK shake and reserve the developer-menu gesture |
+| Shake does nothing or opens two interfaces | Check backend `shakeEnabled`, install one iOS forwarding hook and reserve the developer-menu gesture |
+| Configuration fails | Check the GET route, service values, network access and supported response version; retry initialization |
 | Image URI disappeared after rejection | Consume inside the attempt; use the fresh URI supplied on retry |
 | Old user context after logout | Close the existing draft, then clear/replace future context |
 | Native diagnostic changes are missing | Repack/reinstall and rebuild; JavaScript refresh cannot replace native collectors |

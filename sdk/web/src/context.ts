@@ -13,7 +13,7 @@ export function copyContext(context: FeedbackContext): FeedbackContext {
     seen.add(value);
     let result: JSONValue;
     if (Array.isArray(value)) {
-      result = value.map((item) => copy(item, depth + 1));
+      result = Array.from({ length: value.length }, (_, index) => copy(value[index], depth + 1));
     } else {
       if (Object.getPrototypeOf(value) !== Object.prototype && Object.getPrototypeOf(value) !== null) {
         throw new TypeError("Feedback context must contain only plain JSON objects.");

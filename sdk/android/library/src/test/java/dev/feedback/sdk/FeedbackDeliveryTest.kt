@@ -22,11 +22,65 @@ class FeedbackDeliveryTest {
     private val reportId = "8d81e8dd-5df6-43c6-a420-170ed02e8000"
     private val png = byteArrayOf(0, 1, 2, -1, 5)
 
+    @Test fun configurationUsesAuthenticatedGetWithoutARequestBody() = server { base, handle ->
+        handle { exchange ->
+            assertEquals("GET", exchange.requestMethod)
+            assertEquals("/v1/sdk/projects/project/triggers/form", exchange.requestURI.path)
+            assertEquals("publishable-test", exchange.requestHeaders.getFirst("X-Feedback-Key"))
+            assertEquals(0, exchange.requestBody.readBytes().size)
+            respond(exchange, 200, """{"schemaVersion":1, "type": "form","enabled":false,"screenshotEnabled":true,"shakeEnabled":false}""")
+        }
+        withDelivery(base) { delivery ->
+            val result = loadConfiguration(delivery)
+            assertFalse(result.enabled); assertTrue(result.screenshotEnabled); assertFalse(result.shakeEnabled)
+        }
+    }
+
+    @Test fun configurationRequiresSupportedVersionAndActualBooleans() = server { base, handle ->
+        withDelivery(base) { delivery ->
+            for (body in listOf("{}", """{"schemaVersion":2, "type": "form","enabled":true,"screenshotEnabled":true,"shakeEnabled":true}""",
+                """{"schemaVersion":1, "type": "form","enabled":"true","screenshotEnabled":true,"shakeEnabled":true}""",
+                """{"schemaVersion":1, "type": "form","enabled":true,"shakeEnabled":true}""")) {
+                handle { respond(it, 200, body) }
+                try { loadConfiguration(delivery); fail("Invalid configuration was accepted") } catch (_: java.io.IOException) { }
+            }
+        }
+    }
+
+    @Test fun configurationRejectsOversizedResponsesAndRedirects() = server { base, handle ->
+        val leaked = AtomicInteger()
+        handle { exchange ->
+            if (exchange.requestURI.path == "/leak") { leaked.incrementAndGet(); respond(exchange, 200, "{}") }
+            else { exchange.responseHeaders.add("Location", "$base/leak"); respond(exchange, 302, "") }
+        }
+        withDelivery(base) { delivery ->
+            try { loadConfiguration(delivery); fail("Redirect accepted") } catch (_: java.io.IOException) { }
+            assertEquals(0, leaked.get())
+            handle { respond(it, 200, " ".repeat(16 * 1024 + 1)) }
+            try { loadConfiguration(delivery); fail("Oversized configuration accepted") } catch (_: java.io.IOException) { }
+        }
+    }
+
+    @Test fun cancelledConfigurationCannotCompleteAndDoesNotBlockFollowingRequests() = server { base, handle ->
+        val started = CountDownLatch(1); val release = CountDownLatch(1); val finishes = AtomicInteger()
+        handle { exchange ->
+            started.countDown(); release.await(3, TimeUnit.SECONDS)
+            runCatching { respond(exchange, 200, "{}") }
+        }
+        withDelivery(base) { delivery ->
+            val cancel = delivery.loadConfiguration { finishes.incrementAndGet() }
+            assertTrue(started.await(2, TimeUnit.SECONDS)); cancel(); release.countDown()
+            handle { respond(it, 200, """{"schemaVersion":1, "type": "form","enabled":true,"screenshotEnabled":false,"shakeEnabled":true}""") }
+            assertTrue(loadConfiguration(delivery).shakeEnabled)
+            assertEquals(0, finishes.get())
+        }
+    }
+
     @Test fun textOnlyUsesOneAuthenticatedEventsRequest() = server { base, handle ->
         val requests = AtomicInteger()
         handle { exchange ->
             requests.incrementAndGet()
-            assertTrue(exchange.requestURI.path.endsWith("/events"))
+            assertTrue(exchange.requestURI.path.endsWith("/triggers/form"))
             assertEquals("publishable-test", exchange.requestHeaders.getFirst("X-Feedback-Key"))
             val json = JSONObject(String(exchange.requestBody.readBytes(), Charsets.UTF_8))
             assertEquals(reportId, json.getString("id")); assertFalse(json.has("screenshot")); assertFalse(json.has("uploadId"))
@@ -68,7 +122,7 @@ class FeedbackDeliveryTest {
         }
         val report = report(FeedbackScreenshot(png, 2, 3))
         withDelivery(base) { delivery -> assertNull(submit(delivery, report)) }
-        assertEquals(listOf("/v1/sdk/projects/project/forms/form/uploads", "/storage", "/v1/sdk/projects/project/forms/form/events"), paths)
+        assertEquals(listOf("/v1/sdk/projects/project/triggers/form/uploads", "/storage", "/v1/sdk/projects/project/triggers/form"), paths)
         assertArrayEquals(png, report.screenshot!!.data)
     }
 
@@ -192,6 +246,14 @@ class FeedbackDeliveryTest {
         return error
     }
 
+    private fun loadConfiguration(delivery: FeedbackDelivery): FeedbackRuntimeConfiguration {
+        val done = CountDownLatch(1)
+        val result = AtomicReference<Result<FeedbackRuntimeConfiguration>>()
+        delivery.loadConfiguration { result.set(it); done.countDown() }
+        assertTrue("Configuration did not settle", done.await(4, TimeUnit.SECONDS))
+        return result.get().getOrThrow()
+    }
+
     private fun respond(exchange: HttpExchange, status: Int, body: String) {
         val bytes = body.toByteArray(Charsets.UTF_8)
         exchange.responseHeaders.add("Content-Type", "application/json")
@@ -225,13 +287,15 @@ class FeedbackDeliveryTest {
         val requestHeaders = Headers()
         val responseHeaders = Headers()
         val requestURI: URI
+        val requestMethod: String
         val requestBody: InputStream
         val responseBody get() = socket.getOutputStream()
 
         init {
             socket.soTimeout = 4000
             val input = socket.getInputStream()
-            requestURI = URI(line(input).split(' ')[1])
+            val firstLine = line(input).split(' ')
+            requestMethod = firstLine[0]; requestURI = URI(firstLine[1])
             while (true) {
                 val header = line(input)
                 if (header.isEmpty()) break

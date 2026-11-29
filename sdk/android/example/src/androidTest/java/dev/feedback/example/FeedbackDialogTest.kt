@@ -18,6 +18,7 @@ import androidx.lifecycle.Lifecycle
 import dev.feedback.sdk.FeedbackClient
 import dev.feedback.sdk.FeedbackCompletion
 import dev.feedback.sdk.FeedbackConfiguration
+import dev.feedback.sdk.FeedbackDeliveryConfiguration
 import dev.feedback.sdk.FeedbackOpenOptions
 import dev.feedback.sdk.FeedbackReport
 import org.junit.Assert.*
@@ -28,12 +29,255 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.CopyOnWriteArrayList
+import java.net.InetAddress
+import java.net.ServerSocket
 import kotlin.concurrent.thread
 
 /** Real-window regressions: a separate SDK Activity used to pause RN's JS timers. */
 @RunWith(AndroidJUnit4::class)
 class FeedbackDialogTest {
     private val instrumentation get() = InstrumentationRegistry.getInstrumentation()
+
+    @Test fun captureDisablingWhileLoadingCannotBeReversedForTheActiveInvocation() {
+        for (type in listOf("form", "event")) for (initiallyEnabled in listOf(true, false)) {
+            val started = CountDownLatch(1); val release = CountDownLatch(1)
+            val response = AtomicReference("""{"schemaVersion":1,"type":"$type","enabled":true,"screenshotEnabled":true,"shakeEnabled":false}""")
+            configurationServer(response, started, release) { base ->
+                withHost { host, _, _ ->
+                    val reports = CopyOnWriteArrayList<FeedbackReport>(); val submitted = CountDownLatch(1)
+                    val invoked = CountDownLatch(1)
+                    lateinit var client: FeedbackClient
+                    main {
+                        client = FeedbackClient(host.get().application, configuration = FeedbackConfiguration(screenshotEnabled = initiallyEnabled), remoteConfiguration = FeedbackDeliveryConfiguration(base, "project", "trigger", "pk_test")) { report, completion ->
+                            reports.add(report); completion.success(); submitted.countDown()
+                        }
+                        client.invoke("attached", host.get()) { assertTrue(it.isSuccess); invoked.countDown() }
+                    }
+                    try {
+                        assertTrue(started.await(3, TimeUnit.SECONDS))
+                        main { if (initiallyEnabled) client.setScreenshotEnabled(false); client.setScreenshotEnabled(true) }
+                        release.countDown(); assertTrue(invoked.await(5, TimeUnit.SECONDS))
+                        if (type == "form") { typeMessage("Text only"); click("Submit") }
+                        assertTrue(submitted.await(5, TimeUnit.SECONDS))
+                        assertNull("Re-enabling must affect future invocations only", reports.single().screenshot)
+                    } finally { main { client.destroy() } }
+                }
+            }
+        }
+    }
+
+    @Test fun eventTriggerSubmitsDataWithoutAnActivityAndReturnsAStableRetryId() {
+        val started = CountDownLatch(1); val release = CountDownLatch(0)
+        val response = AtomicReference("""{"schemaVersion":1,"type":"event","enabled":true,"screenshotEnabled":false,"shakeEnabled":true}""")
+        configurationServer(response, started, release) { base ->
+            withHost { host, _, pauses ->
+                val reports = CopyOnWriteArrayList<FeedbackReport>()
+                lateinit var client: FeedbackClient
+                main {
+                    client = FeedbackClient(host.get().application, remoteConfiguration = FeedbackDeliveryConfiguration(base, "project", "trigger", "pk_test")) { report, completion ->
+                        reports.add(report)
+                        if (reports.size == 1) completion.failure("private token") else completion.success()
+                    }
+                }
+                try {
+                    val id = java.util.UUID.randomUUID().toString()
+                    val first = CountDownLatch(1); val error = AtomicReference<Throwable>()
+                    client.invoke(IllegalArgumentException("problem"), options = dev.feedback.sdk.FeedbackInvocationOptions(reportId = id)) {
+                        error.set(it.exceptionOrNull()); first.countDown()
+                    }
+                    assertTrue(first.await(5, TimeUnit.SECONDS))
+                    val failure = error.get() as dev.feedback.sdk.FeedbackInvocationException
+                    assertEquals(id, failure.reportId); assertFalse(failure.message!!.contains("private token"))
+                    val next = CountDownLatch(1)
+                    client.invoke(IllegalArgumentException("problem"), options = dev.feedback.sdk.FeedbackInvocationOptions(reportId = id)) {
+                        assertEquals("submitted", it.getOrThrow().status); assertEquals(id, it.getOrThrow().reportId); next.countDown()
+                    }
+                    assertTrue(next.await(5, TimeUnit.SECONDS)); assertEquals(2, reports.size)
+                    assertEquals("event", reports[0].type); assertEquals("error", reports[0].data!!.type)
+                    assertNull(reports[0].screenshot); assertFalse(reports[0].device.containsKey("viewport"))
+                    assertFalse(client.isOpen); assertEquals(0, pauses.get())
+                } finally { main { client.destroy() } }
+            }
+        }
+    }
+
+    @Test fun delayedScreenshotCleanupCannotSuppressALaterEvent() {
+        val started = CountDownLatch(1); val release = CountDownLatch(0)
+        val response = AtomicReference("""{"schemaVersion":1,"type":"event","enabled":true,"screenshotEnabled":true,"shakeEnabled":false}""")
+        configurationServer(response, started, release) { base ->
+            withHost { host, _, _ ->
+                val loaded = CountDownLatch(1); val submitted = CountDownLatch(1)
+                val report = AtomicReference<FeedbackReport>()
+                lateinit var client: FeedbackClient
+                main {
+                    client = FeedbackClient(host.get().application, remoteConfiguration = FeedbackDeliveryConfiguration(base, "project", "trigger", "pk_test")) { value, done ->
+                        report.set(value); done.success(); submitted.countDown()
+                    }
+                    client.refreshConfiguration { assertTrue(it.isSuccess); loaded.countDown() }
+                }
+                try {
+                    assertTrue(loaded.await(4, TimeUnit.SECONDS))
+                    SystemClock.sleep(160) // Ensure the host has a rendered capture buffer.
+                    val blocked = CountDownLatch(1); val resume = CountDownLatch(1)
+                    android.os.Handler(android.os.Looper.getMainLooper()).post { blocked.countDown(); resume.await(3, TimeUnit.SECONDS) }
+                    try {
+                        assertTrue(blocked.await(3, TimeUnit.SECONDS))
+                        client.setScreenshotEnabled(false); client.setScreenshotEnabled(true)
+                        client.invoke("new event", host.get()) { assertTrue(it.isSuccess) }
+                    } finally { resume.countDown() }
+                    assertTrue(submitted.await(5, TimeUnit.SECONDS))
+                    assertNotNull("Earlier cleanup must not disable a later invocation", report.get().screenshot)
+                } finally { main { client.destroy() } }
+            }
+        }
+    }
+
+    @Test fun typeChangeCancellationCannotDiscardAReplacementForm() {
+        val started = CountDownLatch(1); val release = CountDownLatch(0)
+        val response = AtomicReference("""{"schemaVersion":1,"type":"event","enabled":true,"screenshotEnabled":false,"shakeEnabled":false}""")
+        configurationServer(response, started, release) { base ->
+            withHost { host, _, _ ->
+                val entered = CountDownLatch(1)
+                lateinit var client: FeedbackClient
+                main { client = FeedbackClient(host.get().application, remoteConfiguration = FeedbackDeliveryConfiguration(base, "project", "trigger", "pk_test")) { _, _ -> entered.countDown() } }
+                try {
+                    client.invoke("event", host.get()) { result -> if (result.isFailure) client.open(host.get()) }
+                    assertTrue(entered.await(5, TimeUnit.SECONDS))
+                    response.set("""{"schemaVersion":1,"type":"form","enabled":true,"screenshotEnabled":false,"shakeEnabled":false}""")
+                    val refreshed = CountDownLatch(1)
+                    main { client.refreshConfiguration { assertTrue(it.isSuccess); refreshed.countDown() } }
+                    assertTrue(refreshed.await(5, TimeUnit.SECONDS))
+                    assertTrue("Cancellation must not close a newer form", client.isOpen)
+                } finally { main { client.destroy() } }
+            }
+        }
+    }
+
+    @Test fun closingAHeadlessEventCancelsItsHandlerAndIgnoresLateCompletion() {
+        val started = CountDownLatch(1); val release = CountDownLatch(0)
+        val response = AtomicReference("""{"schemaVersion":1,"type":"event","enabled":true,"screenshotEnabled":false,"shakeEnabled":false}""")
+        configurationServer(response, started, release) { base ->
+            withHost { host, _, _ ->
+                val entered = CountDownLatch(1); val cancelled = CountDownLatch(1); val completed = CountDownLatch(1)
+                val completion = AtomicReference<FeedbackCompletion>(); val results = CopyOnWriteArrayList<Boolean>()
+                lateinit var client: FeedbackClient
+                main {
+                    client = FeedbackClient(host.get().application, remoteConfiguration = FeedbackDeliveryConfiguration(base, "project", "trigger", "pk_test")) { _, done ->
+                        completion.set(done); done.onCancel { cancelled.countDown() }; entered.countDown()
+                    }
+                }
+                try {
+                    client.invoke("pending") { results.add(it.isSuccess); completed.countDown() }
+                    assertTrue(entered.await(5, TimeUnit.SECONDS)); main { client.close() }
+                    assertTrue(cancelled.await(3, TimeUnit.SECONDS)); assertTrue(completed.await(3, TimeUnit.SECONDS))
+                    completion.get().success(); instrumentation.waitForIdleSync()
+                    assertEquals(listOf(false), results); assertFalse(client.isOpen)
+                } finally { main { client.destroy() } }
+            }
+        }
+    }
+
+    @Test fun unexpectedHostExceptionsStayPrivateAndTheDraftCanRetry() {
+        withHost { host, _, _ ->
+            val ids = CopyOnWriteArrayList<String>()
+            lateinit var client: FeedbackClient
+            main {
+                client = FeedbackClient(host.get().application, FeedbackConfiguration(screenshotEnabled = false)) { report, done ->
+                    ids.add(report.id)
+                    if (ids.size == 1) throw IllegalStateException("private credential") else done.success()
+                }
+            }
+            try {
+                open(client, host.get()); typeMessage("Keep this draft"); click("Submit")
+                await { findText("Could not submit feedback. Please try again.") != null }
+                assertNull(findText("private credential")); assertTrue(client.isOpen)
+                click("Submit"); await { !client.isOpen }
+                assertEquals(2, ids.size); assertEquals(ids[0], ids[1])
+            } finally { main { client.destroy() } }
+            val traversed = AtomicInteger(); val completed = CountDownLatch(1)
+            val input = object : Iterable<Int> {
+                override fun iterator(): Iterator<Int> { traversed.incrementAndGet(); return listOf(1).iterator() }
+            }
+            client.invoke(input) { assertTrue(it.isFailure); completed.countDown() }
+            assertTrue(completed.await(3, TimeUnit.SECONDS)); assertEquals(0, traversed.get())
+        }
+    }
+
+    @Test fun backendConfigurationGatesOpeningAndCanDisableAnActiveSubmission() {
+        val started = CountDownLatch(1); val release = CountDownLatch(1)
+        val response = AtomicReference("""{"schemaVersion":1, "type": "form","enabled":true,"screenshotEnabled":false,"shakeEnabled":false}""")
+        configurationServer(response, started, release) { base ->
+            withHost { host, _, _ ->
+                val report = AtomicReference<FeedbackReport>(); val completion = AtomicReference<FeedbackCompletion>()
+                val cancelled = CountDownLatch(1); val loaded = CountDownLatch(1)
+                lateinit var client: FeedbackClient
+                main {
+                    client = FeedbackClient(host.get().application, remoteConfiguration = FeedbackDeliveryConfiguration(base, "project", "form", "pk_test")) { value, done ->
+                        report.set(value); completion.set(done); done.onCancel { cancelled.countDown() }
+                    }
+                    client.refreshConfiguration { assertTrue(it.isSuccess); loaded.countDown() }
+                    client.open(host.get()) { assertTrue("Opening must wait for backend settings", it.isFailure) }
+                    assertFalse(client.isOpen)
+                }
+                try {
+                    assertTrue(started.await(3, TimeUnit.SECONDS)); release.countDown()
+                    assertTrue(loaded.await(4, TimeUnit.SECONDS)); open(client, host.get())
+                    typeMessage("Server-controlled capture"); click("Submit")
+                    await { report.get() != null }
+                    assertNull("The app's capture default must not override the backend", report.get().screenshot)
+                    response.set("""{"schemaVersion":1, "type": "form","enabled":false,"screenshotEnabled":true,"shakeEnabled":true}""")
+                    val refreshed = CountDownLatch(1)
+                    main { client.refreshConfiguration { assertTrue(it.isSuccess); refreshed.countDown() } }
+                    assertTrue(refreshed.await(4, TimeUnit.SECONDS)); assertTrue(cancelled.await(3, TimeUnit.SECONDS))
+                    assertFalse(client.isOpen)
+                    completion.get().success(); instrumentation.waitForIdleSync(); assertFalse(client.isOpen)
+                    main { client.open(host.get()) { assertTrue(it.isFailure) } }
+                } finally { main { client.destroy() } }
+            }
+        }
+    }
+
+    @Test fun destructionCancelsPendingConfigurationAndItsReadinessCallback() {
+        val started = CountDownLatch(1); val release = CountDownLatch(1)
+        val response = AtomicReference("""{"schemaVersion":1, "type": "form","enabled":true,"screenshotEnabled":true,"shakeEnabled":true}""")
+        configurationServer(response, started, release) { base ->
+            withHost { host, _, _ ->
+                val finished = CountDownLatch(1); val results = CopyOnWriteArrayList<Boolean>()
+                lateinit var client: FeedbackClient
+                main {
+                    client = FeedbackClient(host.get().application, remoteConfiguration = FeedbackDeliveryConfiguration(base, "project", "form", "pk_test")) { _, _ -> fail("No submission expected") }
+                    client.refreshConfiguration { results.add(it.isSuccess); finished.countDown() }
+                }
+                try {
+                    assertTrue(started.await(3, TimeUnit.SECONDS)); main { client.destroy() }
+                    assertTrue(finished.await(3, TimeUnit.SECONDS)); release.countDown()
+                    instrumentation.waitForIdleSync(); assertEquals(listOf(false), results); assertFalse(client.isOpen)
+                } finally { main { client.destroy() } }
+            }
+        }
+    }
+
+    private fun configurationServer(response: AtomicReference<String>, started: CountDownLatch, release: CountDownLatch, body: (String) -> Unit) {
+        val server = ServerSocket(0, 10, InetAddress.getByName("127.0.0.1"))
+        val task = thread(isDaemon = true, name = "FeedbackConfigurationTest") {
+            while (!server.isClosed) {
+                val socket = try { server.accept() } catch (_: Exception) { break }
+                socket.use {
+                    runCatching {
+                        socket.soTimeout = 3000
+                        val input = socket.getInputStream().bufferedReader()
+                        while (!input.readLine().isNullOrEmpty()) { }
+                        started.countDown(); release.await(4, TimeUnit.SECONDS)
+                        val bytes = response.get().toByteArray(Charsets.UTF_8)
+                        socket.getOutputStream().write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n".toByteArray(Charsets.UTF_8))
+                        socket.getOutputStream().write(bytes)
+                    }
+                }
+            }
+        }
+        try { body("http://127.0.0.1:${server.localPort}") }
+        finally { release.countDown(); server.close(); task.join(5000) }
+    }
 
     @Test fun sameHostStaysResumedAndSubmissionContainsThePreFormPng() {
         withHost { host, scenario, pauses ->

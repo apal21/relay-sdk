@@ -46,8 +46,15 @@ test("built-in delivery uploads a binary PNG and waits for the final event recei
   const server = createServer((request, response) => {
     response.setHeader("Access-Control-Allow-Origin", "*");
     response.setHeader("Access-Control-Allow-Headers", "Content-Type,X-Feedback-Key");
-    response.setHeader("Access-Control-Allow-Methods", "POST,OPTIONS");
+    response.setHeader("Access-Control-Allow-Methods", "GET,POST,OPTIONS");
     if (request.method === "OPTIONS") { response.writeHead(204).end(); return; }
+    if (request.method === "GET") {
+      expect(request.method).toBe("GET");
+      expect(request.headers["x-feedback-key"]).toBe("pk_browser_test");
+      response.setHeader("Content-Type", "application/json");
+      response.end(JSON.stringify({ schemaVersion: 1, type: "form", enabled: true, screenshotEnabled: true, shakeEnabled: false, shortcut: null }));
+      return;
+    }
     const chunks: Buffer[] = [];
     request.on("data", chunk => chunks.push(chunk));
     request.on("end", () => {
@@ -77,7 +84,7 @@ test("built-in delivery uploads a binary PNG and waits for the final event recei
       window.fixture.client.destroy();
       const source = "/src/index.ts";
       const { createFeedback } = await import(source);
-      window.fixture.client = createFeedback({ appId: "example.browser", delivery: { baseUrl, projectId: "project", formId: "form", publishableKey: "pk_browser_test" } });
+      window.fixture.client = createFeedback({ appId: "example.browser", delivery: { baseUrl, projectId: "project", triggerId: "form", publishableKey: "pk_browser_test" } });
       await window.fixture.client.open();
     }, baseUrl);
     const dialog = page.getByRole("dialog", { name: "Feedback", exact: true });
@@ -95,6 +102,55 @@ test("built-in delivery uploads a binary PNG and waits for the final event recei
     await expect(dialog).toHaveCount(0);
   } finally {
     accept();
+    await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+  }
+});
+
+test("event triggers send normalized errors to the configuration URL without opening UI", async ({ page }) => {
+  const requests: string[] = [];
+  let event: Record<string, unknown> | undefined;
+  const server = createServer((request, response) => {
+    response.setHeader("Access-Control-Allow-Origin", "*");
+    response.setHeader("Access-Control-Allow-Headers", "Content-Type,X-Feedback-Key");
+    response.setHeader("Access-Control-Allow-Methods", "GET,POST,OPTIONS");
+    if (request.method === "OPTIONS") { response.writeHead(204).end(); return; }
+    requests.push(`${request.method} ${request.url}`);
+    expect(request.headers["x-feedback-key"]).toBe("pk_event_test");
+    response.setHeader("Content-Type", "application/json");
+    if (request.method === "GET") {
+      response.end(JSON.stringify({ schemaVersion: 1, type: "event", enabled: true, screenshotEnabled: false, shakeEnabled: true, shortcut: { key: "h", ctrl: true, alt: true } }));
+      return;
+    }
+    const chunks: Buffer[] = [];
+    request.on("data", chunk => chunks.push(chunk));
+    request.on("end", () => {
+      event = JSON.parse(Buffer.concat(chunks).toString());
+      response.end(JSON.stringify({ receipt: { eventId: "accepted-event", reportId: event!.id, receivedAt: "2026-11-29T00:00:00Z" } }));
+    });
+  });
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("Test server has no TCP address.");
+  try {
+    const result = await page.evaluate(async baseUrl => {
+      window.fixture.client.destroy();
+      const source = "/src/index.ts";
+      const { createFeedback } = await import(source);
+      const client = createFeedback({ appId: "example.event", delivery: { baseUrl, projectId: "project", triggerId: "errors", publishableKey: "pk_event_test" } });
+      window.fixture.client = client;
+      const error = new Error("Checkout failed", { cause: new Error("Offline") });
+      const details = { error, password: "never-send", self: null as unknown };
+      details.self = details;
+      return client.invoke(details);
+    }, `http://127.0.0.1:${address.port}`);
+    expect(requests).toEqual(["GET /v1/sdk/projects/project/triggers/errors", "POST /v1/sdk/projects/project/triggers/errors"]);
+    expect(result).toEqual({ status: "submitted", reportId: event!.id });
+    expect(event).toMatchObject({ type: "event", message: "", data: { type: "object", truncated: false, value: { error: { message: "Checkout failed", cause: { message: "Offline" } }, password: { $type: "redacted" }, self: { $ref: "#" } } } });
+    expect(event).not.toHaveProperty("screenshot");
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await page.keyboard.press("Control+Alt+h");
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+  } finally {
     await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
   }
 });
@@ -244,6 +300,23 @@ test("Close remains available during pending host delivery, signals cancel, and 
   await expect(page.getByRole("dialog", { name: "Feedback", exact: true })).toHaveCount(0);
   await expect.poll(() => page.evaluate(() => window.fixture.cancellations)).toBe(1);
   await expect(page.getByRole("button", { name: "Open feedback", exact: true })).toBeFocused();
+});
+
+test("an invocation signal closes a presented form and cancels its pending handler", async ({ page }) => {
+  await page.evaluate(async () => {
+    window.fixture.mode = "pending";
+    const controller = new AbortController();
+    window.addEventListener("cancel-feedback-test", () => controller.abort(), { once: true });
+    await window.fixture.client.invoke({ source: "signal" }, { screenshot: false, signal: controller.signal });
+  });
+  await page.getByRole("textbox", { name: "Feedback", exact: true }).fill("Cancel this form");
+  await page.getByRole("button", { name: "Submit", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Submit", exact: true })).toBeDisabled();
+  await page.evaluate(() => window.dispatchEvent(new Event("cancel-feedback-test")));
+  await expect(page.getByRole("dialog", { name: "Feedback", exact: true })).toHaveCount(0);
+  await expect.poll(() => page.evaluate(() => window.fixture.cancellations)).toBe(1);
+  await page.evaluate(() => window.fixture.open(false));
+  await expect(page.getByRole("dialog", { name: "Feedback", exact: true })).toBeVisible();
 });
 
 test("keyboard opening is opt-in, skips editable fields, and Escape dismisses the single dialog", async ({ page }) => {

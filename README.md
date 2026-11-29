@@ -1,6 +1,6 @@
 # Feedback SDKs
 
-Small feedback SDKs for iOS, Android, React Native and the web. Each opens a form with a text area, an optional screenshot, **Submit** and **Close**. App and device diagnostics accompany the report without adding form fields.
+Small feedback SDKs for iOS, Android, React Native and the web. A backend trigger chooses whether to open a fixed feedback form or send supplied data without UI. The form has a text area, an optional screenshot, **Submit** and **Close**. App and device diagnostics accompany either report.
 
 Choose a custom asynchronous submission handler or built-in delivery to a compatible feedback API. A local handler lets you integrate the form without a server. Server implementation and deployment are outside this repository.
 
@@ -27,9 +27,9 @@ Each guide starts with requirements and installation, then provides working code
 The integration flow is the same:
 
 1. Install the SDK in your app.
-2. Create one client and choose its submission mode.
-3. Connect a button to `open`.
-4. Add context, capture settings or an automatic trigger if needed.
+2. Create one client with your service values; it loads the backend's settings before enabling feedback.
+3. Call `invoke(data)` from a button or your own error handler. Use one trigger ID per client.
+4. Configure the trigger type, capture and optional shake/shortcut in the backend; keep app context and privacy exclusions in the host.
 5. Complete submission only when your handler's work finishes, and release the client when its owner is retired.
 
 ## Repository layout

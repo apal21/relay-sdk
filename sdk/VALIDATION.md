@@ -6,36 +6,40 @@ This records completed SDK checks and their limits. Use the platform README to i
 
 | SDK | Completed checks |
 | --- | --- |
-| iOS | arm64/x86_64 simulator test builds; all 36 XCTest cases. Coverage includes lifecycle, capture, stable retries, cancellation, host UI traits, diagnostic validation and bounded network sampling. |
-| Android | 24 JVM tests, lint with no errors and a Release AAR build; 10 device cases on API 37.1. Coverage includes protected content, rotation, cancellation, diagnostic units, effective RTL, missing services and no UI-thread disk access after class warmup. |
-| React Native | 28 JavaScript tests, strict source/test types, iOS/Android Codegen, isolated packed-package checks and three UIKit bridge cases. Coverage includes temporary-file ownership, nested diagnostic serialization, retries and cancellation. |
-| Web | 60 unit tests, strict types, isolated package/SSR checks and 18 Chromium/WebKit browser cases. Coverage includes private capture exclusions, focus, delivery, optional getter failures, frozen retry snapshots and reentrant open/close/destroy. |
+| iOS | 51 XCTest cases on the arm64 simulator. Coverage includes trigger configuration, events without a window, capture restrictions during configuration loading, form data, retries, cancellation, diagnostics and bounded/circular payloads. Earlier x86_64 compilation predates these changes. |
+| Android | 34 JVM tests, lint with no errors, a Release AAR build and 18 emulator cases on API 37.1, plus a focused rerun of the expanded capture-setting case. Coverage includes events without an Activity, cancellation/late completion, rapid capture-setting changes, configuration gating, protected capture, rotation, diagnostics and payload limits. |
+| React Native | 41 JavaScript tests, strict types, both-platform Codegen and five UIKit bridge cases. Both native adapters compile against generated bindings in a packed-package consumer. Checks include normalized input, shutdown during normalization, event acknowledgement/file lifetime, retry IDs and Close before a queued invocation starts. |
+| Web | 100 unit tests, strict types, package/SSR checks and 22 Chromium/WebKit browser cases. Coverage includes GET/POST at the same trigger URL, events without UI, binary upload, attached form data, cancellation after presentation, private capture, focus and bounded/circular payloads. |
+
+These suites passed **271 test executions** before the additional focused rerun. Browser cases count once per tested browser engine. Tests and their dependencies do not ship in application runtime code.
 
 **SSR** means server-side rendering. Its check imports the package without browser globals; opening the form still requires a browser.
 
 The diagnostic additions introduced no runtime library, permission, entitlement, required-reason API declaration, asset or background monitor. React Native reuses the canonical native collectors. Distribution checks compare staged native files with their source and exclude dependency trees, fixtures, tests, build outputs, source maps and local configuration. Required privacy resources, strings and third-party notices remain.
 
-The review fixed two concrete issues: browser getters could reenter opening after disposal, and Android layout direction needed the resolved host view rather than a locale assumption. Regression tests cover both. Ordinary fallback, cancellation and version guards are retained because they handle supported failure paths.
+The review reproduced and fixed cancellation, capture-setting and reentrant-callback bugs. Regression tests check that disabled capture stays disabled for an active invocation, including while settings load and when capture started disabled. They also check that old cleanup cannot discard a newer report, closing during input normalization cannot present UI, and aborting a visible web form cancels its pending handler. Other cases cover malformed signals, sparse context arrays, unreadable nested values, truncation markers and safe Android submission errors.
 
-The documentation cleanup was checked separately: all eight Swift snippets, both complete Kotlin files, the React Native screen and the web initialization/delivery examples type-check. SDK shell examples pass syntax checks. Integration guides have no consumer-project links or required sibling documentation. Packed README files include their essential instructions.
+The current complete Swift UIKit/SwiftUI examples, both complete Kotlin files, the React Native screen and web initialization examples type-check. Integration guides have no consumer-project links or required sibling documentation. Packed README files include their essential instructions.
 
-Two unused demo projects and three unused React Native development dependencies were removed. SDK-local Codegen now generates library bindings directly, without discovering an app project. Both platform outputs and isolated consumer checks pass. Native fixtures required by the SDK tests remain. These cleanup changes do not change runtime APIs or compiled runtime source.
+Each SDK also has a package-root `AGENTS.md` for app integration and SDK maintenance. Its Swift, Kotlin and TypeScript examples type-check. Checks across all 17 Markdown files cover local links, configuration JSON and shell syntax. Both npm archives include their own guide. Installed archive files match the packed files, all 21 staged React Native core files match the canonical native sources, and consumer lockfiles match the archive checksums. Documentation is excluded from compiled app code.
+
+Trigger loading, invocation and payload normalization add no dependency, permission, asset, polling loop or persistent cache. Backend-disabled features cannot be re-enabled by host setters. One trigger ID is configured per client. Local mode retains backend-free form callbacks. Tests use local HTTP fixtures; a deployed service is not included or certified by these checks.
 
 ## Current web JavaScript size
 
-Measured on the minified ESM output after adding diagnostics:
+Measured on the minified ESM output including diagnostics, backend configuration, trigger dispatch and payload normalization:
 
 | Module | Raw | gzip | Brotli |
 | --- | ---: | ---: | ---: |
-| Entry | 17,158 B | 6,740 B | 5,868 B |
+| Entry | 25,768 B | 9,665 B | 8,543 B |
 | Lazy screenshot renderer | 203,663 B | 47,810 B | 38,844 B |
-| Both modules | 220,821 B | 54,550 B | 44,712 B |
+| Both modules | 229,431 B | 57,475 B | 47,387 B |
 
-Compression uses gzip level 6 and Brotli quality 11. Capture loads the renderer only when requested. Diagnostics added **819 gzip bytes** to the preceding entry; the renderer is unchanged. Declarations, documentation and HTTP headers are excluded.
+Compression uses gzip level 6 and Brotli quality 11. Trigger dispatch, bounded input normalization and the review fixes add **2,358 gzip bytes** to the earlier configuration-enabled entry. The lazy renderer is unchanged and loads only when capture is requested. Declarations, documentation and HTTP headers are excluded.
 
 ## Earlier native application measurements — 28 November 2026
 
-These paired arm64 Release measurements include built-in delivery but **predate the diagnostic additions**. They have not been repeated for the current native source. Each pair used the same host/build inputs with and without the SDK, excluding tests, development tools and unrelated assets.
+These paired arm64 Release measurements include built-in delivery but **predate diagnostics, backend configuration and trigger/event support**. They have not been repeated for the current native source. Each pair used the same host/build inputs with and without the SDK, excluding tests, development tools and unrelated assets.
 
 | Integration | Added raw payload | Added compressed artifact |
 | --- | ---: | ---: |
@@ -59,6 +63,7 @@ Compiler, ABI, host dependencies and store processing affect final size. Package
 - Android API 24–25 fallback capture compiled; device execution covered API 37.1. Separate hardware surfaces need device checks.
 - Physical shake, vendor-specific diagnostics and protected rendering should be checked on intended devices.
 - Native drawing/encoding and browser rendering cannot always be interrupted mid-call. Capture deadlines discard late results rather than guarantee CPU preemption.
+- Supplied-object snapshots are bounded and intentionally incomplete. Custom proxies, iterators, error formatters and native implementations cannot be made side-effect-free or preempted. No automatic error interception or crash recovery is provided.
 - Live-service delivery needs verification against the service's validation and upload policy. Public keys are not app attestation, and client checks do not provide server-side abuse protection.
 
 No claim of zero overhead, guaranteed store approval or exhaustive device coverage is made. Licensing remains `UNLICENSED` until a license is selected.

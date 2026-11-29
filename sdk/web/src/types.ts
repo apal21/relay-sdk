@@ -1,6 +1,13 @@
 export type JSONValue = string | number | boolean | null | JSONValue[] | { [key: string]: JSONValue };
 export type FeedbackContext = Record<string, JSONValue>;
 
+export interface FeedbackPayload {
+  type: string;
+  value: JSONValue;
+  truncated: boolean;
+}
+export type FeedbackInvocationResult = { status: "presented" | "alreadyOpen" } | { status: "submitted"; reportId: string };
+
 export interface Screenshot {
   mimeType: "image/png";
   width: number;
@@ -12,7 +19,7 @@ export interface Screenshot {
 export interface FeedbackDelivery {
   baseUrl: string;
   projectId: string;
-  formId: string;
+  triggerId: string;
   publishableKey: string;
   /** Per-request timeout for built-in delivery. Defaults to 30 seconds. */
   timeoutMs?: number;
@@ -21,6 +28,7 @@ export interface FeedbackDelivery {
 export type SubmissionHandler = (report: FeedbackReport, options: { signal: AbortSignal }) => Promise<void>;
 
 export interface FeedbackReport {
+  type: "form" | "event";
   id: string;
   invokedAt: string;
   trigger: "code" | "shortcut";
@@ -56,6 +64,7 @@ export interface FeedbackReport {
     viewport: { width: number; height: number; scale: number; orientation: "portrait" | "landscape" };
   };
   context: FeedbackContext;
+  data?: FeedbackPayload;
   screenshot?: Screenshot;
 }
 
@@ -72,16 +81,17 @@ interface FeedbackSettings {
   appVersion?: string;
   appBuild?: string;
   context?: FeedbackContext;
+  /** Local privacy restriction. A backend prohibition always wins. */
   screenshot?: boolean;
   /** Additional CSS selectors omitted from capture; the live document is unchanged. */
   privateSelectors?: string[];
-  /** Disabled until an explicit combination is supplied. Reserved shortcuts may be intercepted by the browser/OS. */
+  /** Local mode only. Connected clients use the backend shortcut. Reserved combinations may be intercepted by the browser/OS. */
   shortcut?: KeyboardShortcut;
 }
 
 export type FeedbackOptions = FeedbackSettings & (
-  | { onSubmit: SubmissionHandler; delivery?: never }
-  | { delivery: FeedbackDelivery; onSubmit?: never }
+  | { onSubmit: SubmissionHandler; delivery?: never; remoteConfiguration?: FeedbackDelivery }
+  | { delivery: FeedbackDelivery; onSubmit?: never; remoteConfiguration?: never }
 );
 
 export interface OpenOptions {
@@ -90,7 +100,18 @@ export interface OpenOptions {
   screenshot?: boolean;
 }
 
+export interface FeedbackInvocationOptions extends OpenOptions {
+  /** Reuse this ID when retrying an event whose receipt was lost. */
+  reportId?: string;
+  /** Cancels this event or its form, including after presentation. */
+  signal?: AbortSignal;
+}
+
 export interface FeedbackClient {
+  /** Follow the backend trigger type: present a form or await direct event submission. */
+  invoke(data?: unknown, options?: FeedbackInvocationOptions): Promise<FeedbackInvocationResult>;
+  /** Fetch and apply backend settings. Concurrent refreshes share one request. */
+  refreshConfiguration(): Promise<void>;
   /** Resolves after presentation, rather than after submission. Concurrent calls reuse the active draft. */
   open(options?: OpenOptions): Promise<void>;
   close(): void;

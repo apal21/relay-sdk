@@ -15,14 +15,14 @@ node --version
 npm --version
 ```
 
-The commands below use `/path/to/cmdh` as a placeholder for this repository's folder. Replace it with your actual path before running each command. Keep the quotes if your path contains spaces.
+The commands below use `/path/to/relay-sdk` as a placeholder for this repository's folder. Replace it with your actual path before running each command. Keep the quotes if your path contains spaces.
 
 ## 2. Set up the app
 
 In Terminal:
 
 ```sh
-cd "/path/to/cmdh/test-apps/web"
+cd "/path/to/relay-sdk/test-apps/web"
 npm run setup
 ```
 
@@ -33,7 +33,7 @@ Setup installs missing SDK build dependencies, builds and packs the current SDK,
 In Terminal:
 
 ```sh
-cd "/path/to/cmdh/test-apps/web"
+cd "/path/to/relay-sdk/test-apps/web"
 npm run dev
 ```
 
@@ -62,7 +62,7 @@ Normal success and failure wait locally to exercise pending submission. Pending 
 Stop the development server with Ctrl+C, then run:
 
 ```sh
-cd "/path/to/cmdh/test-apps/web"
+cd "/path/to/relay-sdk/test-apps/web"
 npm run setup
 npm run dev
 ```
@@ -74,7 +74,7 @@ Setup repacks the SDK and refreshes the installed archive and lockfile even when
 In a Terminal opened to this app:
 
 ```sh
-cd "/path/to/cmdh/test-apps/web"
+cd "/path/to/relay-sdk/test-apps/web"
 npm run typecheck
 npm run build
 ```
@@ -82,7 +82,7 @@ npm run build
 Typecheck validates the TypeScript. Build also checks types and writes browser-ready files to `dist/`; it does not open a browser or keep a server running. To inspect those built files locally, first stop any development server using port 4174, then run:
 
 ```sh
-cd "/path/to/cmdh/test-apps/web"
+cd "/path/to/relay-sdk/test-apps/web"
 npm run preview
 ```
 
@@ -93,7 +93,7 @@ Open [http://127.0.0.1:4174/](http://127.0.0.1:4174/) again. Preview is a local 
 | Symptom | What to do |
 | --- | --- |
 | `node` or `npm` is not found | Install the required Node version and reopen Terminal. |
-| `package.json` or the `setup` script is missing | Run `cd "/path/to/cmdh/test-apps/web"` first, replacing the placeholder with your actual path. |
+| `package.json` or the `setup` script is missing | Run `cd "/path/to/relay-sdk/test-apps/web"` first, replacing the placeholder with your actual path. |
 | Vite, TypeScript or the SDK cannot be found | Run `npm run setup` from this app folder and wait for it to finish. |
 | Port 4174 is already in use | Open the existing server's address, or stop it with Ctrl+C in its Terminal before running another server. Dev and preview use the same port. |
 | Terminal does not accept another command | The server is still running. Use a second Terminal or stop it with Ctrl+C. |

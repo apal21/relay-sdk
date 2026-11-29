@@ -46,6 +46,35 @@ final class FeedbackBridgeTests: XCTestCase {
         XCTAssertTrue(initializeError()?.contains("invalidated") == true)
     }
 
+    func testCloseBeforeInvocationTaskRunsPreventsLatePresentation() async throws {
+        XCTAssertNil(initializeError())
+        var settled = false
+        bridge.invoke("{\"data\":{\"type\":\"string\",\"value\":\"attached\",\"truncated\":false}}", resolve: { _ in
+            settled = true
+        }, reject: { _, _, _ in settled = true })
+        bridge.close({ _ in }, reject: { _, message, _ in XCTFail(message) })
+        let completed = await waitUntil { settled }
+        XCTAssertTrue(completed)
+        XCTAssertNil(window.rootViewController?.presentedViewController)
+    }
+
+    func testInvokeReturnsPresentationAndAttachesNormalizedData() async throws {
+        XCTAssertNil(initializeError())
+        var result: String?
+        bridge.invoke("{\"data\":{\"type\":\"string\",\"value\":\"attached\",\"truncated\":false},\"screenshotEnabled\":false}", resolve: {
+            result = $0 as? String
+        }, reject: { _, message, _ in XCTFail(message) })
+        let completed = await waitUntil { result != nil }
+        XCTAssertTrue(completed)
+        let status = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(try XCTUnwrap(result).utf8)) as? [String: Any])
+        XCTAssertEqual(status["status"] as? String, "presented")
+        try await submitForm()
+        let json = try XCTUnwrap(requests.first?["reportJson"] as? String)
+        let report = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
+        XCTAssertEqual(report["type"] as? String, "form")
+        XCTAssertEqual((report["data"] as? [String: Any])?["value"] as? String, "attached")
+    }
+
     func testRejectedAttemptDeletesItsPngWhileTheDraftRemainsAndRetryUsesANewFile() async throws {
         XCTAssertNil(initializeError())
         try await openAndSubmit()
@@ -120,6 +149,10 @@ final class FeedbackBridgeTests: XCTestCase {
         var failure: String?
         bridge.open("{}", resolve: { _ in }, reject: { _, message, _ in failure = message })
         XCTAssertNil(failure)
+        try await submitForm()
+    }
+
+    private func submitForm() async throws {
         let shown = await waitUntil { self.window.rootViewController?.presentedViewController != nil }
         XCTAssertTrue(shown)
         let controller = try XCTUnwrap(window.rootViewController?.presentedViewController)

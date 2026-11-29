@@ -2,6 +2,8 @@
 
 These apps let you test the current SDKs without a backend. Reports are handled locally and shown in the host app. A successful test submission does not mean data was uploaded.
 
+These are local-mode clients, so their screenshot/shake/shortcut controls are intentionally local. Production clients use one `triggerId` to fetch backend settings and POST reports to the same trigger URL. `invoke(data)` follows the backend type: `form` opens feedback with attached data; `event` sends data/errors without UI. These apps keep their backend-free form examples and do not contact a hosted trigger service. SDK tests cover the connected paths; the platform SDK guides show their setup.
+
 The report panel also shows the [documented device diagnostics](../sdk/CONTRACT.md#4-device-information-and-units). To check them, submit a local report with screenshots disabled, inspect the JSON, then change appearance/text size and open a new report. New supported readings should appear without a permission prompt. A failed attempt and its retry keep the original report ID and diagnostic snapshot; a new opening takes a new snapshot. Missing optional fields are expected on unsupported devices or browsers. None of these test apps needs extra permissions or libraries for diagnostics.
 
 Four projects cover five targets:
@@ -58,13 +60,13 @@ Xcode 27 shows simulated devices in **Device Hub**; older Xcode versions use **S
 
 ## 2. Start in the correct folder
 
-The **project root** is the `cmdh` folder containing `sdk/` and `test-apps/`. Open Terminal there, or run:
+The **project root** is the repository folder containing `sdk/` and `test-apps/`. Open Terminal there, or run:
 
 ```sh
-cd "/path/to/cmdh"
+cd "/path/to/relay-sdk"
 ```
 
-Replace `/path/to/cmdh` with the actual folder path. `cd` changes Terminal's current folder. `npm run NAME` runs the named script from that folder's `package.json`.
+Replace `/path/to/relay-sdk` with the actual folder path. `cd` changes Terminal's current folder. `npm run NAME` runs the named script from that folder's `package.json`.
 
 Each platform section below starts from the project root. Open a new Terminal at that root before switching sections; do not run their `cd test-apps/...` commands from inside another test app.
 
@@ -200,7 +202,9 @@ Use your own available AVD name if different. This is an emulator resource setti
 
 | Date | Consumer checks completed |
 | --- | --- |
+| 29 November 2026 — trigger support | Refreshed web/Expo archives installed; web production build and Expo type checking passed. The packed Kotlin adapter and Swift/Objective-C++ pod target compiled with regenerated invocation bindings. Complete Expo apps were not relaunched for this change; these hosts remain backend-free form examples. |
 | 28 November 2026 | Native Kotlin and Swift built, installed and launched. A local Swift report was observed. Both Expo native targets built and displayed Ready; repeated prebuild checks preserved their native hooks. The web consumer passed Chromium flows for capture, private exclusions, submission, retry, image removal/disabling, cancellation and shortcuts. |
+| 29 November 2026 — backend configuration | Web production build and Expo type checking passed with refreshed SDK archives. The SDK's Kotlin adapter and Swift/Objective-C++ pod target compiled in the existing Expo consumer with regenerated bindings. These were SDK target checks, not another full Expo app launch. The consumer examples remain in local mode. |
 | 29 November 2026 | Refreshed packed SDKs installed in the web/Expo consumers; web production build and Expo TypeScript check passed. The complete Expo native apps were not rebuilt for the diagnostics-only update. |
 
 The Expo baseline is 57.0.34 with React Native 0.86.3 and React 19.2.3. The separate native projects use their own documented toolchains. A Ready message confirms initialization, not every submission or physical gesture. SDK unit, browser and native-fixture coverage is recorded separately from these consumer checks.

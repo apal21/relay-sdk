@@ -2,7 +2,7 @@
 
 This is the shared contract for SDK version **0.1.0**. Read a [platform integration guide](README.md#2-choose-a-platform) first if you are installing the SDK. This reference explains the data and lifecycle rules in one place; method names differ by platform.
 
-Choose either a custom submission handler or built-in delivery to a compatible feedback API. They are mutually exclusive. The local examples use handlers; direct delivery requires a deployed service and an issued project ID, form ID and publishable key. Server implementation is outside this repository.
+Choose either a custom submission handler or built-in delivery to a compatible feedback API. They are mutually exclusive. Direct delivery requires a deployed service and an issued project ID, trigger ID and publishable key. Each client has one trigger ID. Server implementation is outside this repository.
 
 ## 1. Terms
 
@@ -10,10 +10,11 @@ Choose either a custom submission handler or built-in delivery to a compatible f
 | --- | --- |
 | Client | The SDK object, or the React Native singleton, kept alive by the host app. |
 | Host app | The app or webpage using the SDK. |
+| Trigger | Backend configuration selecting a `form` or `event` action for a client. |
 | Context | Extra JSON values the host deliberately supplies, such as a screen name. |
 | Draft | The feedback currently open in memory. |
-| Report | The data given to the submission handler. |
-| Attempt | One Submit action. Retrying a failed draft creates another attempt. |
+| Report | The form or event data given to the submission handler. |
+| Attempt | One submission. Retrying a failed form creates another attempt. |
 | Submission handler | The function the SDK calls to accept or deliver a report. |
 | Metadata | The report's descriptive fields, excluding binary image bytes. |
 
@@ -23,6 +24,7 @@ This TypeScript-like shape shows the common fields, not a constructor to paste i
 
 ```ts
 interface FeedbackReport {
+  type: 'form' | 'event';
   id: string;
   invokedAt: string;
   trigger: 'code' | 'shake' | 'shortcut';
@@ -35,6 +37,7 @@ interface FeedbackReport {
   };
   device: Record<string, unknown>;
   context: Record<string, JSONValue>;
+  data?: { type: string; value: JSONValue; truncated: boolean };
   screenshot?: { mimeType: 'image/png'; width: number; height: number; byteSize: number };
 }
 
@@ -48,14 +51,16 @@ The screenshot above shows its common descriptor. The actual report also supplie
 
 | Field | Meaning |
 | --- | --- |
-| `id` | A UUID created when the draft opens. It stays the same across retries. A new draft gets a new ID. |
-| `invokedAt` | Opening time as a UTC ISO 8601 string. It is not reset on retry. |
-| `trigger` | `code` for programmatic opening, `shake` for mobile motion, or `shortcut` for a web key combination. A platform need not produce every value in this shared union. |
-| `message` | Feedback text with surrounding whitespace removed. It must be nonempty to submit. |
+| `type` | `form` for user-submitted feedback or `event` for a submission without UI. |
+| `id` | A UUID created at invocation. Form retries retain it; an event retry can explicitly reuse it through invocation options. |
+| `invokedAt` | Invocation time as a UTC ISO 8601 string. Form retries retain it; a new explicit event invocation gets a new timestamp. |
+| `trigger` | Invocation method: `code`, mobile `shake` or web `shortcut`. This is separate from the backend's `triggerId`. Events use `code`. |
+| `message` | Trimmed, nonempty user feedback for a form; an empty string for an event. Supplied errors/objects belong in `data`. |
 | `app` | App identity, version and build where available. Native defaults come from the app bundle/package; web requires an explicit app ID. |
 | `sdk` | Implementation name, SDK version and integration platform. Names can differ between native implementations; React Native sets `platform` to `react-native`. |
 | `device` | The available readings from the allowlist below. Missing values are omitted. |
 | `context` | The host's custom JSON values copied for this opening. These cannot replace top-level SDK fields. |
+| `data` | Optional normalized input from `invoke(data)`; see the supplied-data rules below. `open()` and automatic openings do not attach input. |
 | `screenshot` | Optional PNG descriptor and platform image value. Absent when disabled, removed, protected, timed out or unavailable. |
 
 App IDs, user-supplied context and report IDs are metadata, not authentication credentials. The SDK does not verify app ownership or the truth of a user's feedback.
@@ -77,7 +82,7 @@ Close/removal releases SDK-owned image data or references. It cannot delete copi
 
 ## 4. Device information and units
 
-Synchronous snapshots are taken as part of opening, before SDK UI is added. The iOS network snapshot uses the existing short-lived probe. Submit and retry reuse the opening's readings; they do not refresh them. The SDK adds no polling, speed tests, file scans, profiling, permission requests or dependencies for diagnostics.
+Synchronous snapshots are taken at invocation, before SDK UI is added. The iOS network snapshot uses the existing short-lived probe. Form submission and retry reuse the opening's readings; a new explicit event invocation takes a new snapshot. Without a native window/Activity, window-specific values are omitted. The SDK adds no polling, speed tests, file scans, profiling, permission requests or dependencies for diagnostics.
 
 All additional diagnostic fields below are optional. Unsupported APIs, unavailable services, invalid values and failed optional reads omit the affected fields. A reported `false` or meaningful zero is different from a missing reading. OS/browser hints do not establish identity, actual CPU load or endpoint reachability.
 
@@ -175,17 +180,19 @@ Changing or clearing context affects future openings only. On logout or account 
 
 ## 6. Opening and capture
 
-1. Configure one client with either a submission handler or built-in delivery.
-2. Open from code, or enable a supported automatic trigger.
-3. Record the opening data and request capture before adding SDK UI.
-4. Continue with text-only feedback if capture cannot produce an image within its budget.
-5. Present one form. Another opening request does not create a second form.
+1. Configure one client with built-in delivery or a custom submission handler.
+2. Call `invoke(data)`. It snapshots supplied data/context and waits for initial backend settings. Local mode uses the fixed form without a configuration request.
+3. For `form`, capture before showing SDK UI, attach data to the draft and return a presentation result. The user must still enter text and press Submit.
+4. For `event`, capture only when the backend permits it, submit without UI and return only after the handler/service accepts the report.
+5. Capture failure permits a report without an image. Only one invocation may run per client. An existing form returns `alreadyOpen` and keeps its original data.
+
+Results are `presented`, `alreadyOpen` or `submitted`; only `submitted` includes a report ID and confirms acceptance. `open()` remains a form-only convenience and rejects/unavailable-results for event triggers. Swift/Kotlin `open` needs configuration loaded first; asynchronous `invoke` waits for it. Native event calls may omit a presenter/Activity and then omit their screenshot. Web invocation still needs a browser document; imports remain safe during server rendering.
 
 Capture has a five-second waiting budget. Synchronous UIKit drawing cannot be interrupted mid-call; iOS discards results completed after the deadline. Browser DOM rendering also has no true CPU cancellation. Late results are ignored and owned resources are released when work can finish.
 
-Swift opening returns when presentation starts; the result is not an animation-completion or submission receipt. Other SDKs use their documented callback/Promise presentation results. Native opening needs a valid foreground host; React Native iOS programmatic opening currently requires one foreground key window. An unavailable host produces an error/result instead of silently choosing another app window.
+Swift form opening returns when presentation starts; it is not an animation-completion or submission receipt. Other SDKs use their documented callback/Promise presentation results. Native forms need a valid foreground host; React Native iOS form presentation currently requires one foreground key window. An unavailable form host produces an error/result instead of silently choosing another app window.
 
-Screenshot capture defaults to enabled. Global disabling wins over per-opening options, discards pending image results and removes the active image. Enabling it later does not restore a discarded image.
+Connected capture follows backend settings. Host/global disabling also wins over per-opening options, discards pending image results and removes the active image. Enabling at the host cannot override the backend or restore a discarded image. Only backend-free local mode defaults to capture enabled.
 
 Capture is app-only and best effort. Android honors `FLAG_SECURE`, including a secure flag added before asynchronous capture delivery. On API 26+, Android uses `PixelCopy`; API 24–25 draws normal Views and may miss separate hardware surfaces. Native SDKs do not automatically mask personal information.
 
@@ -211,24 +218,97 @@ While submitting, the SDK disables editing, Submit and Remove screenshot. Close 
 
 A retry may use edited text or omit a removed image while retaining the draft's ID and opening data. A delivery service should deduplicate successfully accepted reports and define how it handles changed bytes for an already-accepted ID. A failed attempt must not be confused with successful acceptance.
 
-Drafts are in memory only. Upload starts after Submit; there is no background delivery queue or recovery after process death. Cancellation cannot retract a request already accepted by a server.
+For events, `invoke` awaits the same submission handler/transport without UI. On delivery failure, `FeedbackInvocationError` (Kotlin `FeedbackInvocationException`) exposes `reportID`/`reportId`. Pass it back in invocation options for an explicit retry; preserve your original input if needed. The client does not retain a failed event draft or retry automatically. Validation, disabled-trigger and cancellation errors are separate from delivery failures. An explicit retry creates a new snapshot/time, so the service must return the first immutable accepted receipt for a reused report ID.
+
+Drafts are in memory only. Form uploads start after Submit; event uploads start during explicit `invoke`. There is no background queue or recovery after process death. Close cancels the current form or event cooperatively. Cancellation cannot retract a request already accepted by a server.
 
 ## 8. Triggers and client cleanup
 
-Automatic triggers default to disabled. They run only in the foreground, have a two-second cooldown and are suppressed while a draft is active.
+Automatic shake/shortcut is enabled only for a `form` trigger after valid backend configuration permits it. Local mode defaults to automatic triggers disabled. These gestures run only in the foreground, have a two-second cooldown and are suppressed while a draft or event invocation is active. They never send events automatically.
 
 - iOS shake needs explicit UIKit motion-event forwarding. The helpers do not swizzle methods, replace windows at runtime or take first-responder ownership.
 - Android registers its accelerometer listener only for a foreground host, and stops it during feedback, backgrounding or destruction.
 - Web shortcuts need an explicit key combination. They ignore editable controls, repeated keys and text composition, and only operate in the focused, visible document. Reserved browser/OS shortcuts may not reach the SDK.
 
-`close()` discards the current draft but leaves the client available. Swift/Kotlin/web `destroy()` permanently ends that client instance; create another before reuse. React Native `shutdown()` releases its client/listeners and allows a later awaited `initialize()`. Native bridge invalidation during a React Native runtime reload is handled separately and releases that bridge's pending work.
+`close()` discards the current draft or cancels an event but leaves the client available. Swift/Kotlin/web `destroy()` permanently ends that client instance; create another before reuse. React Native `shutdown()` releases its client/listeners and allows a later awaited `initialize()`. Native bridge invalidation during a React Native runtime reload releases that bridge's pending work.
 
 ## 9. React Native bridge and package layout
 
 The `FeedbackSDK` native module uses React Native's **New Architecture**. **Codegen** is React Native's build tool for generating bindings from the TypeScript native-module specification. These are build requirements, not extra UI libraries.
 
-The bridge exchanges typed events containing report JSON and an optional file URI. Each Submit creates a fresh attempt ID; JavaScript runs the handler and acknowledges success/failure. A report ID identifies the draft across retries; an attempt ID identifies one pending callback. Cancellation invalidates that attempt. Stale acknowledgements are ignored, and listeners are installed before initialization/triggers.
+The bridge exchanges typed events containing report JSON and an optional file URI. Each submission, including a UI-free event, creates a fresh attempt ID; JavaScript runs the handler and acknowledges success/failure. A report ID identifies the report across retries; an attempt ID identifies one pending callback. Cancellation invalidates that attempt. Stale acknowledgements are ignored, and listeners are installed before initialization/triggers. JavaScript normalizes input before crossing the bridge; native code reuses that JSON snapshot.
 
 Swift and Kotlin source in `sdk/ios` and `sdk/android` is the source of truth. Packing React Native copies the required native source, resources and manifest into its generated `native/` directory. A packed package works without sibling repository folders. Do not edit generated copies or install another standalone copy of the same native core alongside the React Native package.
 
 Web is an ESM package: it uses JavaScript `import`/`export` and ships TypeScript declarations. It has its own independent UI and capture implementation. Development fixtures and build dependencies are excluded from shipped SDK runtime artifacts.
+
+## 10. Backend runtime configuration
+
+Built-in delivery automatically uses its service values for configuration. With a custom callback, the optional `remoteConfiguration` uses the same service fields. Do not also supply `delivery`. Without either service option, the SDK runs in explicit local mode.
+
+```http
+GET /v1/sdk/projects/{projectId}/triggers/{triggerId}
+X-Feedback-Key: your-publishable-project-key
+```
+
+Return HTTP 200 with `Content-Type: application/json`, `Cache-Control: no-store` and JSON:
+
+```json
+{
+  "schemaVersion": 1,
+  "type": "form",
+  "enabled": true,
+  "screenshotEnabled": true,
+  "shakeEnabled": true,
+  "shortcut": { "key": "h", "meta": true, "alt": true }
+}
+```
+
+- `schemaVersion` must be 1 and `type` must be `form` or `event`. The three booleans are required, actual JSON booleans; responses are limited to 16 KiB. Missing, invalid or unsupported settings do not enable a fresh client.
+- `enabled` gates all invocations. Refreshing to false or changing `type` cancels active work.
+- `screenshotEnabled` permits capture for this trigger, including error/event submission. The host's global/per-invocation privacy restriction and Android protected-content restrictions still win. Refreshing to false removes the active image; refreshing to true never recaptures an existing draft.
+- `shakeEnabled` applies only to native form triggers. Existing UIKit motion forwarding remains necessary. Connected `setShakeEnabled(false)` suppresses shake locally; true only restores the backend choice. Local initializer shake preferences cannot enable a backend-disabled trigger.
+- `shortcut` applies to web. Omit it or return null to disable it. Otherwise supply a nonblank `key` and at least one of `meta`, `ctrl` or `alt`; modifiers are booleans. `shift` is optional. Native clients ignore this web-only field. Connected web clients reject manual `setShortcut` changes.
+- `event` ignores both shake and shortcut settings. Unknown additional properties are ignored. This response does not define dynamic fields; `form` still renders the fixed text area and optional screenshot.
+
+Initialization starts a fetch automatically. `invoke` waits for initial settings. Swift/Kotlin `open` is unavailable while loading; use `refreshConfiguration` before that form-only method. React Native `initialize` awaits native configuration, and web `open` awaits the initial request. Refresh calls share an in-flight request. Fetches use existing transport timeouts and reject redirects. No account token is added; web omits browser credentials and the Swift session disables cookies/credential storage.
+
+Valid settings stay in memory until explicit refresh, destruction or process termination. There is no polling, disk cache or push connection. A failed refresh preserves the previous valid settings. An initial failure can be retried through refresh, or reinitialization after a rejected React Native initialization. Closing while web initialization is pending cannot cause late presentation; destruction/runtime invalidation cancels owned configuration requests and rejects stale results.
+
+The service validates the project/trigger/key and returns only publishable settings. The key identifies submission scope, not app authenticity. Browsers need CORS for GET, POST, OPTIONS, `Content-Type` and `X-Feedback-Key`. Initialization/GET never uploads report data. Submission starts after form Submit or explicit event invocation.
+
+### Submission at the same URL
+
+POST report metadata to the **exact GET URL**, with `Content-Type: application/json` and `X-Feedback-Key`. There is no `/configuration` or `/events` suffix. A report without an image needs one POST. For an image, first POST `{ reportId, screenshot: { mimeType, width, height, byteSize } }` to that URL's `/uploads` child. The service returns either `{ alreadyAccepted: true, receipt }` or `{ uploadId, url, fields, expiresAt }`. The SDK uploads a multipart PNG to the returned `url` using `fields`, without the API key, then POSTs report metadata plus `uploadId` to the trigger URL. Never put binary bytes or a temporary URI in metadata JSON.
+
+Acceptance returns `{ receipt: { eventId, reportId, receivedAt } }` with the matching report ID. The service must validate trigger ownership/type, deduplicate project/report IDs and reject reuse under another trigger. Publishable keys cannot prevent fabricated requests; server authorization, quotas and upload validation remain essential.
+
+This replaces the earlier `formId` routes. Update configuration and submission together; no compatibility alias is included in this unpublished SDK.
+
+## 11. Supplied data and errors
+
+Call `invoke(data)` with a string, error or another value. The SDK snapshots only that supplied value, not app memory or global state. The report adds:
+
+```json
+{
+  "data": {
+    "type": "object",
+    "value": { "message": "Checkout failed", "self": { "$ref": "#" } },
+    "truncated": false
+  }
+}
+```
+
+`type` describes the input (`string`, `error`, `object`, etc.). `value` is safe JSON. Repeated/circular object identities become `$ref` paths into `value`, starting at `#`; path segments escape `~` as `~0` and `/` as `~1`. Special values use `$type` objects, such as `date`, `number`, `bytes`, `redacted`, `accessor` or `unavailable`. Sets and non-string-key maps use `values` arrays. These markers are diagnostic data; do not evaluate or automatically reconstruct them as live objects.
+
+| Platform | What can be preserved |
+| --- | --- |
+| Web / React Native | Own enumerable properties with string keys, arrays, native maps/sets/dates, special numbers, bigint and binary byte length. Errors add name, message, available stack, cause, aggregate errors, code and own extra data. |
+| Kotlin | Scalars, maps, iterables, arrays, JSONObject/JSONArray, dates, enums and public instance fields. Throwable adds type, message, up to 50 stack frames, cause and suppressed exceptions. Private fields and Kotlin property getters are not inspected; pass a map for chosen details. |
+| Swift | Scalars, Swift arrays/sets/dictionaries and stored fields exposed by standard reflection. NSError adds type, domain, code, description and userInfo (including underlying errors). Arbitrary Objective-C collections and custom mirrors receive a type summary. Swift errors do not carry an original throw-site stack automatically. |
+
+Binary values add their byte length, not contents. Functions and unsupported/unreadable objects receive summaries. Ordinary property getters, `toJSON`, custom `toString` and custom Swift mirrors are not invoked. Reading an error's native stack/description or a supplied custom iterator can still execute host/runtime code; proxies and native error implementations cannot be made side-effect-free by the SDK. Prefer a small map/plain object when you need exact control.
+
+Traversal stops at 8 nested levels, 500 visited nodes or 50 entries per container, with strings limited to 8 KiB of UTF-8. It checks a best-effort 25 ms traversal budget and caps the encoded envelope at 32 KiB. A single host getter, iterator, error formatter or synchronous runtime operation cannot be preempted. Oversized/omitted content sets `truncated: true`; summaries and reference/redaction markers alone do not indicate size truncation. The snapshot is intentionally incomplete rather than an unbounded serializer.
+
+Common password, secret, token, authorization, cookie and API/private-key field names are redacted. This does not discover secrets inside messages, stacks, screenshots or arbitrary strings. Pass only data appropriate to send, and configure event screenshots explicitly in the backend; event submission has no preview or user Submit step. Context remains a separate strict-JSON field and does not use this normalizer.

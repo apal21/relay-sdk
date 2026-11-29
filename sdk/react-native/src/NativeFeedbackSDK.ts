@@ -10,7 +10,9 @@ export type SubmitCancelled = { attemptId: string };
 
 export interface Spec extends TurboModule {
   initialize(configJson: string): Promise<void>;
+  refreshConfiguration(): Promise<void>;
   open(optionsJson: string): Promise<string>;
+  invoke(optionsJson: string): Promise<string>;
   close(): Promise<void>;
   replaceContext(contextJson: string): Promise<void>;
   clearContext(): Promise<void>;

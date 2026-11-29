@@ -2,7 +2,7 @@
 
 This is a small Kotlin app for trying the current SDK without a backend. An **Activity** is its visible Android screen; an **Application** owns one app-wide SDK client. The SDK opens its own native feedback form over the Activity.
 
-The app links `../../sdk/android/library` directly as a Gradle project. It has no copied SDK/AAR, third-party UI framework, media or bundled fonts. A local callback—a function invoked on Submit—simulates success, failure or work that finishes later. Nothing is uploaded by this test app. The SDK also supports [direct backend delivery](../../sdk/android/README.md#built-in-delivery-instead), which is a separate initializer and is not configured here.
+The app links `../../sdk/android/library` directly as a Gradle project. It has no copied SDK/AAR, third-party UI framework, media or bundled fonts. A local callback—a function invoked on Submit—simulates success, failure or work that finishes later. Nothing is uploaded by this test app. The SDK also supports [direct backend delivery](../../sdk/android/README.md#backend-configuration-and-delivery), which loads backend settings and is not configured here.
 
 Here, `<repo>` means the checkout folder containing `sdk/` and `test-apps/`.
 
