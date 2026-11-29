@@ -1,11 +1,16 @@
 import UIKit
 import Network
+import os
 
 @MainActor
 enum Diagnostics {
-    static func snapshot(window: UIWindow) -> [String: JSONValue] {
+    static func snapshot(window: UIWindow, hostView: UIView? = nil) -> [String: JSONValue] {
         let device = UIDevice.current
+        let process = ProcessInfo.processInfo
+        let view = hostView ?? window
+        let traits = view.traitCollection
         let bounds = window.bounds
+        let maximumJSONInteger: Double = 9_007_199_254_740_991
         var result: [String: JSONValue] = [
             "osName": .string(device.systemName), "osVersion": .string(device.systemVersion),
             "model": .string(device.model), "manufacturer": .string("Apple"),
@@ -15,10 +20,52 @@ enum Diagnostics {
                                   "scale": .number(Double(window.screen.scale)),
                                   "orientation": .string(bounds.width > bounds.height ? "landscape" : "portrait")])
         ]
+        let numbers: [(String, Double)] = [
+            ("memoryTotalBytes", Double(process.physicalMemory)),
+            ("processorCount", Double(process.activeProcessorCount)),
+            ("displayWidthPixels", Double(window.screen.nativeBounds.width)),
+            ("displayHeightPixels", Double(window.screen.nativeBounds.height)),
+            ("displayMaxFramesPerSecond", Double(window.screen.maximumFramesPerSecond))
+        ]
+        for (key, value) in numbers where value.isFinite && value > 0 && value <= maximumJSONInteger && value.rounded(.towardZero) == value {
+            result[key] = .number(value)
+        }
+        // This is app allocation headroom, not device-wide free RAM. Zero is valid.
+        let available = Double(os_proc_available_memory())
+        if available <= maximumJSONInteger { result["memoryAvailableAppBytes"] = .number(available) }
+        result["lowPowerMode"] = .bool(process.isLowPowerModeEnabled)
+        switch process.thermalState {
+        case .nominal: result["thermalState"] = .string("nominal")
+        case .fair: result["thermalState"] = .string("fair")
+        case .serious: result["thermalState"] = .string("serious")
+        case .critical: result["thermalState"] = .string("critical")
+        @unknown default: break
+        }
+        switch traits.userInterfaceStyle {
+        case .light: result["appearance"] = .string("light")
+        case .dark: result["appearance"] = .string("dark")
+        default: break
+        }
+        switch view.effectiveUserInterfaceLayoutDirection {
+        case .leftToRight: result["layoutDirection"] = .string("ltr")
+        case .rightToLeft: result["layoutDirection"] = .string("rtl")
+        @unknown default: break
+        }
+        let category = traits.preferredContentSizeCategory
+        if category != .unspecified, !category.rawValue.isEmpty {
+            result["contentSizeCategory"] = .string(category.rawValue)
+        }
+        let insets = view.safeAreaInsets
+        if [insets.top, insets.right, insets.bottom, insets.left].allSatisfy({ $0.isFinite && $0 >= 0 && Double($0) <= maximumJSONInteger }) {
+            result["safeAreaInsets"] = .object(["top": .number(Double(insets.top)), "right": .number(Double(insets.right)),
+                                                "bottom": .number(Double(insets.bottom)), "left": .number(Double(insets.left))])
+        }
+        let locale = Locale.current.identifier
+        if !locale.isEmpty { result["locale"] = .string(locale) }
         let wasMonitoring = device.isBatteryMonitoringEnabled
         device.isBatteryMonitoringEnabled = true
         defer { device.isBatteryMonitoringEnabled = wasMonitoring }
-        if device.batteryLevel >= 0 {
+        if device.batteryLevel >= 0, device.batteryLevel <= 1 {
             result["batteryLevel"] = .number(Double(device.batteryLevel))
             let state: String
             switch device.batteryState {
@@ -32,34 +79,38 @@ enum Diagnostics {
         return result
     }
 
-    static func networkType() async -> String? {
+    static func networkSnapshot() async -> [String: JSONValue]? {
         let probe = NetworkProbe()
         return await withTaskCancellationHandler(operation: { await probe.run() }, onCancel: { probe.cancel() })
     }
 }
 
 /// Owns one short-lived path monitor; the lock gates the timeout, cancellation and path callbacks.
-private final class NetworkProbe: @unchecked Sendable {
+final class NetworkProbe: @unchecked Sendable {
     private let lock = NSLock()
     private let monitor = NWPathMonitor()
-    private var continuation: CheckedContinuation<String?, Never>?
+    private var continuation: CheckedContinuation<[String: JSONValue]?, Never>?
     private var finished = false
     private let queue = DispatchQueue(label: "FeedbackSDK.network-snapshot")
 
-    func run() async -> String? {
+    func run() async -> [String: JSONValue]? {
         await withCheckedContinuation { continuation in
             lock.lock()
             if finished { lock.unlock(); continuation.resume(returning: nil); return }
             self.continuation = continuation
             monitor.pathUpdateHandler = { [weak self] path in
-                let type: String?
-                if path.status == .unsatisfied { type = "none" }
-                else if path.status != .satisfied { type = nil }
-                else if path.usesInterfaceType(.wifi) { type = "wifi" }
+                guard path.status == .satisfied else {
+                    self?.finish(path.status == .unsatisfied ? ["networkType": .string("none")] : nil)
+                    return
+                }
+                let type: String
+                if path.usesInterfaceType(.wifi) { type = "wifi" }
                 else if path.usesInterfaceType(.cellular) { type = "cellular" }
                 else if path.usesInterfaceType(.wiredEthernet) { type = "ethernet" }
                 else { type = "other" }
-                self?.finish(type)
+                self?.finish(["networkType": .string(type), "networkExpensive": .bool(path.isExpensive),
+                              "networkConstrained": .bool(path.isConstrained), "networkSupportsIPv4": .bool(path.supportsIPv4),
+                              "networkSupportsIPv6": .bool(path.supportsIPv6), "networkSupportsDNS": .bool(path.supportsDNS)])
             }
             monitor.start(queue: queue)
             queue.asyncAfter(deadline: .now() + 0.4) { [weak self] in self?.finish(nil) }
@@ -69,7 +120,7 @@ private final class NetworkProbe: @unchecked Sendable {
 
     func cancel() { finish(nil) }
 
-    private func finish(_ value: String?) {
+    private func finish(_ value: [String: JSONValue]?) {
         lock.lock()
         guard !finished else { lock.unlock(); return }
         finished = true

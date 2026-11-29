@@ -8,7 +8,7 @@ public final class FeedbackClient {
     private var onSubmit: SubmissionHandler?
     private var draft: FeedbackDraft?
     private weak var controller: FeedbackViewController?
-    private var diagnosticsTask: Task<String?, Never>?
+    private var diagnosticsTask: Task<[String: JSONValue]?, Never>?
     private var submissionTask: Task<Void, Never>?
     private var destroyed = false
     private var dismissing = false
@@ -73,7 +73,7 @@ public final class FeedbackClient {
         draft = FeedbackDraft(id: id, invokedAt: formatter.string(from: date), trigger: options.trigger,
                               app: app, sdk: .init(platform: configuration.sdkPlatform),
                               device: [:], context: snapshotContext)
-        let device = Diagnostics.snapshot(window: window)
+        let device = Diagnostics.snapshot(window: window, hostView: visible.viewIfLoaded)
         if draft?.id == id { draft?.device = device }
         var screenshot: FeedbackScreenshot?
         if draft?.id == id, draft?.captureAllowed == true,
@@ -84,7 +84,7 @@ public final class FeedbackClient {
             return destroyed ? .destroyed : .unavailable("Feedback opening was canceled.")
         }
         if configuration.screenshotEnabled, draft?.captureAllowed == true { draft?.screenshot = screenshot }
-        diagnosticsTask = Task { await Diagnostics.networkType() }
+        diagnosticsTask = Task { await Diagnostics.networkSnapshot() }
         let form = FeedbackViewController(screenshot: draft?.screenshot)
         form.onClose = { [weak self] in self?.close() }
         form.onRemoveScreenshot = { [weak self] in self?.draft?.screenshot = nil }
@@ -142,7 +142,7 @@ public final class FeedbackClient {
             guard let self else { return }
             let network = await networkTask?.value
             guard !Task.isCancelled, self.draft?.id == draftID else { return }
-            if let network { self.draft?.device["networkType"] = .string(network) }
+            if let network { self.draft?.device.merge(network) { _, snapshot in snapshot } }
             guard let current = self.draft else { return }
             guard let handler = self.onSubmit else { return }
             let report = current.report(message: trimmed)

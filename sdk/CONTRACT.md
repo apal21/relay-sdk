@@ -77,7 +77,9 @@ Close/removal releases SDK-owned image data or references. It cannot delete copi
 
 ## 4. Device information and units
 
-Collection happens as part of opening, on a best-effort basis. The SDK does not continuously record device activity. An online/network reading is a hint, not proof that the internet is reachable.
+Synchronous snapshots are taken as part of opening, before SDK UI is added. The iOS network snapshot uses the existing short-lived probe. Submit and retry reuse the opening's readings; they do not refresh them. The SDK adds no polling, speed tests, file scans, profiling, permission requests or dependencies for diagnostics.
+
+All additional diagnostic fields below are optional. Unsupported APIs, unavailable services, invalid values and failed optional reads omit the affected fields. A reported `false` or meaningful zero is different from a missing reading. OS/browser hints do not establish identity, actual CPU load or endpoint reachability.
 
 | Key | Native | Web |
 | --- | --- | --- |
@@ -93,9 +95,68 @@ Collection happens as part of opening, on a best-effort basis. The SDK does not 
 
 `viewport` contains `width`, `height`, `scale` and `orientation` (`portrait` or `landscape`). Width and height are **points on iOS**, **dp on Android** and **CSS pixels on web**. Scale is screen density or the browser's device pixel ratio.
 
+The native SDKs also include these inexpensive snapshots. React Native inherits the same fields for its underlying OS; it adds no second collector.
+
+| Key | Available on | Meaning and unit |
+| --- | --- | --- |
+| `memoryTotalBytes` | iOS, Android | Physical RAM on iOS; kernel-accessible RAM on Android. Bytes, not marketed capacity. |
+| `memoryAvailableAppBytes` | iOS | Advisory remaining allocation headroom for this app. Not unused device RAM or app usage. |
+| `memoryAvailableSystemBytes` | Android | Estimated available system RAM, including reclaimable memory. Bytes; not guaranteed app allocation capacity. |
+| `memoryLow` | Android | Whether Android currently reports low system memory. |
+| `processorCount` | iOS, Android | Active processors on iOS; processors available to the Android runtime. Not CPU utilization. |
+| `lowPowerMode` | iOS, Android | Low Power Mode / battery-saver state. |
+| `thermalState` | iOS, Android API 29+ | iOS: `nominal`, `fair`, `serious`, `critical`. Android: `none`, `light`, `moderate`, `severe`, `critical`, `emergency`, `shutdown`. OS severity categories, not temperature. |
+| `appearance` | iOS, Android | Effective host appearance: `light` or `dark`. |
+| `layoutDirection` | iOS, Android | Host layout direction: `ltr` or `rtl`. |
+| `contentSizeCategory` | iOS | UIKit's raw Dynamic Type category identifier. |
+| `fontScale` | Android | Configured text scale. Informational; modern font scaling can be nonlinear. |
+| `locale` | iOS | Current Foundation locale identifier, such as `en_US`. Not physical location. |
+| `osApiLevel` | Android | Android SDK/API level. |
+| `displayWidthPixels`, `displayHeightPixels` | iOS, Android | Host display's native/mode dimensions in pixels, separate from the content viewport. |
+| `displayMaxFramesPerSecond` | iOS | Maximum display frame-rate capability, not measured app FPS. |
+| `displayRefreshRateHz` | Android | Reported display refresh rate in Hz, not measured app FPS. |
+| `safeAreaInsets` | iOS, Android | Object with `top`, `right`, `bottom`, `left`. Points on iOS, dp on Android. Android includes system bars/cutouts, not keyboard insets. |
+| `isInMultiWindowMode`, `isInPictureInPictureMode` | Android | Host Activity's reported window modes. |
+| `networkExpensive` | iOS | Whether the reported path is considered expensive. |
+| `networkConstrained` | iOS | Whether the path is constrained by Low Data Mode. |
+| `networkSupportsIPv4`, `networkSupportsIPv6`, `networkSupportsDNS` | iOS | Reported path capabilities. These do not expose addresses or DNS servers. |
+| `networkMetered` | Android | Whether Android considers the active network metered. |
+| `networkValidated` | Android | Android's network-validation hint; not a guarantee that a particular API works. |
+| `dataSaverEnabled` | Android | Data Saver is enabled, including when this app is exempt. Does not by itself mean the app's traffic is restricted. |
+
+Do not subtract iOS app headroom from total RAM to calculate memory use. Do not compare it directly to Android's available-system-memory estimate. Simulator/emulator values may describe their host or configured environment rather than a physical phone. Device memory and thermal readings can change immediately after the snapshot.
+
+Web adds only synchronous, browser-exposed readings. Each is optional and may be reduced or withheld by browser privacy settings.
+
+| Key | Meaning and unit |
+| --- | --- |
+| `hardwareConcurrency` | Browser-reported logical concurrency. May be lower than the device's actual processor count. |
+| `deviceMemoryGiB` | Coarse RAM bucket in GiB where supported. Not available memory; no fixed upper bound is assumed by the SDK. |
+| `maxTouchPoints` | Reported maximum simultaneous touch contacts. Zero is a valid value. |
+| `screenWidth`, `screenHeight` | Current screen dimensions in CSS pixels, not guaranteed physical panel resolution. |
+| `screenAvailableWidth`, `screenAvailableHeight` | Browser-reported available screen area in CSS pixels. |
+| `colorDepth` | Browser-reported screen color depth in bits. |
+| `visualViewport` | Positive `width`, `height`, `scale`; optional finite `offsetLeft`, `offsetTop`. Dimensions/offsets are CSS pixels; scale is the visual viewport's zoom scale. |
+| `appearance` | Exposed `light`/`dark` preference, which can differ from the app's actual theme. |
+| `reducedMotion` | Recognized reduced-motion preference. |
+| `contrast` | Recognized `more`, `less`, `custom` or `no-preference` contrast preference. |
+| `forcedColors` | Whether the browser reports active forced colors. |
+| `pointer` | Primary pointer capability: `fine`, `coarse` or `none`. |
+| `hover` | Whether the primary input can hover. |
+| `layoutDirection` | Explicit root-document `dir` of `ltr` or `rtl`, when supplied. Not a scan of component styles. |
+| `secureContext`, `crossOriginIsolated` | Browser-provided context flags, when exposed. |
+| `networkEffectiveType` | Estimated quality class: `slow-2g`, `2g`, `3g` or `4g`. Not the physical transport or radio generation. |
+| `networkRttMs` | Browser-reported estimated round-trip time in milliseconds. |
+| `networkDownlinkMbps` | Browser-reported estimated downlink rate in megabits/second. |
+| `networkSaveData` | Browser-reported reduced-data preference. |
+
+There is no battery request, storage estimate, high-entropy client-hint request or performance observer. Network estimates reuse exposed values; they do not run requests. Native and web `appearance`/`layoutDirection` have the platform-specific meanings above.
+
 Screenshot width and height are **PNG pixels**. They are not guaranteed to equal viewport size multiplied by scale: iOS limits the longest image edge to 1440 pixels and encoded output to 8 MiB; Android limits the longest edge to 1600 pixels; web limits its rendering scale to 2.
 
-The SDK omits user-assigned device names, persistent identifiers, location, Wi-Fi names, clipboard, intercepted requests and logs. Web also omits battery, coarse network type, full page URL and timezone. A host may add identifying values through context, but must decide how to handle and disclose that data.
+The SDK omits disk space, device uptime/boot time, keyboard inventories, permission inventories, assistive-technology inventories, user-assigned device names, persistent identifiers, location, timezone, Wi-Fi names, IP addresses, clipboard, intercepted requests and logs. Web also omits battery, physical network type, full page URL and site-storage usage. No combined device fingerprint is created. A host may add identifying values through context, but must decide how to handle and disclose that data.
+
+The existing iOS privacy manifest and Android permissions are unchanged. These additions need no new runtime permission, entitlement or required-reason API declaration. This is not an app-review exemption: host privacy disclosures must still accurately describe collected report data. A service with a strict device-field allowlist must accept the documented optional fields before clients using these additions submit to it.
 
 ## 5. Context rules
 
@@ -170,4 +231,4 @@ The bridge exchanges typed events containing report JSON and an optional file UR
 
 Swift and Kotlin source in `sdk/ios` and `sdk/android` is the source of truth. Packing React Native copies the required native source, resources and manifest into its generated `native/` directory. A packed package works without sibling repository folders. Do not edit generated copies or install another standalone copy of the same native core alongside the React Native package.
 
-Web is an ESM package: it uses JavaScript `import`/`export` and ships TypeScript declarations. It has its own independent UI and capture implementation. Test apps and development dependencies are excluded from shipped SDK runtime artifacts.
+Web is an ESM package: it uses JavaScript `import`/`export` and ships TypeScript declarations. It has its own independent UI and capture implementation. Development fixtures and build dependencies are excluded from shipped SDK runtime artifacts.

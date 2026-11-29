@@ -6,7 +6,7 @@ Pod::Spec.new do |s|
   s.name = 'FeedbackSDK'
   s.version = package['version']
   s.summary = package['description']
-  s.homepage = 'https://example.invalid/feedback-sdk'
+  s.homepage = 'https://github.com/apal21/relay-sdk'
   s.license = { :type => 'UNLICENSED' }
   s.author = 'Feedback SDK'
   s.source = { :path => '.' }

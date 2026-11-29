@@ -2,7 +2,7 @@
 
 This is the recommended local test host for the React Native feedback SDK. One project runs on Android and iOS, using the SDK tarball from this repository. The native SDK owns the feedback form, screenshot preview/removal, and diagnostics; this app provides controls and a local submission callback.
 
-You can test feedback without a backend. The callback can succeed, fail once for a report, or wait until Close cancels it. Nothing in that callback uploads a report. The SDK also supports [direct backend delivery](../../sdk/react-native/README.md#direct-backend-delivery); this app intentionally configures local callbacks instead. No publishable key or service credentials are configured here.
+You can test feedback without a backend. The callback can succeed, fail once for a report, or wait until Close cancels it. Nothing in that callback uploads a report. The SDK also supports [direct backend delivery](../../sdk/react-native/README.md#7-use-built-in-delivery); this app intentionally configures local callbacks instead. No publishable key or service credentials are configured here.
 
 ## Requirements
 
@@ -116,6 +116,8 @@ Once Ready appears:
 5. Toggle **Capture screenshot** before opening another draft to try a text-only report. Enable **Open on shake** to try the opt-in automatic trigger.
 
 The host displays the last report's diagnostics and app-provided context. PNG bytes remain native. A temporary screenshot URI is displayed only while that callback is active; after resolution, rejection, or cancellation it is marked released. A retry receives a new temporary URI even if its native preview and report ID stay the same. Read/copy files before a handler settles in your own integration.
+
+RAM, power/thermal and display/layout fields come from the underlying native SDK. iOS reports app memory headroom; Android reports available system memory. These are different measurements. After updating the SDK, run setup again and rebuild the native app to see new fields; a JavaScript refresh cannot update compiled native code. No Expo or device-information library is added. See the [field reference](../../sdk/CONTRACT.md#4-device-information-and-units) for supported values.
 
 React StrictMode is enabled to exercise SDK setup/cleanup. The pending and failure modes are local test behavior, not a transport implementation.
 

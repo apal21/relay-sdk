@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createFeedbackClient, type NativeBridge, type SubmitRequest } from '../src/client';
 import type { FeedbackReport } from '../src/types';
+import { nativeDiagnostics } from './diagnostics.fixture';
 
 const tick = () => new Promise(resolve => setImmediate(resolve));
 function mock() {
@@ -49,6 +50,75 @@ test('host rejection retains report identity for a fresh retry and hides error s
   const completions=m.calls.filter(c=>c.method==='completeSubmit');
   assert.equal(completions.length,2); assert.equal(completions[0].args[1],false);
   assert.ok(!JSON.stringify(completions).includes('secret-token'));
+  await feedback.shutdown();
+});
+
+test('nested native diagnostics stay detached across custom-handler failure, cancellation and retry', async () => {
+  const m = mock(); const feedback = createFeedbackClient(m.native);
+  const opening = { ...metadata, device: nativeDiagnostics() };
+  const expected = nativeDiagnostics();
+  const reportJson = JSON.stringify(opening);
+  const reports: FeedbackReport[] = []; const signals: AbortSignal[] = [];
+  let finishCancelled!: () => void;
+  await feedback.initialize({ onSubmit: async (report, { signal }) => {
+    reports.push(report); signals.push(signal);
+    assert.deepEqual(report.device, expected);
+    assert.equal(report.id, opening.id); assert.equal(report.invokedAt, opening.invokedAt);
+    if (reports.length === 1) {
+      (report.device.safeAreaInsets as Record<string, number | string>).top = 999;
+      (report.device.viewport as Record<string, number | string>).width = 1;
+      throw new Error('retry this draft');
+    }
+    if (reports.length === 2) await new Promise<void>(resolve => { finishCancelled = resolve; });
+  } });
+  const submit = (attemptId: string) => m.request({ attemptId, reportJson, screenshotUri: '' });
+  submit('failed'); await tick();
+  assert.deepEqual(m.calls.at(-1), { method: 'completeSubmit', args: ['failed', false, ''] });
+  // Neither caller-owned source changes nor a prior handler's nested mutations reach a retry.
+  (opening.device.safeAreaInsets as Record<string, number | string>).bottom = 999;
+  submit('cancelled'); await tick();
+  assert.notEqual(reports[0].device.safeAreaInsets, reports[1].device.safeAreaInsets);
+  m.cancel('cancelled'); assert.equal(signals[1].aborted, true);
+  submit('retried'); await tick();
+  finishCancelled(); await tick();
+  assert.deepEqual(reports[2].device, expected);
+  assert.equal(signals[2].aborted, false);
+  assert.deepEqual(m.calls.filter(call => call.method === 'completeSubmit').map(call => call.args), [
+    ['failed', false, ''], ['retried', true, ''],
+  ]);
+  await feedback.shutdown();
+});
+
+test('built-in delivery preserves nested native diagnostics and opening identity across cancelled retries', async t => {
+  const m = mock(); const feedback = createFeedbackClient(m.native);
+  const opening = { ...metadata, device: nativeDiagnostics('android') };
+  const expected = nativeDiagnostics('android'); const reportJson = JSON.stringify(opening);
+  const requests: { body: FeedbackReport; signal: AbortSignal }[] = [];
+  let finishCancelled!: () => void;
+  t.mock.method(globalThis, 'fetch', async (_url: unknown, init: RequestInit) => {
+    const body = JSON.parse(init.body as string) as FeedbackReport;
+    requests.push({ body, signal: init.signal as AbortSignal });
+    if (requests.length === 1) return { ok: false } as Response;
+    if (requests.length === 2) await new Promise<void>(resolve => { finishCancelled = resolve; });
+    return { ok: true, json: async () => ({ receipt: { eventId: 'event-1', reportId: body.id, receivedAt: '2026-11-27T00:01:00Z' } }) } as Response;
+  });
+  await feedback.initialize({ delivery: { baseUrl: 'https://api.example.test', projectId: 'project', formId: 'form', publishableKey: 'pk_example' } });
+  const submit = (attemptId: string) => m.request({ attemptId, reportJson, screenshotUri: '' });
+  submit('failed'); await tick();
+  (requests[0].body.device.safeAreaInsets as Record<string, number | string>).top = 999;
+  (opening.device.viewport as Record<string, number | string>).width = 1;
+  submit('cancelled'); await tick();
+  m.cancel('cancelled'); assert.equal(requests[1].signal.aborted, true);
+  submit('retried'); await tick(); finishCancelled(); await tick();
+  for (const { body } of requests.slice(1)) {
+    assert.deepEqual(body.device, expected);
+    assert.equal(body.id, opening.id); assert.equal(body.invokedAt, opening.invokedAt);
+    assert.equal(body.sdk.platform, 'react-native'); assert.equal(body.screenshot, undefined);
+  }
+  assert.deepEqual(m.calls.filter(call => call.method === 'completeSubmit').map(call => call.args), [
+    ['failed', false, ''], ['retried', true, ''],
+  ]);
+  assert.equal(requests[2].signal.aborted, false);
   await feedback.shutdown();
 });
 

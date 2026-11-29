@@ -93,6 +93,8 @@ xcrun simctl launch "$FEEDBACK_IOS_SIM" com.cmdh.feedback.test.swift
 
 **Last submitted report** is a scrollable JSON view updated whenever the callback receives a submission attempt, including failed attempts. It contains message, stable report ID, invocation context, and device diagnostics. A screenshot is represented by MIME type, dimensions and byte size; PNG bytes are not displayed or uploaded by this local handler. Blank text cannot be submitted.
 
+For the new diagnostics, inspect `memoryTotalBytes`, `memoryAvailableAppBytes`, `lowPowerMode`, `thermalState`, appearance/text-size settings and display/inset values. App memory headroom is not free device RAM; simulator values can describe the Mac host. Change system appearance or text size, return to the test app and open a new report to take another snapshot. No disk-space or permission-status collection is added. See the [field reference](../../sdk/CONTRACT.md#4-device-information-and-units) for units and optional values.
+
 The chosen submission mode is copied into context when feedback opens. The app uses that snapshot even if its settings later change. Reports remain local and in memory; there is no history service or persistent queue.
 
 ## 4. Update the app or SDK

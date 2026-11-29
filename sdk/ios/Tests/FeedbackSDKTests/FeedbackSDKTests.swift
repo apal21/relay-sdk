@@ -34,6 +34,99 @@ final class FeedbackModelTests: XCTestCase {
 }
 
 @MainActor
+final class FeedbackDiagnosticsTests: XCTestCase {
+    func testSnapshotContainsOnlyFiniteAllowlistedDiagnosticsAndRestoresBatteryMonitoring() throws {
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 640))
+        let wasMonitoring = UIDevice.current.isBatteryMonitoringEnabled
+        let values = Diagnostics.snapshot(window: window)
+        XCTAssertEqual(UIDevice.current.isBatteryMonitoringEnabled, wasMonitoring)
+        let allowed: Set<String> = ["osName", "osVersion", "model", "manufacturer", "language", "viewport", "batteryLevel", "batteryState",
+                                    "memoryTotalBytes", "memoryAvailableAppBytes", "processorCount", "lowPowerMode", "thermalState", "appearance",
+                                    "layoutDirection", "contentSizeCategory", "displayWidthPixels", "displayHeightPixels", "displayMaxFramesPerSecond",
+                                    "safeAreaInsets", "locale"]
+        XCTAssertTrue(Set(values.keys).isSubset(of: allowed))
+        for key in ["memoryTotalBytes", "processorCount", "displayWidthPixels", "displayHeightPixels", "displayMaxFramesPerSecond"] {
+            guard case .number(let value) = values[key] else { return XCTFail("Missing numeric diagnostic: \(key)") }
+            XCTAssertTrue(value.isFinite && value > 0, key)
+        }
+        guard case .number(let available) = values["memoryAvailableAppBytes"] else { return XCTFail("Missing app memory headroom") }
+        XCTAssertTrue(available.isFinite && available >= 0)
+        XCTAssertEqual(values["memoryTotalBytes"], .number(Double(ProcessInfo.processInfo.physicalMemory)))
+        XCTAssertEqual(values["lowPowerMode"], .bool(ProcessInfo.processInfo.isLowPowerModeEnabled))
+        XCTAssertEqual(values["locale"], .string(Locale.current.identifier))
+        XCTAssertNoThrow(try JSONEncoder().encode(values))
+    }
+
+    func testEffectiveHostTraitsAndInsetsAreCopiedWithoutFollowingLaterUIChanges() {
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 640))
+        let view = DiagnosticHostView()
+        view.semanticContentAttribute = .forceRightToLeft
+        let values = Diagnostics.snapshot(window: window, hostView: view)
+        XCTAssertEqual(values["appearance"], .string("dark"))
+        XCTAssertEqual(values["layoutDirection"], .string("rtl"))
+        XCTAssertEqual(values["contentSizeCategory"], .string(UIContentSizeCategory.accessibilityExtraExtraLarge.rawValue))
+        XCTAssertEqual(values["safeAreaInsets"], .object(["top": .number(11), "right": .number(22), "bottom": .number(33), "left": .number(44)]))
+        view.snapshotTraits = UITraitCollection(userInterfaceStyle: .light)
+        view.snapshotInsets = .zero
+        view.semanticContentAttribute = .forceLeftToRight
+        XCTAssertEqual(values["appearance"], .string("dark"))
+        XCTAssertEqual(values["layoutDirection"], .string("rtl"))
+    }
+
+    func testInvalidInsetsAndUnspecifiedTraitsAreOmitted() {
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 640))
+        let view = DiagnosticHostView()
+        view.snapshotTraits = UITraitCollection()
+        view.snapshotInsets = UIEdgeInsets(top: .nan, left: 0, bottom: 0, right: 0)
+        let values = Diagnostics.snapshot(window: window, hostView: view)
+        XCTAssertNil(values["safeAreaInsets"])
+        XCTAssertNil(values["appearance"])
+        XCTAssertNil(values["contentSizeCategory"])
+    }
+
+    func testCanceledNetworkProbeCannotReturnLateMetadata() async {
+        let probe = NetworkProbe()
+        probe.cancel()
+        probe.cancel()
+        let first = await probe.run()
+        let repeated = await probe.run()
+        XCTAssertNil(first)
+        XCTAssertNil(repeated)
+        let task = Task { await Diagnostics.networkSnapshot() }
+        task.cancel()
+        let canceled = await task.value
+        XCTAssertNil(canceled)
+    }
+
+    func testNetworkSnapshotIsBoundedAndUsesOnlyPathFlags() async throws {
+        let start = Date()
+        let values = await Diagnostics.networkSnapshot()
+        XCTAssertLessThan(Date().timeIntervalSince(start), 2)
+        guard let values else { return } // A timeout is an allowed best-effort result.
+        guard case .string(let type) = values["networkType"] else { return XCTFail("Missing network type") }
+        XCTAssertTrue(["none", "wifi", "cellular", "ethernet", "other"].contains(type))
+        if type == "none" { XCTAssertEqual(values.count, 1) }
+        else {
+            let flags = ["networkExpensive", "networkConstrained", "networkSupportsIPv4", "networkSupportsIPv6", "networkSupportsDNS"]
+            XCTAssertEqual(values.count, flags.count + 1)
+            for key in flags {
+                guard case .bool = values[key] else { return XCTFail("Missing path Boolean: \(key)") }
+            }
+        }
+        XCTAssertNoThrow(try JSONEncoder().encode(values))
+    }
+}
+
+@MainActor
+private final class DiagnosticHostView: UIView {
+    var snapshotTraits = UITraitCollection(traitsFrom: [UITraitCollection(userInterfaceStyle: .dark),
+        UITraitCollection(preferredContentSizeCategory: .accessibilityExtraExtraLarge)])
+    var snapshotInsets = UIEdgeInsets(top: 11, left: 44, bottom: 33, right: 22)
+    override var traitCollection: UITraitCollection { snapshotTraits }
+    override var safeAreaInsets: UIEdgeInsets { snapshotInsets }
+}
+
+@MainActor
 final class FeedbackLifecycleTests: XCTestCase {
     private var window: UIWindow!
     private var host: UIViewController!
@@ -91,6 +184,26 @@ final class FeedbackLifecycleTests: XCTestCase {
         XCTAssertEqual(reports.count, 1)
         XCTAssertEqual(reports[0].trigger, .shake)
         XCTAssertEqual(reports[0].message, "Opened with shake")
+    }
+
+    func testReportKeepsEffectiveHostDiagnosticsFromBeforeTheFormOpens() async throws {
+        window.overrideUserInterfaceStyle = .light
+        host.overrideUserInterfaceStyle = .dark
+        host.view.semanticContentAttribute = .forceRightToLeft
+        try await waitUntil { self.host.view.traitCollection.userInterfaceStyle == .dark }
+        var report: FeedbackReport?
+        let feedback = FeedbackClient(configuration: .init(screenshotEnabled: false)) { report = $0 }
+        client = feedback
+        XCTAssertEqual(feedback.open(from: host), .presented)
+        let form = try await formController()
+        host.overrideUserInterfaceStyle = .light
+        host.view.semanticContentAttribute = .forceLeftToRight
+        try submit(form, text: "Host diagnostics")
+        try await waitUntil { report != nil }
+        XCTAssertEqual(report?.device["appearance"], .string("dark"))
+        XCTAssertEqual(report?.device["layoutDirection"], .string("rtl"))
+        XCTAssertNotNil(report?.device["memoryTotalBytes"])
+        XCTAssertNotNil(report?.device["safeAreaInsets"])
     }
 
     func testFailureRetainsDraftRetryIDAndContextSnapshot() async throws {

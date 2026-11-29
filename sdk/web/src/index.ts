@@ -9,7 +9,7 @@ import type { FeedbackClient, FeedbackContext, FeedbackOptions, FeedbackReport, 
 export type { FeedbackClient, FeedbackContext, FeedbackDelivery, FeedbackOptions, FeedbackReport, JSONValue, KeyboardShortcut, OpenOptions, Screenshot, SubmissionHandler } from "./types";
 
 interface Draft {
-  base: Omit<FeedbackReport, "message" | "screenshot">;
+  base?: Omit<FeedbackReport, "message" | "screenshot">;
   capture: AbortController;
   screenshotAllowed: boolean;
   submit?: AbortController;
@@ -71,7 +71,8 @@ export function createFeedback(options: FeedbackOptions): FeedbackClient {
     draft.presented();
   }
   async function submit(draft: Draft): Promise<void> {
-    if (active !== draft || draft.submit || !draft.view) return;
+    const base = draft.base;
+    if (active !== draft || draft.submit || !draft.view || !base) return;
     const message = draft.view.message.value.trim();
     if (!message) return;
     const attempt = new AbortController();
@@ -79,11 +80,15 @@ export function createFeedback(options: FeedbackOptions): FeedbackClient {
     draft.view.setBusy(true);
     if (active !== draft) return;
     const report: FeedbackReport = {
-      ...draft.base,
-      app: { ...draft.base.app },
-      sdk: { ...draft.base.sdk },
-      device: { ...draft.base.device, viewport: { ...draft.base.device.viewport } },
-      context: copyContext(draft.base.context),
+      ...base,
+      app: { ...base.app },
+      sdk: { ...base.sdk },
+      device: {
+        ...base.device,
+        viewport: { ...base.device.viewport },
+        ...(base.device.visualViewport ? { visualViewport: { ...base.device.visualViewport } } : {}),
+      },
+      context: copyContext(base.context),
       message,
       ...(draft.screenshot ? { screenshot: { ...draft.screenshot } } : {}),
     };
@@ -107,26 +112,27 @@ export function createFeedback(options: FeedbackOptions): FeedbackClient {
     ensureLive();
     assertBrowser();
     if (active) return active.presentation;
-    if (options.screenshot !== undefined && typeof options.screenshot !== "boolean") throw new TypeError("screenshot must be boolean.");
-    const draftContext = copyContext(options.context ?? context);
-    const captureEnabled = screenshotsEnabled && options.screenshot !== false;
     const capture = new AbortController();
     let presented!: () => void;
     let failedPresentation!: (error: unknown) => void;
     const presentation = new Promise<void>((resolve, reject) => { presented = resolve; failedPresentation = reject; });
-    const draft: Draft = {
-      base: {
-        id: uuid(), invokedAt: new Date().toISOString(), trigger,
-        app: { ...app },
-        sdk: { name: "@feedback-sdk/web", version: "0.1.0", platform: "web" },
-        device: snapshotDevice(), context: draftContext,
-      },
-      capture, screenshotAllowed: captureEnabled, presentation, presented,
-    };
+    const draft: Draft = { capture, screenshotAllowed: false, presentation, presented };
+    // Reserve the opening before host-controlled context/diagnostic getters can reenter.
     active = draft;
     void (async () => {
       try {
-        if (captureEnabled) {
+        const screenshot = options.screenshot;
+        if (screenshot !== undefined && typeof screenshot !== "boolean") throw new TypeError("screenshot must be boolean.");
+        const draftContext = copyContext(options.context ?? context);
+        draft.screenshotAllowed = screenshotsEnabled && screenshot !== false;
+        draft.base = {
+          id: uuid(), invokedAt: new Date().toISOString(), trigger,
+          app: { ...app },
+          sdk: { name: "@feedback-sdk/web", version: "0.1.0", platform: "web" },
+          device: snapshotDevice(), context: draftContext,
+        };
+        if (active !== draft) return;
+        if (draft.screenshotAllowed) {
           const screenshot = await captureViewport({ signal: capture.signal, privateSelectors }).catch(() => undefined);
           if (screenshot && active === draft && draft.screenshotAllowed && !capture.signal.aborted) draft.screenshot = screenshot;
         }

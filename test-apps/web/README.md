@@ -39,7 +39,7 @@ npm run dev
 
 Open [http://127.0.0.1:4174/](http://127.0.0.1:4174/) in your browser. Keep this Terminal running. Press **Ctrl+C** in that Terminal to stop the server. For other commands, open a second Terminal and change to the app folder there.
 
-The server listens locally and requires port 4174. If that port is occupied, it reports an error instead of silently switching to another address. This app is separate from the SDK's internal example at port 4173.
+The server listens locally and requires port 4174. If that port is occupied, it reports an error instead of silently switching to another address.
 
 ## 4. Try the feedback flows
 
@@ -51,7 +51,9 @@ The server listens locally and requires port 4174. If that port is occupied, it 
 
 The app prints the last callback's feedback, context, device diagnostics and screenshot MIME type, dimensions and byte count. It does not print a Blob, base64 or image bytes. `screenshot: null` is this app's display format for the SDK's absent screenshot field. Device details are printed by this host app, not shown as SDK form fields.
 
-The payload panel is marked private so a prior report is excluded from later captures. All supplied account and user values are synthetic test values. Screenshot rendering is an approximation and can omit unsupported content; see the [SDK's capture and privacy limits](../../sdk/web/README.md#9-understand-capture-and-device-details).
+Supported browser diagnostics now include processor/RAM estimates, screen/visual-viewport dimensions, pointer capabilities, appearance preferences and passive network hints. Missing fields are expected: browsers differ and can reduce or withhold readings. These are snapshots, not speed tests, exact free RAM or disk capacity. A failed attempt and retry keep the same opening values even if browser preferences change. See the [field reference](../../sdk/CONTRACT.md#4-device-information-and-units) for meanings and units; no browser permission prompt is added.
+
+The payload panel is marked private so a prior report is excluded from later captures. All supplied account and user values are synthetic test values. Screenshot rendering is an approximation and can omit unsupported content; see the [SDK's capture and privacy limits](../../sdk/web/README.md#7-capture-privacy-and-diagnostics).
 
 Normal success and failure wait locally to exercise pending submission. Pending mode waits for the callback's `AbortSignal`, a notification that the SDK has cancelled the draft. The handler cleans up its timer and abort listener when it settles. It makes no backend request.
 

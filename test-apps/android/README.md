@@ -2,7 +2,7 @@
 
 This is a small Kotlin app for trying the current SDK without a backend. An **Activity** is its visible Android screen; an **Application** owns one app-wide SDK client. The SDK opens its own native feedback form over the Activity.
 
-The app links `../../sdk/android/library` directly as a Gradle project. It has no copied SDK/AAR, third-party UI framework, media or bundled fonts. A local callback—a function invoked on Submit—simulates success, failure or work that finishes later. Nothing is uploaded by this test app. The SDK also supports [direct backend delivery](../../sdk/android/README.md#optional-use-built-in-delivery-instead-of-the-local-callback), which is a separate initializer and is not configured here.
+The app links `../../sdk/android/library` directly as a Gradle project. It has no copied SDK/AAR, third-party UI framework, media or bundled fonts. A local callback—a function invoked on Submit—simulates success, failure or work that finishes later. Nothing is uploaded by this test app. The SDK also supports [direct backend delivery](../../sdk/android/README.md#built-in-delivery-instead), which is a separate initializer and is not configured here.
 
 Here, `<repo>` means the checkout folder containing `sdk/` and `test-apps/`.
 
@@ -89,6 +89,8 @@ The package is `dev.feedback.testapp.android`; its launcher is `dev.feedback.tes
 5. Optionally enable **Open on shake (foreground only)**. Shake a foreground device with an accelerometer. Button opening works without a sensor; an emulator may need a deliberate acceleration sequence rather than a simple rotation.
 
 The last-report panel shows metadata JSON: message, ID, trigger, app/device details, custom context and an optional screenshot descriptor. The panel contains no PNG data; the SDK form still shows its screenshot preview. This host does not log or save PNG files. Test state is in memory and resets when the process ends.
+
+The device object now includes supported RAM, battery-saver, thermal, display/inset, appearance/font and network-restriction readings. Change system appearance or font size and open a new report to compare snapshots. Thermal state requires API 29+; missing fields are expected when a service is unavailable. No storage query or new permission is added. The [field reference](../../sdk/CONTRACT.md#4-device-information-and-units) explains units and the difference between system RAM and app memory usage.
 
 The SDK's `onSubmit` callback runs on the UI thread. Success and fail-once modes simulate asynchronous work with a cancellable 0.8-second timer, calling `completion.success()` or `completion.failure(message)` when the local operation finishes. Wait mode schedules no timer and deliberately leaves completion pending. `completion.onCancel { ... }` removes any scheduled timer and updates the status. These local modes need no backend. Use either a custom callback or the SDK's separate direct-delivery initializer for a real integration.
 

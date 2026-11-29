@@ -1,47 +1,52 @@
-# Feedback SDK project
+# Feedback SDKs
 
-This project contains small feedback SDKs for iOS, Android, React Native and the web. Each SDK opens a form with a text box, an optional screenshot, **Submit** and **Close**. Device information is included in the report, outside the form.
+Small feedback SDKs for iOS, Android, React Native and the web. Each opens a form with a text area, an optional screenshot, **Submit** and **Close**. App and device diagnostics accompany the report without adding form fields.
 
-Each SDK supports a local submission callback or direct delivery to a compatible feedback API. The included test apps use local callbacks, so you can try the form without AWS or a backend. Server implementation and deployment are outside this repository.
+Choose a custom asynchronous submission handler or built-in delivery to a compatible feedback API. A local handler lets you integrate the form without a server. Server implementation and deployment are outside this repository.
 
-## 1. Find your way around
+## Get the source
 
-```text
-cmdh/
-├── sdk/         SDK implementations and integration guides
-└── test-apps/   Separate apps for testing the SDKs
+```sh
+git clone https://github.com/apal21/relay-sdk.git
+cd relay-sdk
 ```
 
-The **project root** means this `cmdh` folder. Commands starting with `cd test-apps/...` or `cd sdk/...` must start here. In Terminal, run `cd "/path/to/cmdh"`, replacing `/path/to/cmdh` with the folder's location on your computer. Keep the quotes if the path contains spaces.
+The repository root is the folder containing `sdk/` and `test-apps/`. In the guides, replace `<repo>` with this folder's absolute path. Keep quotes around paths containing spaces.
 
-## 2. Run a test app first
+## Integrate an SDK
 
-Follow the [test-app setup guide](test-apps/README.md). It explains which tools to install, where to run each command and what you should see.
+Each guide starts with requirements and installation, then provides working code for your own app. No separate consumer app is required.
 
-| You want to test | Project |
-| --- | --- |
-| Android with Kotlin | [Native Android app](test-apps/android/README.md) |
-| iOS with Swift | [Native iOS app](test-apps/ios/README.md) |
-| React Native on Android or iOS | [One Expo app for both platforms](test-apps/expo/README.md) |
-| A browser | [Web app](test-apps/web/README.md) |
+| Platform | Minimum requirement | Guide |
+| --- | --- | --- |
+| Native iOS | iOS 15, Swift 5.9 | [iOS](sdk/ios/README.md) |
+| Native Android | Android API 24, JDK 17 | [Android](sdk/android/README.md) |
+| React Native | RN 0.86.3, New Architecture | [React Native](sdk/react-native/README.md) |
+| Web | Modern browser; no UI framework required | [Web](sdk/web/README.md) |
 
-In the app, press **Open feedback**, write a message and press **Submit**. Then try removing the screenshot, the failure/retry mode and the cancellation mode. The report appears in the app; nothing is uploaded.
+The integration flow is the same:
 
-## 3. Add the SDK to your own app
+1. Install the SDK in your app.
+2. Create one client and choose its submission mode.
+3. Connect a button to `open`.
+4. Add context, capture settings or an automatic trigger if needed.
+5. Complete submission only when your handler's work finishes, and release the client when its owner is retired.
 
-Use the guide for your platform. All four guides follow the same order: requirements, local test app, installation, initialization, opening feedback, optional settings, report handling and troubleshooting.
+## Repository layout
 
-- [iOS SDK](sdk/ios/README.md)
-- [Android SDK](sdk/android/README.md)
-- [React Native SDK](sdk/react-native/README.md)
-- [Web SDK](sdk/web/README.md)
+```text
+sdk/         SDK source, independent integration guides and SDK tests
+test-apps/   Separate consumer apps and their own setup guides
+```
 
-These packages have not been published by this project. Follow the local installation steps rather than assuming they can be installed from a package registry.
+For optional hands-on SDK testing, follow the [consumer-app guide](test-apps/README.md). Those apps handle reports locally and do not upload feedback. Their setup and operating instructions stay in that folder.
 
-## 4. Read the shared reference when needed
+## Reference
 
-- [SDK overview](sdk/README.md): common behavior, defaults and current versus planned features.
-- [Report and behavior reference](sdk/CONTRACT.md): field names, screenshot formats and platform differences.
-- [Verification and size measurements](sdk/VALIDATION.md): checks that ran, measured app-size increases and remaining test limits.
+- [SDK overview](sdk/README.md): common behavior, defaults and delivery modes.
+- [Report contract](sdk/CONTRACT.md): fields, units, image lifetime and retry rules.
+- [Verification](sdk/VALIDATION.md): completed SDK checks, size measurements and known limits.
 
-Edit the SDK source in `sdk/`. React Native packaging copies the Swift and Kotlin implementations into its generated `native/` folder; change the original files instead of those copies. Test apps, documentation and development tools are separate from the SDK code shipped in a final app.
+React Native packaging stages the canonical Swift and Kotlin implementations. Edit the native source in `sdk/ios` or `sdk/android`, not generated `native/` copies. Tests and development tools are excluded from distributed SDK runtime code.
+
+The packages have not been published to registries. Licensing remains `UNLICENSED`; no repository license has been selected yet.

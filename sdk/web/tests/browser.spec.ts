@@ -7,6 +7,34 @@ test.beforeEach(async ({ page }) => {
   await page.waitForFunction(() => Boolean(window.fixture));
 });
 
+test("snapshots real browser diagnostics and continues when an optional getter is unavailable", async ({ page }) => {
+  await page.emulateMedia({ colorScheme: "dark", reducedMotion: "reduce" });
+  const opening = await page.evaluate(() => {
+    document.documentElement.dir = "rtl";
+    return {
+      hardwareConcurrency: navigator.hardwareConcurrency, maxTouchPoints: navigator.maxTouchPoints,
+      screenWidth: screen.width, screenHeight: screen.height,
+      screenAvailableWidth: screen.availWidth, screenAvailableHeight: screen.availHeight, colorDepth: screen.colorDepth,
+      secureContext: isSecureContext, crossOriginIsolated,
+      visualViewport: visualViewport ? { width: visualViewport.width, height: visualViewport.height, scale: visualViewport.scale, offsetLeft: visualViewport.offsetLeft, offsetTop: visualViewport.offsetTop } : undefined,
+    };
+  });
+  await page.evaluate(() => window.fixture.open(false));
+  await page.getByRole("textbox", { name: "Feedback", exact: true }).fill("Opening diagnostics");
+  await page.getByRole("button", { name: "Submit", exact: true }).click();
+  const device = await page.evaluate(() => window.fixture.reports[0]!.device);
+  expect(device).toMatchObject({ ...opening, appearance: "dark", reducedMotion: true, layoutDirection: "rtl" });
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, "hardwareConcurrency", { configurable: true, get() { throw new Error("Unavailable"); } });
+    return window.fixture.open(false);
+  });
+  await page.getByRole("textbox", { name: "Feedback", exact: true }).fill("Optional failure");
+  await page.getByRole("button", { name: "Submit", exact: true }).click();
+  const fallback = await page.evaluate(() => window.fixture.reports[1]!.device);
+  expect(fallback).not.toHaveProperty("hardwareConcurrency");
+  expect(fallback).toMatchObject({ appearance: "dark", reducedMotion: true, layoutDirection: "rtl", screenWidth: opening.screenWidth });
+});
+
 test("built-in delivery uploads a binary PNG and waits for the final event receipt", async ({ page }) => {
   let uploaded: Buffer | undefined;
   let storageKey: string | string[] | undefined;
@@ -105,7 +133,7 @@ test("captures viewport before the form, hides private/password regions, and pre
   expect(captured.centerPixel).toEqual([240, 240, 240]);
   expect(captured.privateLiveColor).toBe("rgb(240, 0, 0)"); expect(captured.passwordLiveValue).toBe("never-send-password");
   expect(captured.message).toBe("A real captured report");
-  expect(captured.deviceKeys.every(key => ["viewport", "language", "userAgent", "online", "osName", "osVersion"].includes(key))).toBe(true);
+  expect(captured.deviceKeys.every(key => ["viewport", "language", "userAgent", "online", "hardwareConcurrency", "deviceMemoryGiB", "maxTouchPoints", "screenWidth", "screenHeight", "screenAvailableWidth", "screenAvailableHeight", "colorDepth", "appearance", "reducedMotion", "contrast", "forcedColors", "pointer", "hover", "layoutDirection", "visualViewport", "secureContext", "crossOriginIsolated", "networkEffectiveType", "networkRttMs", "networkDownlinkMbps", "networkSaveData"].includes(key))).toBe(true);
 });
 
 test("captures the current scroll position and fixed content, without a full-page image", async ({ page }) => {

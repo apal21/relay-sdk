@@ -34,16 +34,13 @@
     "react-native": ">=0.86.3 <0.87"
   },
   "devDependencies": {
-    "@react-native-community/cli": "21.0.0",
     "@react-native/codegen": "0.86.3",
     "@types/node": "^24.0.0",
     "@types/react": "^19.2.0",
     "react": "19.3.0",
     "react-native": "0.86.3",
     "tsx": "^4.20.0",
-    "typescript": "^5.9.0",
-    "@react-native/metro-config": "0.86.3",
-    "@react-native/babel-preset": "0.86.3"
+    "typescript": "^5.9.0"
   },
   "codegenConfig": {
     "name": "FeedbackSDKSpec",

@@ -2,6 +2,8 @@
 
 These apps let you test the current SDKs without a backend. Reports are handled locally and shown in the host app. A successful test submission does not mean data was uploaded.
 
+The report panel also shows the [documented device diagnostics](../sdk/CONTRACT.md#4-device-information-and-units). To check them, submit a local report with screenshots disabled, inspect the JSON, then change appearance/text size and open a new report. New supported readings should appear without a permission prompt. A failed attempt and its retry keep the original report ID and diagnostic snapshot; a new opening takes a new snapshot. Missing optional fields are expected on unsupported devices or browsers. None of these test apps needs extra permissions or libraries for diagnostics.
+
 Four projects cover five targets:
 
 | Folder | What you run | Detailed guide |
@@ -196,6 +198,11 @@ Use your own available AVD name if different. This is an emulator resource setti
 
 ## What was verified
 
-Native Kotlin and Swift built, installed and launched. Both Expo targets built and displayed Ready after native SDK initialization. TypeScript and repeated Expo prebuild checks passed. The web host passed Chromium checks for capture, private-content exclusions, submit, retry, image removal/disabling, cancellation and shortcuts. The shared setup helper ran end to end for web.
+| Date | Consumer checks completed |
+| --- | --- |
+| 28 November 2026 | Native Kotlin and Swift built, installed and launched. A local Swift report was observed. Both Expo native targets built and displayed Ready; repeated prebuild checks preserved their native hooks. The web consumer passed Chromium flows for capture, private exclusions, submission, retry, image removal/disabling, cancellation and shortcuts. |
+| 29 November 2026 | Refreshed packed SDKs installed in the web/Expo consumers; web production build and Expo TypeScript check passed. The complete Expo native apps were not rebuilt for the diagnostics-only update. |
+
+The Expo baseline is 57.0.34 with React Native 0.86.3 and React 19.2.3. The separate native projects use their own documented toolchains. A Ready message confirms initialization, not every submission or physical gesture. SDK unit, browser and native-fixture coverage is recorded separately from these consumer checks.
 
 These checks do not replace testing physical-device shake or every host-specific surface. See [SDK verification](../sdk/VALIDATION.md) for exact results, versions and remaining limits. All submission modes here are local; no hosted backend is being tested.

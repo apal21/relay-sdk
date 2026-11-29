@@ -27,3 +27,11 @@ output/
 .env
 .env.*
 *.log
+.idea/
+*.iml
+.cxx/
+.xcode.env.local
+*.jks
+*.keystore
+*.p12
+*.mobileprovision

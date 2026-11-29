@@ -57,6 +57,13 @@ final class FeedbackBridgeTests: XCTestCase {
         let metadata = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
         let screenshot = try XCTUnwrap(metadata["screenshot"] as? [String: Any])
         XCTAssertEqual(screenshot["byteSize"] as? Int, try Data(contentsOf: firstURL).count)
+        let diagnostics = try XCTUnwrap(metadata["device"] as? NSDictionary)
+        let insets = try XCTUnwrap(diagnostics["safeAreaInsets"] as? [String: NSNumber])
+        XCTAssertEqual(Set(insets.keys), ["top", "right", "bottom", "left"])
+        XCTAssertTrue(insets.values.allSatisfy { $0.doubleValue.isFinite && $0.doubleValue >= 0 })
+        XCTAssertGreaterThan(try XCTUnwrap(diagnostics["memoryTotalBytes"] as? NSNumber).int64Value, 0)
+        XCTAssertGreaterThan(try XCTUnwrap(diagnostics["processorCount"] as? NSNumber).intValue, 0)
+        XCTAssertTrue(["light", "dark"].contains(try XCTUnwrap(diagnostics["appearance"] as? String)))
         let sizeError = "Screenshot exceeds 8 MiB. Remove it and try again."
         bridge.completeSubmit(firstID, success: false, errorMessage: sizeError, resolve: { _ in }, reject: { _, message, _ in XCTFail(message) })
         let removed = await waitUntil { !FileManager.default.fileExists(atPath: firstURL.path) }
@@ -67,6 +74,9 @@ final class FeedbackBridgeTests: XCTestCase {
         let retryReady = await waitUntil { button.isEnabled }
         XCTAssertTrue(retryReady)
         XCTAssertTrue(descendants(controller.view, UILabel.self).contains { $0.text == sizeError })
+        // A layout change while feedback is open must not resample the opening diagnostics.
+        window.rootViewController?.additionalSafeAreaInsets = UIEdgeInsets(top: 25, left: 4, bottom: 9, right: 4)
+        window.layoutIfNeeded()
         button.sendActions(for: .touchUpInside)
         let retried = await waitUntil { self.requests.count == 2 }
         XCTAssertTrue(retried)
@@ -77,6 +87,9 @@ final class FeedbackBridgeTests: XCTestCase {
         XCTAssertNotEqual(firstID, secondID)
         XCTAssertNotEqual(firstURL, secondURL)
         XCTAssertEqual(try reportID(first), try reportID(second))
+        let secondJSON = try XCTUnwrap(second["reportJson"] as? String)
+        let secondMetadata = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(secondJSON.utf8)) as? [String: Any])
+        XCTAssertEqual(try XCTUnwrap(secondMetadata["device"] as? NSDictionary), diagnostics)
         bridge.completeSubmit(secondID, success: true, errorMessage: "", resolve: { _ in }, reject: { _, message, _ in XCTFail(message) })
         let settled = await waitUntil { !FileManager.default.fileExists(atPath: secondURL.path) }
         XCTAssertTrue(settled)

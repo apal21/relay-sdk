@@ -1,61 +1,41 @@
 # FeedbackSDK for iOS
 
-This Swift package opens a native feedback sheet with a fixed text area, an optional removable screenshot, Submit, and Close. It adds app/device details to the submitted report. You can open it from code or opt into shake activation.
+A Swift package that opens a native sheet with a text area, removable automatic screenshot, Submit and Close. Open it from code, or explicitly connect UIKit shake events. Reports include a small diagnostic snapshot.
 
-Choose a custom asynchronous submission callback or built-in delivery to a compatible feedback API. The supplied test app accepts reports locally, so you can try the form without a server. Built-in delivery uses URLSession, a publishable project key and private S3 uploads; it requires a deployed service with issued project and form IDs. There is no persistent upload queue. Server implementation is outside this repository.
-
-The library uses system UIKit, SwiftUI, and Network frameworks, with no external runtime dependencies. Its only packaged resource is the privacy manifest; examples and tests do not ship in the library.
+Use a custom asynchronous submission callback or the built-in HTTP transport. A local callback works without a server. This package does not provision a service or issue API keys. It has no external runtime dependencies, persistent upload queue or automatic submission retries; its packaged resource is the privacy manifest.
 
 ## Requirements
 
 - A Mac with Xcode and Swift 5.9 or later.
-- An iOS app with deployment target **iOS 15 or later**.
-- An installed iOS Simulator runtime, or a physical device with signing configured in Xcode.
-- A checkout of this repository for local package installation. Registry publication is outside this MVP.
+- An existing iOS app targeting **iOS 15 or later**.
+- This SDK folder, including `Package.swift`, `Sources` and its privacy resource. Keep the complete package checkout available for local resolution.
+- An installed simulator runtime, or a physical device with signing configured, to run your app.
 
-This guide is for native Swift. The [React Native package](../react-native/README.md) is a separate integration with an iOS 15.1 minimum and New Architecture requirements.
+## 1. Install the package
 
-## 1. Try the test app first
+1. Open **your app's** Xcode project or workspace.
+2. Choose **File → Add Package Dependencies… → Add Local…** and select this package's `sdk/ios` folder—the folder containing `Package.swift`.
+3. Add the **FeedbackSDK** product to the app target that will present feedback.
+4. Build that target. Its Swift files should now accept `import FeedbackSDK`.
 
-From the repository root:
+The local reference points to this folder; rebuilding picks up its source changes. Only the library target and its resource ship with your app. The development tests and example target are excluded.
 
-```sh
-open test-apps/ios/FeedbackSwiftTest.xcodeproj
-```
+## 2. Initialize and retain one client
 
-Select the shared **FeedbackSwiftTest** scheme, choose an installed iPhone simulator, and Run. The project already links this local Swift package. Try successful submission, first-attempt failure and Retry, screenshot removal, and cancellation while the callback is pending.
+`FeedbackClient` owns one active draft. Keep it in a retained UI owner; do not create it on every button tap. The client and its callback use `@MainActor`, Swift's main UI execution context.
 
-Xcode 27 displays simulated devices in [Device Hub](https://developer.apple.com/documentation/xcode/device-hub). Older Xcode versions use Simulator. The [test app guide](../../test-apps/ios/README.md) includes build/install commands and explains each control. No backend setup is needed.
-
-## 2. Install in your app
-
-1. Open your own app's `.xcodeproj` or `.xcworkspace` in Xcode.
-2. Choose **File → Add Package Dependencies…**, then **Add Local…**. In the file chooser, select this repository's **`sdk/ios` folder**, which contains `Package.swift`. Do not select the repository root or the example project.
-3. Add the **FeedbackSDK** product to the app target that will present feedback. In a project with app, extension, and test targets, choose the app target.
-4. Check that **FeedbackSDK** appears in that app target's **General → Frameworks, Libraries, and Embedded Content**. Let Xcode manage how the Swift package product is linked.
-5. Set the app target's iOS deployment target to 15 or later and build once. A Swift file in this target should now accept `import FeedbackSDK`.
-
-The local package reference points to your checkout. Keep that checkout available; rebuilding your app picks up SDK source edits directly.
-
-## 3. Initialize once with a working local callback
-
-`FeedbackClient` is the object that owns the current feedback draft. Retain one client for the lifetime of your integration, rather than creating one every time a button is tapped.
-
-The client and its callback use `@MainActor`: call them from the main UI context. In the example below, UIKit actions already run there. An asynchronous callback may suspend while waiting for work; avoid synchronous network or large file operations on the main actor.
-
-Create `FeedbackDemoViewController.swift` in your **app target** with this complete controller:
+Add this complete controller to your app target, then present it from your existing navigation or make it your existing scene's root controller:
 
 ```swift
 import UIKit
 import FeedbackSDK
 
 @MainActor
-final class FeedbackDemoViewController: UIViewController {
-    private let output = UITextView()
-
-    lazy var feedback = FeedbackClient { [weak self] report in
-        guard let self else { throw CancellationError() }
-        try await self.acceptLocally(report)
+final class FeedbackScreenViewController: UIViewController {
+    lazy var feedback = FeedbackClient { report in
+        try Task.checkCancellation()
+        _ = try report.metadataJSONData()
+        // Local acceptance only: this example discards the report.
     }
 
     override func viewDidLoad() {
@@ -64,29 +44,16 @@ final class FeedbackDemoViewController: UIViewController {
         let button = UIButton(type: .system)
         button.setTitle("Send feedback", for: .normal)
         button.addTarget(self, action: #selector(openFeedback), for: .touchUpInside)
-        output.isEditable = false
-        output.text = "Submitted report metadata will appear here."
-        let stack = UIStackView(arrangedSubviews: [button, output])
-        stack.axis = .vertical
-        stack.spacing = 16
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(stack)
+        button.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(button)
         NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 20),
-            stack.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -20),
-            stack.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 20),
-            stack.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -20)
+            button.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            button.centerYAnchor.constraint(equalTo: view.centerYAnchor)
         ])
     }
 
     @objc private func openFeedback() {
         _ = feedback.open(from: self)
-    }
-
-    private func acceptLocally(_ report: FeedbackReport) async throws {
-        try Task.checkCancellation()
-        output.text = String(decoding: try report.metadataJSONData(), as: UTF8.self)
-        // Returning accepts this report locally and dismisses the feedback sheet.
     }
 
     func shutdownFeedback() {
@@ -95,13 +62,13 @@ final class FeedbackDemoViewController: UIViewController {
 }
 ```
 
-Present this controller from your existing app UI, or assign it as your UIKit scene's root controller when creating the window. For a complete `AppDelegate`, `SceneDelegate`, and window setup, see [the test app's App.swift](../../test-apps/ios/App.swift). If you already have a controller, you can move the retained client and button action into that controller instead.
+An asynchronous callback can suspend while awaiting delivery. Return only after your operation succeeds; throw if it fails. The local handler above accepts and discards metadata without making a network request. Replace its body with your storage or delivery operation when needed. Avoid synchronous network work or large computations on the main actor.
 
-This callback deliberately accepts locally and displays JSON. Returning tells the SDK that submission succeeded; throwing tells it to keep the draft for Retry. Keep this initializer for custom delivery, or replace it with the direct-delivery initializer below.
+Call `shutdownFeedback()` when this integration is permanently removed. Ordinary form dismissal uses `close()`; do not destroy the client merely because its controller becomes temporarily hidden.
 
-### Direct backend delivery
+### Optional built-in HTTP delivery
 
-After the backend has been deployed and an Admin has created a project, form and publishable key, create the configuration inside a throwing function or `do`/`catch` block:
+Use this alternative initializer in your retained main-actor owner, inside a throwing function or `do`/`catch` block:
 
 ```swift
 let delivery = try FeedbackDeliveryConfiguration(
@@ -113,21 +80,17 @@ let delivery = try FeedbackDeliveryConfiguration(
 let feedback = FeedbackClient(delivery: delivery)
 ```
 
-Replace all four example values with the service URL and returned identifiers. Retain this client as in the controller example; do not create it on every tap. The overload takes delivery instead of `onSubmit`, so it sends once through the built-in transport. Opening, context, capture and shake APIs stay the same.
+Replace all four placeholders with values issued by a compatible running service. This initializer supplies submission handling instead of a custom callback; retain the client just as above. Use HTTPS in production.
 
-`requestTimeout` defaults to 30 seconds per request and is configurable in `FeedbackDeliveryConfiguration`. The custom-callback initializer has no SDK-imposed submission timeout. An image over 8 MiB produces a message explaining that it can be removed before retrying. See [the shared delivery guide](../README.md#10-configure-direct-delivery) for the upload sequence and public-key limits.
+The transport uses `X-Feedback-Key` with `POST /v1/sdk/projects/{projectID}/forms/{formID}/events`. An image first requests an upload ticket at the corresponding `/uploads` endpoint, uploads PNG bytes to the returned storage URL without the API key, then submits metadata and the upload ID. Success requires a receipt matching the report ID; an already-accepted receipt skips duplicate upload.
 
-## 4. Open from UIKit or SwiftUI
+`requestTimeout` defaults to 30 seconds per request. Custom callbacks have no SDK submission timeout. The publishable key is intended for client distribution; never embed AWS credentials or an admin access token. App bundle identity is report metadata, not proof that a request came from your app.
 
-### UIKit
+## 3. Open from UIKit or SwiftUI
 
-Call `open(from:)` from a visible `UIViewController` in the foreground window that should be captured. For the controller above, the call is `feedback.open(from: self)`.
+For UIKit, call `feedback.open(from: self)` from a visible controller in the foreground window to capture. Results are `.presented`, `.alreadyOpen`, `.destroyed` or `.unavailable(reason)`. Presentation starts immediately; `.presented` does not mean submission completed. Wait for host presentation/dismissal transitions before retrying an unavailable opening.
 
-The result is `.presented`, `.alreadyOpen`, `.destroyed`, or `.unavailable(reason)`. `.presented` means presentation started; it does not wait for the animation or submission. During a host transition or feedback dismissal, wait for the transition to finish before trying again. The SDK uses the supplied presenter's window instead of choosing a scene globally.
-
-### SwiftUI
-
-Use the supplied `.feedbackSheet(isPresented:client:)` modifier to provide the UIKit presentation context. Keep the client in a retained owner, such as this `@StateObject`, rather than constructing it inside `body`:
+For SwiftUI, retain the client outside `body` and attach one presentation modifier per client:
 
 ```swift
 import SwiftUI
@@ -137,7 +100,7 @@ import FeedbackSDK
 final class FeedbackOwner: ObservableObject {
     let client = FeedbackClient { report in
         try Task.checkCancellation()
-        _ = try report.metadataJSONData() // Local acceptance; no network request.
+        _ = try report.metadataJSONData() // Local acceptance.
     }
 }
 
@@ -153,70 +116,43 @@ struct FeedbackScreen: View {
 }
 ```
 
-Attach one modifier per client. Its anchor finds that view's hosting window, captures it before presenting the same native form, and closes its owned form when removed. Setting the binding to `false` closes feedback. Close, success, or unavailable presentation resets the binding to `false`; replacing the client rebuilds the anchor and closes the form it owned. A view that is not yet attached waits for its host window.
+Use `FeedbackScreen()` in your app's existing `WindowGroup` or navigation. The modifier anchors presentation to that view's hosting window. Setting the binding to false closes its form; Close, success or presentation refusal resets the binding. Removing the modifier closes the form it owns. A replacement client rebuilds the anchor. The modifier does not install shake handling.
 
-The modifier does not install shake handling. SwiftUI apps that want shake must also provide an explicit UIKit scene/window event hook, as described below.
+## 4. Configure context, capture and shake
 
-## 5. Optional context, screenshots, and shake
-
-The following snippets use the retained `feedback` client from the UIKit controller above.
-
-### Custom context
+These snippets belong in the retained UIKit controller above.
 
 ```swift
 try feedback.setContext(["userId": .string("your-internal-id")])
-```
-
-For one new draft, supply opening options:
-
-```swift
 feedback.open(from: self, options: .init(
     context: ["screen": .string("checkout")],
     screenshotEnabled: false
 ))
 ```
 
-`setContext` replaces configured context. `FeedbackOpenOptions.context` replaces it for that opening, rather than merging. Values use `JSONValue`: `.string`, `.number`, `.bool`, `.array`, `.object`, or `.null`. Non-finite numbers are rejected. Context is copied when feedback opens, so later changes do not change the active draft. Supply user IDs only when your app intentionally wants to include them.
-
-When the user signs out, close any draft containing that user's context, then clear the values for future openings:
+`setContext` replaces configured context. Per-open context replaces it for that draft; neither operation merges. `JSONValue` supports strings, finite numbers, Booleans, arrays, objects and null. Context is copied at opening, so later changes affect future drafts only. For logout, close the existing draft before clearing identifying values:
 
 ```swift
 feedback.close()
 feedback.clearContext()
 ```
 
-### Screenshot capture
+Capture defaults to enabled. `feedback.setScreenshotEnabled(false)` also removes an active screenshot and prevents a pending capture from being included. Enabling it again does not recapture that draft. A per-open `screenshotEnabled: false` suppresses capture; a per-open setting cannot override a global prohibition.
+
+Shake defaults to disabled and requires **both** `feedback.setShakeEnabled(true)` and an explicit UIKit motion hook. At your existing window-construction point in `SceneDelegate.scene(_:willConnectTo:options:)`, you can use:
 
 ```swift
-feedback.setScreenshotEnabled(false)
-feedback.setScreenshotEnabled(true)
-```
-
-Capture is enabled by default. The global setting and per-open `screenshotEnabled` option are independent from shake. A global prohibition cannot be overridden by one opening. Disabling capture also removes an active draft's screenshot; enabling it again does not recapture that draft.
-
-The SDK captures only the selected app window before adding its own UI. PNG output has a maximum 1440-pixel longest edge and an 8 MiB encoded-size cap. Capture failure leaves a usable text-only form. The user can remove the preview before submitting.
-
-Capture has a **soft five-second deadline**: UIKit rendering and PNG encoding are synchronous and cannot be forcibly interrupted. Results that finish after the deadline are discarded. There is no screenshot history or automatic native sensitive-content redaction. Disable capture on sensitive flows; permission-free access does not make the screenshot's contents non-sensitive.
-
-### Shake activation
-
-Shake is disabled by default. Enable it with `feedback.setShakeEnabled(true)` or initialize with `FeedbackConfiguration(shakeEnabled: true)`. You must also forward UIKit motion events.
-
-For a UIKit scene where you create the window, choose `FeedbackShakeWindow` at that existing construction point:
-
-```swift
-// Inside SceneDelegate.scene(_:willConnectTo:options:).
 guard let windowScene = scene as? UIWindowScene else { return }
-let controller = FeedbackDemoViewController()
+let controller = FeedbackScreenViewController()
 controller.feedback.setShakeEnabled(true)
 let window = FeedbackShakeWindow(windowScene: windowScene)
 window.rootViewController = controller
-window.feedbackClient = controller.feedback // Weak; the controller retains the client.
+window.feedbackClient = controller.feedback // Weak; the controller retains it.
 self.window = window
 window.makeKeyAndVisible()
 ```
 
-For a controller that already participates in your app's motion-event chain, forward from its existing hook instead:
+Alternatively, forward from an existing controller that already receives motion events:
 
 ```swift
 override func motionEnded(_ motion: UIEvent.EventSubtype, with event: UIEvent?) {
@@ -227,51 +163,81 @@ override func motionEnded(_ motion: UIEvent.EventSubtype, with event: UIEvent?) 
 }
 ```
 
-In an existing `UIWindow` subclass, pass `self` to `handleShake(in:)`. Keep forwarding normal events with `super`. A responder that consumes shake must forward it; the SDK does not take first-responder ownership, swizzle methods, replace windows at runtime, or use Core Motion. SwiftUI and React Native hosts also need an explicit native hook; a setting alone cannot install one.
+In an existing window subclass, pass `self` to `handleShake(in:)`. Preserve normal forwarding with `super`; another responder must not consume the event first. The SDK never swizzles methods, replaces a live window, steals first-responder focus or uses Core Motion. SwiftUI shake also needs this explicit native host integration. Shake acts only in the foreground, has a two-second cooldown and is ignored while a draft is open.
 
-Shake acts only in the foreground, has a two-second cooldown, and is ignored while a draft is open. In Xcode 27 Device Hub use **Controls → Shake**; in older Simulator use **Device → Shake Gesture**. See [Apple's Device Hub controls](https://developer.apple.com/documentation/xcode/interacting-with-your-app-in-device-hub).
+## 5. Handle reports, retry and cancellation
 
-## 6. Understand submission, retries, and cleanup
-
-`FeedbackReport` is a Swift value containing `id` (a stable UUID), UTC `invokedAt`, `trigger`, trimmed `message`, `app`, `sdk`, `device`, copied `context`, and an optional `FeedbackScreenshot`.
+Inside your submission callback:
 
 ```swift
 let metadata: Data = try report.metadataJSONData()
 let png: Data? = report.screenshot?.data
 ```
 
-Use these inside your submission callback, where `report` is available. `metadataJSONData()` returns UTF-8 JSON as `Data`, with **no image bytes**. When a screenshot exists, JSON contains its `mimeType`, `width`, `height` and `byteSize`. The PNG bytes are separate Swift `Data` in `report.screenshot?.data`. Native Swift does not return a temporary image URI; that is specific to the React Native adapter.
+A report contains `id`, UTC `invokedAt`, `trigger`, trimmed `message`, `app`, `sdk`, `device`, copied `context` and an optional screenshot. JSON contains the screenshot's MIME type, width, height and byte size, **never image bytes**. PNG bytes are separate Swift `Data`; there is no temporary image URI.
 
-1. Opening snapshots context, collects best-effort diagnostics, captures the host window, and presents one form.
-2. Submit requires nonempty text. While submitting, the SDK disables editing, Submit, and screenshot removal; Close remains available.
-3. Returning from the callback dismisses the form and releases its in-memory draft. Throwing preserves the report ID, text, and remaining screenshot for Retry.
-4. A new opening receives a new ID. If your later delivery operation can be repeated, use `report.id` for deduplication; a failed operation may already have had side effects.
-5. Close stays available while submitting. It discards the draft and cancels the callback's Swift task. Your callback must cooperate, for example by using cancellation-aware async operations and `Task.checkCancellation()`.
+- Submit requires nonempty text. Editing, Submit and screenshot removal are disabled while delivery is pending; Close remains available.
+- Returning accepts and dismisses the draft. Throwing keeps its ID, text and remaining screenshot for manual Retry. A new opening gets a new ID.
+- Use `report.id` for deduplication when your handler can repeat an operation; a failed attempt may already have had side effects.
+- Close discards the draft and cancels its submission task. Use cancellation-aware async operations and `Task.checkCancellation()`. Cancellation cannot retract accepted server data or forcibly stop a handler that ignores it; late results cannot change a newer draft.
+- `close()` keeps the client reusable. `destroy()` releases pending work/context and permanently rejects future openings. `isOpen` and `isDestroyed` expose those states.
 
-Custom callbacks have no SDK-imposed submission timeout. Built-in delivery uses its configured network timeout. Cancellation cannot retract data already accepted by a server or forcibly stop a custom callback that ignores task cancellation. Late results cannot modify a dismissed or newer draft.
+## 6. Understand capture, diagnostics and privacy
 
-Use `feedback.close()` to discard one draft while keeping the client reusable. Use `feedback.destroy()` only when its owning integration is permanently removed; it releases pending work/context and rejects future opening. Do not destroy the client on every sheet dismissal. The test app calls it when its owning scene disconnects. For the controller above, call `shutdownFeedback()` from that owner's cleanup.
+Capture targets only the selected app window before SDK UI appears. PNGs have a **1440-pixel longest-edge limit**, **8 MiB encoded-size cap** and **soft five-second deadline**. UIKit rendering/encoding cannot be interrupted; late results are discarded. Unsupported surfaces or failed capture leave a usable text-only form. There is no screenshot history or automatic native redaction: disable capture on sensitive screens, and let users remove the preview.
 
-### Diagnostics and privacy
+Diagnostics are best-effort snapshots, not continuous monitoring. Unknown/invalid values are omitted. Battery monitoring is restored; one network path monitor stops after its first result or 400 ms. Submit/retry does not resample these values.
 
-The allowlist is OS name/version, generic device model, manufacturer, window viewport (width and height in points, scale, orientation), preferred language, battery level/state when available, and coarse `networkType`. Screenshot dimensions are pixels. App identity/version/build comes from the app bundle unless overridden in `FeedbackConfiguration(appID:appVersion:appBuild:)`. The bundle ID is metadata, not authentication.
-
-Battery monitoring is restored to its prior state. Network sampling uses one path monitor with a 400 ms deadline, then cancels it; a path is not a guarantee that an internet service is reachable. Invocation details are best effort and unavailable values are omitted.
-
-Device metadata excludes user-assigned device names, persistent device IDs, location, IP addresses, Wi-Fi names, URLs, timezone, clipboard contents and logs. The SDK does not intercept traffic or include analytics, and it submits reports only after the user presses Submit. It requests no camera, photo library, microphone, location or motion permission. A receiving HTTP service can observe the connection's source IP; this is separate from SDK device diagnostics.
-
-`PrivacyInfo.xcprivacy` describes the user content, screenshot, and diagnostic payload enabled by this SDK, conservatively marked linked because text/context may identify a person. This implementation declares no tracking or required-reason API. Your app still owns its privacy disclosures, identifying custom context, and any future delivery behavior.
-
-## 7. Verification and troubleshooting
-
-Use the [test app guide](../../test-apps/ios/README.md) for manual flows. The separate [SDK example project](Examples/FeedbackExample/FeedbackExample.xcodeproj) also contains UIKit/SwiftUI integration and hosted lifecycle tests. Those development files are outside the library target. Recorded test coverage, toolchain versions, known gaps, and measured app-size deltas are in [VALIDATION.md](../VALIDATION.md).
-
-| Problem | Check |
+| Device fields | Meaning and units |
 |---|---|
-| `No such module 'FeedbackSDK'` | Add the **`sdk/ios` folder** as a local package, link its **FeedbackSDK product to your app target**, and check that this Swift file belongs to that target. |
-| No simulator appears | Install an iOS runtime in Xcode settings, then select a device in Device Hub or older Simulator. Avoid assuming a particular iPhone model is installed. |
-| `open` returns `.unavailable` | Open after the controller is visible in its foreground window, and after presentation/dismissal transitions finish. |
-| Shake does nothing | Enable it **and** add one explicit motion hook. Check the correct window/client and whether another responder consumes the event. |
-| Screenshot is absent | Capture may be disabled, removed, unsupported by the window content, or over its size/time limit. Text feedback still works. |
-| Submit stays pending | The callback has not returned or thrown. In the test app's Wait for Close mode this is intentional; choose Close. |
-| Client cannot reopen | A destroyed client is terminal. Retain a reusable client and call `close()` for ordinary draft dismissal. |
+| `osName`, `osVersion`, `model`, `manufacturer` | OS and generic hardware description; no personal device name. |
+| `language`, `locale` | Preferred language and current locale identifier. |
+| `viewport` | Window width/height in points, scale, and aspect-derived portrait/landscape. |
+| `memoryTotalBytes`, `memoryAvailableAppBytes` | Physical RAM and current app allocation headroom in bytes. Headroom is not free device RAM; do not subtract these to calculate usage. |
+| `processorCount`, `lowPowerMode`, `thermalState` | Active core count, Boolean power-saving state, and nominal/fair/serious/critical thermal category. |
+| `appearance`, `layoutDirection`, `contentSizeCategory` | Effective host light/dark, ltr/rtl, and UIKit's raw Dynamic Type identifier, such as `UICTContentSizeCategoryL`. |
+| `safeAreaInsets` | Top/right/bottom/left in points. |
+| `displayWidthPixels`, `displayHeightPixels`, `displayMaxFramesPerSecond` | Native display bounds and maximum frame-rate capability, not measured app FPS. |
+| `batteryLevel`, `batteryState` | Charge ratio 0–1; charging/full/unplugged/unknown. |
+| `networkType` | wifi/cellular/ethernet/other/none; availability does not prove backend reachability. |
+| `networkExpensive`, `networkConstrained`, `networkSupportsIPv4`, `networkSupportsIPv6`, `networkSupportsDNS` | Path hints when connected; constrained means Low Data Mode. |
+
+Simulator readings may describe the host rather than a physical phone. App ID/version/build come from the main bundle unless overridden with `FeedbackConfiguration(appID:appVersion:appBuild:)`.
+
+The SDK requests no camera, photos, microphone, location or motion permission. It collects no persistent device identifier, personal device name, disk space, device uptime, timezone, Wi-Fi identity, IP address, clipboard, logs or intercepted traffic. A receiving server can still observe its connection's source IP.
+
+The included `PrivacyInfo.xcprivacy` declares user content, screenshot and diagnostics, conservatively linked because text/context may identify someone. It declares no tracking or required-reason API. Preserve the resource; your app owns its privacy disclosures and custom context. Reports are submitted only after Submit, but permission-free capture does not make screenshot contents non-sensitive.
+
+## 7. SDK development checks
+
+The package's own Xcode example is an internal XCTest host, not an installation dependency. From this SDK's `sdk/ios` directory:
+
+```sh
+open Examples/FeedbackExample/FeedbackExample.xcodeproj
+xcodebuild -project Examples/FeedbackExample/FeedbackExample.xcodeproj \
+  -scheme FeedbackExample -destination 'generic/platform=iOS Simulator' \
+  -derivedDataPath /tmp/feedbacksdk-build CODE_SIGNING_ALLOWED=NO build-for-testing
+xcrun simctl list devices available
+```
+
+Choose an installed simulator's UDID from that list. From the same directory, replace `SIMULATOR_UDID` below and run:
+
+```sh
+xcodebuild -project Examples/FeedbackExample/FeedbackExample.xcodeproj \
+  -scheme FeedbackExample -destination 'platform=iOS Simulator,id=SIMULATOR_UDID' \
+  -derivedDataPath /tmp/feedbacksdk-build CODE_SIGNING_ALLOWED=NO test-without-building
+```
+
+The hosted tests cover serialization, delivery, cancellation, diagnostics and presentation lifecycle. Simulator checks do not replace physical shake, accessibility or host-specific protected-surface checks.
+
+## 8. Troubleshoot
+
+| Symptom | Check |
+|---|---|
+| No such module FeedbackSDK | Select the folder containing `Package.swift`, link the FeedbackSDK product to your app target and check this file's target membership. |
+| Opening is unavailable | Wait until the presenter is visible, its scene is foreground active and modal transitions have finished. |
+| Shake does nothing | Enable it and forward the correct window's motion events; check for a responder consuming them. |
+| Missing screenshot | Check capture settings/removal; rendering, time or size limits can produce text-only feedback. |
+| Submission stays pending | Your callback has not returned or thrown. Close remains available; add a timeout to your own delivery if appropriate. |
+| HTTP submission fails | Check the running service, project/form/key scope, HTTPS/ATS and connectivity. No automatic retry occurs. |
+| Client will not reopen | A destroyed client is terminal; use `close()` for ordinary dismissal. |

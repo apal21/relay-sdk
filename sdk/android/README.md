@@ -1,136 +1,68 @@
 # Android feedback SDK
 
-## 1. What it does today
+Version 0.1.0 opens a native form with feedback text, an optional automatic screenshot that the user can remove, Submit and Close. Open it from code or opt into foreground shake. The form uses Android Views and works over a Views or Compose host.
 
-Version 0.1.0 opens a native Android feedback form with a text field, an optional automatic screenshot, **Remove screenshot**, **Submit**, **Close**, and submission status. Open it from code or enable the optional shake trigger. It uses Android's own controls and Kotlin's standard library; it adds no UI kit or third-party HTTP library.
+Choose a custom submission callback or built-in HTTP delivery. The local callback below works without a backend. Direct delivery needs a compatible deployed API, project/form IDs and a publishable key. A package ID is metadata, not proof of an authentic app installation.
 
-Choose a custom `onSubmit` callback or built-in delivery. The working local example below accepts a report into memory, so **you can try the form without a backend**. Built-in delivery sends directly to this project's API and private S3 storage using platform networking. App developers do not need their own backend. There is no persistent upload queue.
+## 1. Requirements
 
-Direct delivery requires a compatible deployed service and issued project/form IDs and a publishable key. Server implementation is outside this repository. A publishable key grants submission access only; an app/package ID remains metadata, not authentication.
+- Android 7.0 / API 24 or newer; install Android SDK Platform 36.
+- JDK 17 for this checkout's Gradle build.
+- The source-install recipe below uses Gradle 8.13, Android Gradle Plugin 8.13.2 and Kotlin 2.2.0, the known-good checkout toolchain. The checked-in wrapper selects Gradle for SDK development; an existing app keeps its own wrapper.
+- An existing Android Studio Kotlin project, such as Empty Views Activity or Empty Activity with Compose. Keep its existing UI dependencies and theme.
 
-This guide calls the repository checkout—the folder containing `sdk/` and `test-apps/`—`<repo>`.
+Install platforms through [SDK Manager](https://developer.android.com/studio/intro/update#sdk-manager), then select JDK 17 under Android Studio's Gradle settings ([instructions](https://developer.android.com/build/jdks#gradle-jdk-configuration-in-android-studio)). For terminal builds, set `JAVA_HOME` to that JDK and `ANDROID_HOME` to Studio's Android SDK Location. Use `gradlew.bat` on Windows.
 
-## 2. Requirements and Android Studio setup
+## 2. Add the source library to your existing app
 
-| Item | This checkout uses |
-| --- | --- |
-| Device or emulator | Android 7.0 / API 24 or newer |
-| Build platform | Android SDK Platform 36 |
-| Java Development Kit (JDK) | 17 |
-| Gradle | 8.13, through the checked-in wrapper |
-| Android Gradle Plugin (AGP) | 8.13.2 |
-| Kotlin plugin | 2.2.0 |
+The SDK is not published to Maven. Include its library module from a local checkout; do not open a second app project or copy individual Kotlin files.
 
-The **Android SDK** contains the platform/build tools. The **JDK** runs the Java-based build tools on your computer; it is separate from the Android version on a device. You do not need to install Gradle separately: `./gradlew` selects the pinned version.
-
-1. Install Android Studio and open **Tools → SDK Manager**. Install **Android SDK Platform 36**, Build Tools, Platform Tools and, if needed, Android Emulator. Note the **Android SDK Location** at the top. See the official [SDK Manager instructions](https://developer.android.com/studio/intro/update#sdk-manager).
-2. In Android Studio's settings, find **Build, Execution, Deployment → Build Tools → Gradle** and select an installed **JDK 17** for Gradle. Use its add/download JDK option if 17 is not installed. This selects the build JDK; you do not need to change Studio's own runtime. See [Gradle JDK configuration](https://developer.android.com/build/jdks#gradle-jdk-configuration-in-android-studio).
-3. For terminal builds on macOS, set the same JDK and the SDK directory. **Working directory: any directory**, in the terminal you will use for the build:
-
-```sh
-export JAVA_HOME="$(/usr/libexec/java_home -v 17)"
-export ANDROID_HOME="$HOME/Library/Android/sdk"
-"$JAVA_HOME/bin/java" -version
-```
-
-`JAVA_HOME` must point to the installed JDK 17. `ANDROID_HOME` must match Studio's SDK Location; replace the example if yours is elsewhere. These exports affect only this terminal session. On Linux/Windows, use your installed JDK/SDK paths; on Windows, run `gradlew.bat` instead of `./gradlew`.
-
-An emulator is enough to begin; a physical device, signing account and backend credentials are not required. For this repository's local mobile testing, use **one mobile emulator at a time**, with **3 GB RAM and automatic graphics** for Android. Detailed emulator and device-selection steps are in the test-app guide below.
-
-## 3. Try the included test app first
-
-The [standalone Android test app](../../test-apps/android/README.md) already initializes the SDK and shows report metadata.
-
-1. **Working directory: `<repo>`.** In Android Studio, open the `test-apps/android` folder.
-2. Start one Android emulator, select the **app** run configuration and click **Run**.
-3. Use **Open feedback**, the screenshot/shake switches and the success/fail-once/wait handler modes. The form and all callbacks work locally. No report is uploaded.
-
-The test app links `sdk/android/library` directly. No package publishing, copied SDK source or backend setup is needed. Follow its README for terminal build/install commands.
-
-## 4. Install it in your own app
-
-An **Activity** is an Android screen and the window that will host the form. An **Application** is an app-wide object that survives Activity recreation, such as rotation. Keep one `FeedbackClient` in your Application or another equally long-lived owner.
-
-The snippets below use this directory layout:
+Example locations:
 
 ```text
 workspace/
-├── cmdh/                 # <repo>, this checkout
-│   └── sdk/android/library/
-└── MyApp/                # <app-root>, your Android project
+├── sdk-checkout/sdk/android/library/
+└── MyApp/
     ├── settings.gradle.kts
-    └── app/
+    ├── build.gradle.kts
+    └── app/build.gradle.kts
 ```
 
-If your checkout has another name/location, adjust only the SDK `projectDir` path. The example package is `com.example.myapp`; replace it consistently if your app uses another package. For an existing app, merge the relevant entries into its files and preserve its other configuration.
-
-1. **Working directory: `<app-root>`. File: `settings.gradle.kts`.** Add the SDK project and make the standard repositories available:
+In **MyApp/settings.gradle.kts**, append:
 
 ```kotlin
-pluginManagement {
-    repositories { google(); mavenCentral(); gradlePluginPortal() }
-}
-dependencyResolutionManagement {
-    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
-    repositories { google(); mavenCentral() }
-}
-rootProject.name = "MyApp"
-include(":app", ":feedbackSdk")
-project(":feedbackSdk").projectDir = file("../cmdh/sdk/android/library")
+include(":feedbackSdk")
+project(":feedbackSdk").projectDir = file("../sdk-checkout/sdk/android/library")
 ```
 
-2. **Working directory: `<app-root>`. File: `build.gradle.kts`.** These are the plugin versions used by the local projects:
+Replace that relative path with the real library directory. Existing plugin repositories must include `google()`, `mavenCentral()` and `gradlePluginPortal()`; dependency repositories need `google()` and `mavenCentral()`.
+
+The library uses the host build's Android/Kotlin plugins. In **MyApp/build.gradle.kts**, ensure these are available. The example versions match this checkout:
 
 ```kotlin
 plugins {
-    id("com.android.application") version "8.13.2" apply false
     id("com.android.library") version "8.13.2" apply false
     id("org.jetbrains.kotlin.android") version "2.2.0" apply false
 }
 ```
 
-Keep one declaration per plugin. If your project uses version-catalog aliases, update those existing version entries instead of adding a second declaration.
+Merge missing declarations into the existing block; do not duplicate plugins already supplied through aliases/version catalogs. The library and application Android plugins must use the same AGP version. Other toolchain combinations are not covered by this checkout's standalone validation; check compatibility before changing an existing app's versions.
 
-3. **Working directory: `<app-root>`. File: `gradle/wrapper/gradle-wrapper.properties`.** Use the checked-in Gradle 8.13 wrapper settings. These two values must agree:
-
-```properties
-distributionUrl=https\://services.gradle.org/distributions/gradle-8.13-bin.zip
-distributionSha256Sum=20f1b1176237254a6fc204d8434196fa11a4cfb387567519c61556e8710aed78
-```
-
-The repository's `sdk/android/gradlew`, `gradlew.bat` and `gradle/wrapper/` provide a complete wrapper if you are creating a project from scratch.
-
-4. **Working directory: `<app-root>`. File: `app/build.gradle.kts`.** A minimal app module can use:
+In **MyApp/app/build.gradle.kts**, add the dependency and ensure `minSdk >= 24` and `compileSdk >= 36`:
 
 ```kotlin
-plugins {
-    id("com.android.application")
-    id("org.jetbrains.kotlin.android")
+dependencies {
+    implementation(project(":feedbackSdk"))
 }
-android {
-    namespace = "com.example.myapp"
-    compileSdk = 36
-    defaultConfig {
-        applicationId = "com.example.myapp"
-        minSdk = 24
-        targetSdk = 36
-        versionCode = 1
-        versionName = "1.0"
-    }
-    compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_17
-        targetCompatibility = JavaVersion.VERSION_17
-    }
-    kotlinOptions { jvmTarget = "17" }
-}
-dependencies { implementation(project(":feedbackSdk")) }
 ```
 
-5. In Android Studio, choose **Sync Project with Gradle Files**. The dependency now builds the canonical SDK source alongside your app. No Maven credentials or SDK project key are needed.
+Sync Project with Gradle Files. This builds the complete library module, including its manifest and resources, alongside your app.
 
-## 5. Initialize a client with a working local handler
+## 3. Initialize one Application-owned client
 
-**Working directory: `<app-root>`. File: `app/src/main/java/com/example/myapp/FeedbackApplication.kt`.** Create this Application class. If your app already has one, add the client/property and initialization to that class instead of registering another Application.
+An Application survives Activity recreation. Keep one client there rather than recreating it with each screen or Compose recomposition.
+
+Create **app/src/main/java/com/example/myapp/FeedbackApplication.kt**; replace the package consistently with your app's namespace:
 
 ```kotlin
 package com.example.myapp
@@ -147,23 +79,20 @@ class FeedbackApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         feedback = FeedbackClient(this) { report, completion ->
-            // A complete local handler: keep metadata in memory, then finish.
             lastReportJson = report.toJson().toString(2)
-            completion.success()
+            completion.success() // Accepted locally; nothing was uploaded.
         }
     }
 }
 ```
 
-`onSubmit` runs on the main/UI thread. An **asynchronous callback** starts work that finishes later, returns promptly, and calls `completion` when that work finishes. The local handler above finishes immediately; it does not claim to upload anything. The delayed example in section 8 demonstrates waiting, failure and cancellation without adding a networking library.
+Add `android:name="com.example.myapp.FeedbackApplication"` to the existing `<application>` element in **app/src/main/AndroidManifest.xml**. If you already have an Application subclass, merge the property and initialization into it instead.
 
-`lastReportJson` exists only in memory and resets when the process ends. Inspect it in your debugger, or use the included test app, which displays that JSON on screen.
+The callback runs on the UI thread. Start real asynchronous work there and return promptly; do not block it with networking or disk I/O. The example stores only metadata in memory, available in the debugger until process death.
 
-## 6. Open feedback from a button
+### Built-in delivery instead
 
-### Optional: use built-in delivery instead of the local callback
-
-For a deployed service, replace the `FeedbackClient` initialization in `FeedbackApplication` with the following. Add `import dev.feedback.sdk.FeedbackDeliveryConfiguration` to that file:
+Replace the initialization above with this block and import `dev.feedback.sdk.FeedbackDeliveryConfiguration`:
 
 ```kotlin
 feedback = FeedbackClient(
@@ -177,13 +106,11 @@ feedback = FeedbackClient(
 )
 ```
 
-Replace the values with the API base URL and the identifiers/key created explicitly by an Admin. Keep the Application-owned client. This overload replaces the callback; it does not invoke a second delivery path. The same `open`, context, capture and shake methods work in either mode.
+Use the actual API base URL and issued values. This overload replaces the callback. It uses platform networking, sends PNG bytes directly to the signed S3 destination, then submits metadata and verifies the receipt. Connect/read timeouts default to 15,000/30,000 ms; override `connectTimeoutMillis` and `readTimeoutMillis` if needed. Images over 8 MiB produce a removal/retry error. There is no persistent queue or automatic background retry.
 
-The delivery configuration has `connectTimeoutMillis` (15,000 by default) and `readTimeoutMillis` (30,000 by default). These do not affect custom callbacks. An image over 8 MiB produces an actionable Remove-screenshot error and preserves the draft. See [the shared delivery guide](../README.md#10-configure-direct-delivery).
+## 4. Open it from your Activity
 
-### Connect your button
-
-1. **Working directory: `<app-root>`. File: `app/src/main/java/com/example/myapp/MainActivity.kt`.** This complete screen uses the Application-owned client:
+For a complete one-button Views screen, **app/src/main/java/com/example/myapp/MainActivity.kt** can contain:
 
 ```kotlin
 package com.example.myapp
@@ -196,13 +123,13 @@ import android.widget.Toast
 class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val app = application as FeedbackApplication
+        val feedback = (application as FeedbackApplication).feedback
         setContentView(Button(this).apply {
             text = "Send feedback"
             setOnClickListener {
-                app.feedback.open(this@MainActivity) { result ->
-                    result.exceptionOrNull()?.let { error ->
-                        Toast.makeText(app, error.message ?: "Could not open feedback", Toast.LENGTH_LONG).show()
+                feedback.open(this@MainActivity) { result ->
+                    result.exceptionOrNull()?.let {
+                        Toast.makeText(this@MainActivity, "Could not open feedback", Toast.LENGTH_SHORT).show()
                     }
                 }
             }
@@ -211,199 +138,116 @@ class MainActivity : Activity() {
 }
 ```
 
-2. **Working directory: `<app-root>`. File: `app/src/main/AndroidManifest.xml`.** Register the Application and, for this minimal example, its launcher Activity. Merge these names into your existing manifest if you already have a launcher:
+Keep your existing launcher registration and theme. For an existing Views layout, copy the button's listener instead of replacing the screen.
 
-```xml
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <application
-        android:name="com.example.myapp.FeedbackApplication"
-        android:label="My app"
-        android:theme="@android:style/Theme.Material.Light.NoActionBar">
-        <activity android:name="com.example.myapp.MainActivity" android:exported="true">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-        </activity>
-    </application>
-</manifest>
-```
-
-3. **Working directory: `<app-root>`.** Run your app with Android Studio, or build its APK:
-
-```sh
-./gradlew --no-daemon --max-workers=2 :app:assembleDebug
-```
-
-Tap the button while the Activity is visible and focused. The trailing `open` callback reports **presentation**, not submission. The separate `onSubmit` handler reports the eventual submission result. Calling `open` again while a draft is active reuses that draft.
-
-## 7. Add optional context, capture settings and shake
-
-The following Kotlin snippets belong in an Activity method or button listener in the example above, where `app` is the `FeedbackApplication`. **Working directory: `<app-root>`; file: your Activity.**
-
-### Context
-
-Add your own JSON-safe values before opening:
+For **Compose**, retain your generated `ComponentActivity`. Inside its `onCreate`, use your existing `setContent`/theme with this button. Imports are `androidx.activity.compose.setContent`, `androidx.compose.material3.Button` and `androidx.compose.material3.Text`:
 
 ```kotlin
-app.feedback.setContext(mapOf("screen" to "checkout", "userId" to "demo-user"))
-```
-
-Context is copied at invocation; later updates do not change an active draft. On logout, close any draft that contains the previous user's context, then clear values for future openings:
-
-```kotlin
-app.feedback.close()
-app.feedback.clearContext()
-```
-
-This keeps the client available for later feedback.
-
-For one opening, add `import dev.feedback.sdk.FeedbackOpenOptions` and use:
-
-```kotlin
-app.feedback.open(this@MainActivity, FeedbackOpenOptions(
-    context = mapOf("screen" to "settings"),
-    screenshotEnabled = false,
-))
-```
-
-A per-open context **replaces** the configured context; it does not merge with it. Context accepts strings, booleans, null, standard finite numbers (`Byte`, `Short`, `Int`, `Long`, `Float`, `Double`), lists and string-keyed maps. Objects such as `Uri`, `ByteArray`, `BigDecimal` and nesting beyond 32 levels are rejected. There is no configured context byte-size limit; send a small set of useful values and avoid secrets.
-
-### Screenshot settings
-
-Screenshots are enabled by default. Disable globally before a sensitive flow:
-
-```kotlin
-app.feedback.setScreenshotEnabled(false)
-```
-
-Later, `app.feedback.setScreenshotEnabled(true)` enables capture for future openings. Global disabling wins over per-open options, removes an active image and ignores pending image results. Re-enabling does not restore an image already discarded. It cannot recall image data your handler has already copied.
-
-### Shake
-
-Shake is disabled by default. Enable it with:
-
-```kotlin
-app.feedback.setShakeEnabled(true)
-// Later, to disable it: app.feedback.setShakeEnabled(false)
-```
-
-The Application initialization above lets the SDK track Activity lifecycle automatically. It listens only in the foreground, suppresses triggers while a draft is active and uses a two-second cooldown. Ordinary accelerometer access needs no motion permission prompt. A device without an accelerometer can still use code/button opening.
-
-If you create the client later, after an Activity has already resumed, seed its host from a visible, focused Activity before using shake:
-
-```kotlin
-app.feedback.setHostActivity(this@MainActivity)
-```
-
-Do this from a visible button/window-focus context, not a background Activity. No shake integration is needed for ordinary code opening.
-
-## 8. Understand reports, retries, cancellation and cleanup
-
-### Report contents
-
-The full shape is in the [shared contract](../CONTRACT.md) and [Kotlin model definitions](library/src/main/java/dev/feedback/sdk/FeedbackModels.kt).
-
-| Field | Meaning |
-| --- | --- |
-| `id` | UUID for one draft; stays the same across retries |
-| `invokedAt` | UTC ISO-8601 time recorded when opening |
-| `trigger` | `code` or `shake` for native Android |
-| `message` | Trimmed, nonempty feedback text |
-| `app` | Package ID plus available version/build; configuration can override them |
-| `sdk` | SDK name, version and platform |
-| `device` | Invocation-time diagnostic allowlist described below |
-| `context` | Detached custom context for this opening |
-| `screenshot` | Optional PNG bytes plus pixel `width`, `height` and `mimeType` |
-
-`report.toJson()` includes metadata and the optional screenshot descriptor, **never image bytes**. Native PNG bytes are available from `report.screenshot?.data` as a `ByteArray`; each read returns a copy. If your handler needs them, read/copy them **before calling either `success()` or `failure()`**. The SDK clears its attempt image when that attempt ends. Do not retain the report expecting to read the SDK's image later.
-
-### Complete once, when the work actually finishes
-
-| Host call | SDK behavior |
-| --- | --- |
-| `completion.success()` | Closes the form and discards its draft |
-| `completion.failure("Your message")` | Shows that message and keeps the draft available for retry |
-| `completion.onCancel { ... }` | Registers cooperative cleanup when the draft is closed or client destroyed |
-
-Completion may be called from any thread. Duplicate/late results are ignored. A cancellation hook registered after cancellation runs immediately. The SDK does not impose a submission timeout.
-
-While submitting, text editing, Submit and Remove screenshot are disabled. Close remains available. Failure preserves the message, remaining screenshot and report ID; a new opening after close gets a new ID. Your eventual delivery system can use `report.id` to deduplicate retries.
-
-To connect an existing delivery/storage system later, start its work in `onSubmit`, call `success()` only after it finishes successfully, call `failure(message)` when it fails, and register cancellation for that operation. You can keep using the local handler while deciding on delivery; building a backend is not a prerequisite.
-
-### Working delayed failure/retry example
-
-**Working directory: `<app-root>`. File: `FeedbackApplication.kt`.** Inside `onCreate`, after `super.onCreate()`, replace the previous `feedback = FeedbackClient(...)` initialization with this block. It uses the `lastReportJson` property already defined above and needs no additional imports:
-
-```kotlin
-val handler = android.os.Handler(android.os.Looper.getMainLooper())
-var previousReportId: String? = null
-var attempts = 0
-
-feedback = FeedbackClient(this) { report, completion ->
-    lastReportJson = report.toJson().toString(2)
-    if (previousReportId != report.id) {
-        previousReportId = report.id
-        attempts = 0
+val feedback = (application as FeedbackApplication).feedback
+setContent {
+    Button(onClick = { feedback.open(this@MainActivity) }) {
+        Text("Send feedback")
     }
-    val attempt = ++attempts
-    val deliver = Runnable {
-        if (attempt == 1) completion.failure("Local test failure. Tap Submit to retry.")
-        else completion.success()
-    }
-    completion.onCancel { handler.removeCallbacks(deliver) }
-    handler.postDelayed(deliver, 800)
 }
 ```
 
-The first attempt fails locally; retry succeeds with the same UUID. A new report resets the counter. Close during the delay removes the pending Runnable. The included test app also has a **Wait until Close cancels** mode, which deliberately stays pending until you close it.
+The invoking Activity must be attached, visible and focused. The trailing callback reports **presentation**, not submission. `isOpen` reports an active draft; another `open` reuses it. Presentation can fail if the host leaves the foreground before capture/presentation finishes.
 
-### Lifecycle and cleanup
+## 5. Optional context, capture and shake
 
-The form is a Dialog in the invoking Activity, so it does not pause that Activity or its timers. It hides when the host pauses and rebinds when the same host resumes. Once presented, its in-memory draft survives that host's configuration recreation, including rotation. If recreation redirects to another Activity, the old draft is canceled. If the invoking host leaves the foreground before presentation completes, opening fails. Process death discards the draft; there is no persistent queue or screenshot history.
-
-**Working directory: `<app-root>`; inside a method with the Application instance `app`:**
+In an Activity method, obtain `val feedback = (application as FeedbackApplication).feedback`. Then:
 
 ```kotlin
-app.feedback.close() // Discard just the active draft; the client can open again.
-// When permanently retiring the integration: app.feedback.destroy()
+feedback.setContext(mapOf("screen" to "checkout", "userId" to "app-user-id"))
+feedback.open(this, dev.feedback.sdk.FeedbackOpenOptions(
+    context = mapOf("screen" to "settings"),
+    screenshotEnabled = false,
+))
+feedback.setScreenshotEnabled(false)
+feedback.setShakeEnabled(true)
 ```
 
-`destroy()` is terminal: it cancels pending work, releases callbacks/images and unregisters lifecycle/sensor listeners. Create a new client if you need feedback again afterward. Do not call it from every Activity's `onDestroy`: rotation destroys an Activity while the Application and draft are still needed. On logout, use the `close()` then `clearContext()` sequence above rather than permanently disabling the client.
+Per-open context **replaces** global context. Context accepts strings, booleans, null, finite standard numbers, lists and string-keyed maps, up to 32 levels. Arbitrary objects, byte arrays and non-finite numbers are rejected. Keep context small and exclude secrets; a delivery service may impose additional byte limits.
 
-### Capture limits and privacy
+Context and diagnostics are detached at invocation; later settings do not rewrite an active draft. Capture defaults to enabled; shake defaults to disabled. Initial settings and optional app metadata overrides can also be passed through `FeedbackConfiguration(appId, appVersion, appBuild, context, screenshotEnabled, shakeEnabled)` as the constructor's `configuration` argument, using named arguments as needed.
 
-- Capture starts from the invoking Activity's window before SDK UI is added. It is best effort, with a five-second capture budget; late results are ignored and text-only feedback still works.
-- The budget does not forcibly interrupt an Android draw, PixelCopy operation or PNG encoding already in progress; their late results are discarded.
-- The PNG's longest edge is capped at **1,600 pixels**. This is separate from `device.viewport`, whose dimensions are in density-independent pixels (dp), with display scale/density reported separately.
-- API 26+ uses `PixelCopy`; errors omit the image. API 24–25 draws ordinary views and can miss separate hardware surfaces. Video, camera/GL surfaces, other dialogs/windows and protected media are outside the capture guarantee.
-- Android's `FLAG_SECURE` and capture disabling are honored, including changes before asynchronous image delivery. There is no whole-device recording, gallery import or automatic native sensitive-text detection. Disable capture on sensitive screens; the user can remove an image before submitting.
-- Diagnostic fields are Android OS/version, model/manufacturer, viewport/density/orientation, app language, available battery level/state and coarse network type. Unavailable optional readings are omitted. No user-assigned device name, persistent device ID, SSID, IP, location, timezone, logs, clipboard or account identity is read automatically.
-- The library declares `ACCESS_NETWORK_STATE` for coarse diagnostics and `INTERNET` for direct delivery. Both are normal permissions without a runtime prompt. Local callbacks need not make network requests. The native SDK keeps PNGs in memory rather than writing image files; built-in delivery sends them only after Submit. Your app should explain the feedback collection to its users.
+Global capture disabling removes an active image and drops pending capture results. Re-enabling affects future openings and never restores a discarded image. It cannot recall bytes your handler already copied.
 
-## 9. Verify and troubleshoot
+Shake listens only while foregrounded, suppresses triggers while a draft is active and applies a two-second cooldown. Ordinary accelerometer access needs no runtime prompt. If initializing after an Activity already resumed, call `feedback.setHostActivity(this)` from that visible, focused Activity before relying on shake. Code opening needs no separate shake integration.
 
-For reproducible checks, measured app sizes and coverage limits, read [VALIDATION.md](../VALIDATION.md). Build success alone does not prove every device's capture or physical shake behavior.
+## 6. Reports, completion, cancellation and lifecycle
 
-For SDK development, **working directory: `<repo>/sdk/android`**:
+| Report field                 | Meaning                                                            |
+| ---------------------------- | ------------------------------------------------------------------ |
+| `id`, `invokedAt`, `trigger` | Stable draft UUID, UTC ISO-8601 invocation time, `code` or `shake` |
+| `message`                    | Trimmed, nonempty feedback                                         |
+| `app`, `sdk`                 | App ID/version/build and SDK name/version/platform                 |
+| `device`, `context`          | Invocation-time diagnostic and custom snapshots                    |
+| `screenshot`                 | Optional PNG: `mimeType`, pixel `width`/`height`, `byteSize` and copied `data: ByteArray` |
+
+`report.toJson()` contains metadata and the screenshot descriptor, never binary image bytes. Read/copy `report.screenshot?.data` **before either completion result**; the SDK erases its attempt image afterward, including failure. The original draft image remains available for retry. Copies you make are your responsibility to release.
+
+Call `completion.success()` only after work succeeds; it closes and clears the draft. Call `completion.failure("Try again")` to show an error and retain the text, selected image and ID. Completion is safe from any thread; duplicate/late results are ignored. While pending, editing/Submit/removal are disabled and Close remains available. Custom callbacks have no SDK submission timeout.
+
+For a working local delay/cancellation example, replace the original callback body with:
+
+```kotlin
+lastReportJson = report.toJson().toString(2)
+val handler = android.os.Handler(android.os.Looper.getMainLooper())
+val finish = Runnable { completion.failure("Local test failure. Submit to retry.") }
+completion.onCancel { handler.removeCallbacks(finish) }
+handler.postDelayed(finish, 800)
+```
+
+This fails locally after 800 ms; Close cancels the pending task. Replace that task with your actual operation and call success when it finishes. A cancellation hook registered after cancellation runs immediately.
+
+The form is a Dialog in the host Activity and does not pause its timers. A presented draft survives that host's rotation/configuration recreation in memory; backgrounding hides it until the same host resumes. Moving to another Activity cancels the old draft. Process death loses it.
+
+On logout, use `feedback.close()` then `feedback.clearContext()`. To permanently retire the integration, call `feedback.destroy()`; it cancels work and releases lifecycle/sensor listeners. Destroy is terminal. Do not call it from every Activity's `onDestroy`, because rotation also destroys Activities.
+
+## 7. Capture, diagnostics and privacy
+
+Capture begins before the form is added. Its five-second budget drops late results; it cannot interrupt a draw/PNG encoding already running. The PNG's longest edge is capped at 1,600 pixels. API 26+ uses PixelCopy; API 24–25 draws ordinary views. Video, GL/camera surfaces, protected media and other windows may be missing. Capture failure still allows text feedback.
+
+The SDK honors `FLAG_SECURE` and capture disabling, including changes before asynchronous image delivery. It does not record the whole device, import gallery media or automatically detect sensitive text. Disable capture on sensitive screens; users can remove the screenshot before Submit.
+
+Diagnostic fields are optional and preserved across retries:
+
+| Fields                                                                          | Units/meaning                                                                                                                                |
+| ------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `osName`, `osVersion`, `osApiLevel`, `model`, `manufacturer`                    | Android build/device family metadata                                                                                                         |
+| `viewport`, `safeAreaInsets`                                                    | Viewport width/height and top/right/bottom/left in **dp**; viewport scale is density. Insets exclude keyboard and cover system bars/cutouts. |
+| `displayWidthPixels`, `displayHeightPixels`, `displayRefreshRateHz`             | Reported display mode pixels/Hz; refresh rate is not measured app FPS                                                                        |
+| `language`, `appearance`, `fontScale`, `layoutDirection`                        | App language tag, light/dark, font setting, effective host ltr/rtl                                                                           |
+| `memoryTotalBytes`, `memoryAvailableSystemBytes`, `memoryLow`, `processorCount` | Kernel-accessible/system-available RAM bytes, OS pressure flag, available logical processors                                                 |
+| `batteryLevel`, `batteryState`, `lowPowerMode`, `thermalState`                  | Charge fraction 0–1, charging/full/unplugged/unknown, saver boolean, API29+ thermal severity category                                        |
+| `isInMultiWindowMode`, `isInPictureInPictureMode`                               | Host window-mode booleans                                                                                                                    |
+| `networkType`, `networkMetered`, `networkValidated`, `dataSaverEnabled`         | Transport none/wifi/cellular/ethernet/other and OS policy/validation booleans                                                                |
+
+Available RAM includes reclaimable memory; it is not guaranteed allocation headroom or app memory use. Thermal categories are none/light/moderate/severe/critical/emergency/shutdown, not temperatures. Data Saver can be on while this app is exempt. Network validation does not guarantee the service is reachable. Unsupported readings are omitted.
+
+There is no polling, disk-space query, directory scan, speed test or process profiling. No user-assigned device name, persistent ID, SSID, IP, location, timezone, permission inventory, logs, clipboard or account identity is fetched automatically.
+
+The library manifest merges `INTERNET` and `ACCESS_NETWORK_STATE`, both normal permissions without runtime prompts. Native PNGs stay in memory; built-in delivery transmits only after Submit. Explain collection to users and update applicable store/privacy disclosures; permission-free access does not waive those obligations.
+
+## 8. SDK development checks and troubleshooting
+
+From the checkout's **sdk/android** directory:
 
 ```sh
-./gradlew --no-daemon --max-workers=2 :library:testDebugUnitTest :library:lint :library:assembleRelease
+./gradlew --no-daemon --max-workers=2 :library:testDebugUnitTest :library:lintRelease :library:assembleRelease
 ```
 
-The AAR is written to `library/build/outputs/aar/library-release.aar`. An AAR is a library, not an installable app; use the test app's APK to try it. AndroidX test dependencies in the development projects are not library runtime dependencies.
+The library is `library/build/outputs/aar/library-release.aar`; an AAR is not an installable app. For SDK instrumentation development, the internal `example` module hosts the tests: with a connected development device, run `./gradlew --no-daemon --max-workers=2 :example:connectedDebugAndroidTest`. Test-only AndroidX dependencies are not library runtime dependencies.
 
-| Symptom | Check |
-| --- | --- |
-| Java 17 error or `JAVA_HOME` missing | Select JDK 17 for both Android Studio's Gradle settings and your terminal. `java_home -v 17` fails if 17 is not installed. |
-| `SDK location not found` or Platform 36 missing | Check SDK Manager's SDK Location and install Platform 36. Set `ANDROID_HOME` to that directory or let Studio create ignored `local.properties`. |
-| Project `:feedbackSdk` not found | Add it in `settings.gradle.kts`; make `projectDir` point to the real `sdk/android/library` directory relative to your project root. |
-| Incompatible Kotlin metadata | Check the Kotlin plugin/toolchain against the versions shown in section 2. |
-| Context validation throws | Use the JSON-safe types in section 7. `open`/`setContext` can reject invalid context before presentation. |
-| Form does not open | Call from a live, attached, visible and focused Activity. The Application is the client owner, not a UI host. Check the presentation callback's error. |
-| Submit stays pending | The local/real handler has not called `success()` or `failure()`. Close can still cancel. The test app's wait mode does this intentionally. |
-| No screenshot | Check the global/per-open setting, secure-window flag and capture limits. Image failure does not block text feedback. |
-| No shake | Enable it, keep the app foregrounded and use a device/sensor sequence with enough acceleration. A simple emulator rotation may not create a shake. |
-| Emulator/app is slow or stuck | Run one mobile emulator at a time. For the local Android setup use 3 GB RAM and automatic graphics; see the test-app guide. |
-| More than one device selected | Set `ANDROID_SERIAL` or use `adb -s SERIAL`; the test-app guide shows both install and launch commands. |
+| Problem                                          | Check                                                                                |
+| ------------------------------------------------ | ------------------------------------------------------------------------------------ |
+| JDK/SDK build error                              | Select JDK17, install Platform36 and check `JAVA_HOME`/`ANDROID_HOME`.               |
+| Missing `:feedbackSdk` or Kotlin/plugin conflict | Check the library path, repository settings and single matching plugin declarations. |
+| Application cast fails                           | Register/merge the Application subclass and use your actual package/class names.     |
+| Form does not open                               | Use a live focused Activity; inspect the presentation callback error.                |
+| Submit stays pending                             | Finish the callback with success/failure; register cancellation for your operation.  |
+| Missing screenshot or shake                      | Check capture flags/limits, foreground host and accelerometer availability.          |
+| Context rejected                                 | Use supported JSON-safe values and nesting; do not pass arbitrary objects.           |
+
+The [report contract](https://github.com/apal21/relay-sdk/blob/main/sdk/CONTRACT.md) is supplementary protocol reference; the usage above does not depend on another app or guide.

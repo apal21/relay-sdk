@@ -51,6 +51,73 @@ beforeEach(() => {
 afterEach(() => { clients.splice(0).forEach(value => value.destroy()); vi.useRealTimers(); });
 
 describe("feedback lifecycle", () => {
+  it.each(["close", "destroy"] as const)("does not present after an optional diagnostic getter calls %s", async action => {
+    const instance = client({ appId: "app", screenshot: false, onSubmit: async () => {} });
+    vi.spyOn(navigator, "hardwareConcurrency", "get").mockImplementationOnce(() => { instance[action](); return 4; }).mockReturnValue(4);
+    await instance.open();
+    expect(document.querySelector("[data-feedback-sdk]")).toBeNull();
+    if (action === "close") {
+      await instance.open();
+      expect(document.querySelectorAll("[data-feedback-sdk]")).toHaveLength(1);
+    } else await expect(instance.open()).rejects.toThrow(/destroy/i);
+  });
+
+  it("reuses an opening when a diagnostic getter reenters open", async () => {
+    const instance = client({ appId: "app", screenshot: false, onSubmit: async () => {} });
+    let nested: Promise<void> | undefined;
+    const getter = vi.spyOn(navigator, "hardwareConcurrency", "get").mockImplementationOnce(() => { nested = instance.open(); return 4; });
+    await instance.open(); await nested;
+    expect(getter).toHaveBeenCalledTimes(1);
+    expect(document.querySelectorAll("[data-feedback-sdk]")).toHaveLength(1);
+  });
+
+  it("does not poison a new draft opened by a diagnostic getter after closing its pending draft", async () => {
+    const instance = client({ appId: "app", screenshot: false, onSubmit: async () => {} });
+    let nested: Promise<void> | undefined;
+    vi.spyOn(navigator, "hardwareConcurrency", "get").mockImplementationOnce(() => { instance.close(); nested = instance.open(); return 4; }).mockReturnValue(8);
+    await instance.open(); await nested;
+    expect(document.querySelectorAll("[data-feedback-sdk]")).toHaveLength(1);
+  });
+
+  it("opens normally when an optional browser diagnostic getter throws", async () => {
+    vi.spyOn(navigator, "hardwareConcurrency", "get").mockImplementation(() => { throw new Error("Unavailable"); });
+    const onSubmit = vi.fn<SubmissionHandler>(async () => {});
+    const instance = client({ appId: "app", screenshot: false, onSubmit });
+    await instance.open(); message("Text still works"); submit(); await flush();
+    expect(onSubmit.mock.calls[0]![0].device).not.toHaveProperty("hardwareConcurrency");
+    expect(document.querySelector("[data-feedback-sdk]")).toBeNull();
+  });
+
+  it("keeps opening diagnostics detached from browser and failed host mutations across retries", async () => {
+    const previous = Object.getOwnPropertyDescriptor(window, "visualViewport");
+    const visual = { width: 320, height: 200, scale: 1.5, offsetLeft: 3, offsetTop: 4 };
+    Object.defineProperty(window, "visualViewport", { configurable: true, value: visual });
+    let cores = 4;
+    vi.spyOn(navigator, "hardwareConcurrency", "get").mockImplementation(() => cores);
+    const onSubmit = vi.fn<SubmissionHandler>().mockImplementationOnce(async report => {
+      expect(report.device.hardwareConcurrency).toBe(4);
+      expect(report.device.visualViewport).toEqual({ width: 320, height: 200, scale: 1.5, offsetLeft: 3, offsetTop: 4 });
+      report.device.visualViewport!.height = 1;
+      report.device.viewport.width = 1;
+      report.device.hardwareConcurrency = 99;
+      throw new Error("Retry");
+    }).mockResolvedValue(undefined);
+    const instance = client({ appId: "app", screenshot: false, onSubmit });
+    try {
+      await instance.open();
+      const openingWidth = innerWidth;
+      visual.width = 10; visual.height = 10; cores = 32;
+      message("Keep the opening snapshot"); submit(); await flush(); submit(); await flush();
+      const retried = onSubmit.mock.calls[1]![0];
+      expect(retried.id).toBe(onSubmit.mock.calls[0]![0].id);
+      expect(retried.device.hardwareConcurrency).toBe(4);
+      expect(retried.device.viewport.width).toBe(openingWidth);
+      expect(retried.device.visualViewport).toEqual({ width: 320, height: 200, scale: 1.5, offsetLeft: 3, offsetTop: 4 });
+    } finally {
+      if (previous) Object.defineProperty(window, "visualViewport", previous); else Reflect.deleteProperty(window, "visualViewport");
+    }
+  });
+
   it("keeps an oversized delivery draft editable and permits image removal before submission", async () => {
     capture.mockResolvedValue({ blob: { size: 8 * 1024 * 1024 + 1 } as Blob, mimeType: "image/png", width: 20, height: 10, byteSize: 8 * 1024 * 1024 + 1 });
     const fetcher = vi.fn(async (_url: unknown, init: RequestInit) => {
@@ -280,7 +347,7 @@ describe("feedback lifecycle", () => {
     const instance = client({ appId: "app", onSubmit, screenshot: false });
     await instance.open(); message("Report"); submit(); await flush();
     const device = onSubmit.mock.calls[0]?.[0].device;
-    expect(Object.keys(device).every(key => ["viewport", "language", "userAgent", "online", "osName", "osVersion"].includes(key))).toBe(true);
+    expect(Object.keys(device).every(key => ["viewport", "language", "userAgent", "online", "hardwareConcurrency", "deviceMemoryGiB", "maxTouchPoints", "screenWidth", "screenHeight", "screenAvailableWidth", "screenAvailableHeight", "colorDepth", "appearance", "reducedMotion", "contrast", "forcedColors", "pointer", "hover", "layoutDirection", "visualViewport", "secureContext", "crossOriginIsolated", "networkEffectiveType", "networkRttMs", "networkDownlinkMbps", "networkSaveData"].includes(key))).toBe(true);
     expect(device).not.toHaveProperty("url");
     expect(device).not.toHaveProperty("timezone");
     expect(device).not.toHaveProperty("batteryLevel");
