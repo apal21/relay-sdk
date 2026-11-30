@@ -391,3 +391,99 @@ describe("optional replay hooks", () => {
     expect(lease.cancel).toHaveBeenCalledOnce(); expect(lease.accepted).not.toHaveBeenCalled();
   });
 });
+
+describe("local collection inspection", () => {
+  it("collects once before any upload ticket and keeps data available after delivery fails", async () => {
+    const blob = new Blob(["png"], { type: "image/png" });
+    capture.mockResolvedValue({ mimeType: "image/png", width: 20, height: 10, blob });
+    const onCollected = vi.fn();
+    fetcher.mockImplementationOnce(async url => { expect(onCollected).toHaveBeenCalledOnce(); expect(String(url)).toMatch(/\/uploads$/); throw new Error("offline"); });
+    await expect(fixture().send({ message: "local value" }, { onCollected })).rejects.toMatchObject({ code: "delivery" });
+    const json = onCollected.mock.calls[0]![0] as string;
+    expect(onCollected.mock.calls[0]![1]).toBe(blob); expect(capture).toHaveBeenCalledOnce();
+    expect(JSON.parse(json)).toMatchObject({ submission: { schemaVersion: 2, data: { message: "local value" }, screenshot: { mimeType: "image/png", width: 20, height: 10, byteSize: 3 } } });
+    expect(JSON.parse(json).submission.screenshot).not.toHaveProperty("blob"); expect(JSON.parse(json).submission).not.toHaveProperty("uploadId");
+    expect(json).not.toContain("pk_test"); expect(json).not.toContain("https://api.example.test"); expect(fetcher).toHaveBeenCalledOnce();
+  });
+  it.each(["global-disabled", "send-disabled", "capture-failed", "replay"] as const)("omits the PNG observer argument when %s", async mode => {
+    const onCollected = vi.fn();
+    const replay = { attach: () => ({ freeze: () => ({ accepted() {}, cancel() {} }), detach() {} }), clear() {}, destroy() {} };
+    capture.mockResolvedValue(mode === "capture-failed" ? undefined : { mimeType: "image/png", width: 20, height: 10, blob: new Blob(["png"]) });
+    await fixture({ ...(mode === "global-disabled" ? { screenshot: false } : {}), ...(mode === "replay" ? { replay } : {}) }).send({}, {
+      ...(mode === "send-disabled" ? { screenshot: false } : {}), onCollected,
+    });
+    expect(onCollected).toHaveBeenCalledOnce(); expect(onCollected.mock.calls[0]![1]).toBeUndefined();
+    expect(JSON.parse(onCollected.mock.calls[0]![0]).submission).not.toHaveProperty("screenshot");
+    expect(capture).toHaveBeenCalledTimes(mode === "capture-failed" ? 1 : 0);
+  });
+  it.each(["throw", "reject"] as const)("contains a %s observer receiving the actual PNG without changing delivery", async mode => {
+    const blob = new Blob(["png"], { type: "image/png" });
+    capture.mockResolvedValue({ mimeType: "image/png", width: 20, height: 10, blob });
+    const onCollected = vi.fn((_json: string, screenshot?: Blob) => {
+      expect(screenshot).toBe(blob);
+      if (mode === "throw") throw new Error("Image viewer failed");
+      return Promise.reject(new Error("Image viewer failed"));
+    });
+    await expect(fixture().send({}, { onCollected })).resolves.toHaveProperty("id", "accepted");
+    expect(onCollected).toHaveBeenCalledOnce(); expect(onCollected.mock.calls[0]![1]).toBe(blob); expect(capture).toHaveBeenCalledOnce();
+    expect(fetcher).toHaveBeenCalledOnce(); expect(reports[0]!.screenshot).toEqual({ mimeType: "image/png", width: 20, height: 10, byteSize: 3 });
+  });
+  it("describes ordered multipart fields and files without changing binary delivery", async () => {
+    const form = new FormData(); form.append("topic", "one"); form.append("topic", "two");
+    form.append("attachment", new File(["BINARY-MUST-STAY-PRIVATE"], "note.txt", { type: "text/plain" }));
+    const onCollected = vi.fn(); await fixture().send(form, { screenshot: false, onCollected });
+    const json = onCollected.mock.calls[0]![0] as string;
+    expect(JSON.parse(json).formData).toEqual([{ name: "topic", value: "one" }, { name: "topic", value: "two" }, { name: "attachment", file: { name: "note.txt", mimeType: "text/plain", byteSize: 24 } }]);
+    expect(JSON.parse(json).submission).not.toHaveProperty("data"); expect(json).not.toContain("BINARY-MUST-STAY-PRIVATE"); expect(json).not.toContain("_relay_metadata");
+    expect(multiparts[0]!.getAll("topic")).toEqual(["one", "two"]); expect(multiparts[0]!.get("attachment")).toMatchObject({ name: "note.txt", size: 24 });
+    expect(form.has("_relay_metadata")).toBe(false);
+  });
+  it("keeps inspected JSON and source mutations separate from the real submission", async () => {
+    const data = { message: "before" }; const context = { userId: "before" }; const client = fixture({ context });
+    await client.send(data, { screenshot: false, onCollected(json) {
+      const preview = JSON.parse(json); preview.submission.data.message = "preview mutation"; preview.submission.context.userId = "preview mutation";
+      data.message = "source mutation"; context.userId = "source mutation"; client.setContext({ userId: "next" });
+    } });
+    expect(reports[0]).toMatchObject({ data: { message: "before" }, context: { userId: "before" } });
+  });
+  it.each(["throw", "reject", "pending"] as const)("contains a %s observer without awaiting it", async mode => {
+    const onCollected = vi.fn(() => {
+      if (mode === "throw") throw new Error("Viewer failed");
+      return mode === "reject" ? Promise.reject(new Error("Viewer failed")) : new Promise<void>(() => {});
+    });
+    await expect(fixture().send({}, { screenshot: false, onCollected })).resolves.toHaveProperty("id", "accepted");
+    expect(onCollected).toHaveBeenCalledOnce(); expect(fetcher).toHaveBeenCalledOnce();
+  });
+  it.each(["abort", "destroy"] as const)("rechecks %s requested by the observer before any request", async action => {
+    const blob = new Blob(["png"], { type: "image/png" });
+    capture.mockResolvedValue({ mimeType: "image/png", width: 20, height: 10, blob });
+    const controller = new AbortController(); const client = fixture(); const onCollected = vi.fn((_json: string, _screenshot?: Blob) => { if (action === "abort") controller.abort(); else client.destroy(); });
+    await expect(client.send({}, { signal: controller.signal, onCollected })).rejects.toMatchObject({ code: "cancelled" });
+    expect(onCollected).toHaveBeenCalledOnce(); expect(onCollected.mock.calls[0]![1]).toBe(blob); expect(fetcher).not.toHaveBeenCalled();
+  });
+  it("does not inspect invalid files or an oversized screenshot before validation", async () => {
+    const onCollected = vi.fn();
+    await expect(fixture({ uploadLimits: { maxFiles: 0, maxFileBytes: 0, maxTotalFileBytes: 0 } }).send(new Blob(["file"]), { onCollected })).rejects.toMatchObject({ code: "invalid-data" });
+    capture.mockResolvedValue({ mimeType: "image/png", width: 20, height: 10, blob: { size: 8 * 1024 * 1024 + 1 } as Blob });
+    await expect(fixture().send({}, { onCollected })).rejects.toMatchObject({ code: "screenshot-too-large" });
+    expect(onCollected).not.toHaveBeenCalled(); expect(fetcher).not.toHaveBeenCalled();
+  });
+  it("validates the metadata including the screenshot descriptor before collection or a ticket", async () => {
+    let baseline = "";
+    await fixture({ appVersion: "" }).send({}, { screenshot: false, onCollected(json) { baseline = JSON.stringify(JSON.parse(json).submission); } });
+    fetcher.mockClear();
+    const onCollected = vi.fn(); capture.mockResolvedValue({ mimeType: "image/png", width: 20, height: 10, blob: new Blob(["png"], { type: "image/png" }) });
+    await expect(fixture({ appVersion: "x".repeat(128 * 1024 - new TextEncoder().encode(baseline).length - 1) }).send({}, { onCollected })).rejects.toMatchObject({ code: "invalid-data" });
+    expect(onCollected).not.toHaveBeenCalled(); expect(fetcher).not.toHaveBeenCalled();
+  });
+  it.each([null, true, "viewer", {}])("rejects a nonfunction observer before collection/network: %j", onCollected => {
+    return expect(fixture().send({}, { onCollected: onCollected as never })).rejects.toMatchObject({ code: "invalid-options" }).then(() => { expect(fetcher).not.toHaveBeenCalled(); });
+  });
+  it("collects each explicit retry once with its retained submission ID", async () => {
+    const client = fixture(); const onCollected = vi.fn(); fetcher.mockRejectedValueOnce(new Error("offline"));
+    let id = ""; try { await client.send({}, { screenshot: false, onCollected }); } catch (error) { id = (error as RelaySendError).submissionId; }
+    await client.send({}, { submissionId: id, screenshot: false, onCollected });
+    expect(onCollected).toHaveBeenCalledTimes(2);
+    expect(onCollected.mock.calls.map(([json]) => JSON.parse(json).submission.submissionId)).toEqual([id, id]);
+  });
+});

@@ -6,7 +6,7 @@ Read the host instructions and [README.md](README.md). Use the host's UI.
 
 Use Node.js 26/npm for this checkout's build and packaging commands; Node is a development tool, not a device/browser requirement.
 
-Use @feedbackrelay/react-native on RN >=0.86.3 <0.87, New Architecture and compatible React ^19.2.3. Core minimums are iOS 15.1/API 24; replay recording needs Android API 26+. RN 0.86.3 iOS tooling needs Xcode 16.1+; hosts may require higher OS versions. Install @feedbackrelay/react-native from npm once its first release exists; until then, install the packed archive. Install pods and rebuild. The npm package includes native sources, so no standalone CocoaPods or Maven registry package is needed. Expo needs a native build; Expo Go and Legacy Architecture are unsupported. Native bindings support only iOS/Android; React Native Windows/macOS are unsupported.
+Use @feedbackrelay/react-native on RN >=0.86.3 <0.87, New Architecture and compatible React ^19.2.3. Core minimums are iOS 15.1/API 24; replay recording needs Android API 26+. RN 0.86.3 iOS tooling needs Xcode 16.1+; hosts may require higher OS versions. Install @feedbackrelay/react-native@0.1.0 from npm, or use the README's local archive steps for source changes. Install pods and rebuild. The npm package includes native sources, so no standalone CocoaPods or Maven registry package is needed. Expo needs a native build; Expo Go and Legacy Architecture are unsupported. Native bindings support only iOS/Android; React Native Windows/macOS are unsupported.
 
 `createRelayClient({appId,teamId,relayId,publishableKey,...})` returns immediately; `send(input, options?)` returns a receipt Promise. No singleton/startup call is needed. Web screens use a host relay.web.ts adapter importing @feedbackrelay/web, not native bindings or a WebView.
 
@@ -37,6 +37,12 @@ AbortSignal cancels one send; destroy retires a client. Native screenshot files 
 
 The spec is src/NativeRelaySDK.ts, Codegen name RelaySDKSpec, native module `RelaySDK`. Edit shared Swift/Kotlin sources, then stage into native/; do not fork implementations. Run build, test, Codegen and pack. Bridge changes need both native builds from an archive without sibling source/symlinks, one platform at a time. Use README commands test:ios-bridge and test:android; Android provider fixtures belong only to the test APK. Check the host web adapter separately. Codegen alone is not device validation.
 
+## Local collection preview
+
+Use optional per-send `onCollected(json, png)` for local inspection before ticket/upload/event requests. Emit it once after collection/file preparation/PNG and validation. JSON remains `{submission, formData?}` with ordered text/file descriptors, no binary/SDK URI/key; explicit caller data/context remain. Supply the actual selected PNG separately, absent when no capture or replay is configured. Reuse capture, never recapture or change transport. RN uses `(json: string, pngURI?: string)`. The SDK URI is borrowed only synchronously inside the callback: a host must copy synchronously before return, never retain/move/delete it. Async callbacks/copies are not awaited and cannot extend the borrow. No image bytes/base64 cross JS. A host web adapter receives the web SDK Blob instead and must follow web ownership rules.
+
+Contain observer errors and recheck cancellation afterward. No observer means no extra preview serialization/copy. Supply it again for retries. The host owns local data/image UI and cleanup; no server echo or receipt is needed for a preview. Optional video uses recorder.preview separately, not this callback.
+
 ## Failure isolation
 
 Keep ignored send promises internally handled without changing await/catch rejection; do not create a second rejected promise or install global error listeners. Host-created chains/tasks still need their own catch. Invalid setup validation remains explicit. Add no error UI, console logging, automatic retries or blanket suppression of host errors.
@@ -56,6 +62,12 @@ The app owns all UI and file selection. Add no UI, global error interception, po
 
 ## Optional replay
 
+Keep automatic-rate behavior and threshold changes aligned with the [automatic FPS rules](https://github.com/apal21/relay-sdk/blob/main/sdk/CONTRACT.md#automatic-fps-rules). Do not claim identical iOS/Android/web policies or equate the selected target with measured throughput.
+
 Core has only opaque RelayReplayProvider/attachment/lease interfaces. Never import encoders into core. A config replay provider replaces PNG completely. Attach once at creation with normalized backend/team/app and destination relay/key, enabled by the global screenshot ceiling. Freeze before inspecting supplied data or awaiting native work; `accepted(receipt)` transfers to the addon only after durable event receipt. Invalid data releases its lease. Do not await replay export/upload. Ordinary main delivery failure retains the original lease for up to 60 seconds for explicit same-ID retry. Explicit abort/destroy cancels/detaches; context changes do not clear history. The host calls recorder.clear at identity boundaries.
+
+Only the optional addon's concrete recorder exposes `preview()`; keep the core provider opaque. It prepares local media without send/HTTP and returns a borrowed URI or omission. A host player must copy the clip into host-owned cache before releasing it, then remove its own copy when playback ends/replaces. Do not add file-copy/player dependencies to core or put that video URI into onCollected. Native batteryLevel remains a 0–1 collected snapshot; web battery stays absent.
+
+Only the optional concrete addon recorder exposes readonly currentFPS:number|undefined, reading existing native selected-rate state. It is not measured throughput; inactive/backgrounded/unavailable/destroyed yields undefined. Add no core-client field, SDK timer or telemetry.
 
 The separate @feedbackrelay/react-native-replay package owns one background media worker, native compressed recording/MP4 URI leases and its sidechannel requests. Stage canonical recorder/encoder sources only, excluding native SDK delivery. No images/base64/bytes cross JS. Build/install both independent archives to check autolinking.

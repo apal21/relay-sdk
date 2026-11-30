@@ -45,7 +45,7 @@ describe("automatic submission data", () => {
     const accessor = { get value() { calls++; return 1; } };
     const hidden = Object.defineProperty({}, "hidden", { get() { calls++; return 1; } });
     const converter = { toJSON() { calls++; return "changed"; } };
-    const iterator = [1]; iterator[Symbol.iterator] = function* () { calls++; yield 99; };
+    const iterator = [1]; iterator[Symbol.iterator] = function* () { calls++; yield 99; return undefined; };
     const arrayAccessor = Object.defineProperty([1], "0", { get() { calls++; return 1; } });
     for (const value of [accessor, hidden, converter, iterator, arrayAccessor, new Array(2), Object.assign([1], { extra: true }), { [Symbol("field")]: 1 }]) {
       expect(prepareData(value).kind).toBe("diagnostic");

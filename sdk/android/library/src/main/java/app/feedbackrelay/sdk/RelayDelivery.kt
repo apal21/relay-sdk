@@ -40,8 +40,8 @@ internal class RelayDelivery(private val configuration: RelayConfiguration, priv
 
     fun shutdown() { worker.shutdownNow() }
 
-    fun submit(envelope: RelayEnvelope, callback: (Result<RelayReceipt>) -> Unit): () -> Unit = execute(callback) { attempt ->
-        deliver(endpoint, envelope, attempt)
+    fun submit(envelope: RelayEnvelope, metadata: JSONObject? = null, callback: (Result<RelayReceipt>) -> Unit): () -> Unit = execute(callback) { attempt ->
+        deliver(endpoint, envelope, attempt, metadata)
     }
 
     fun prepareMultipart(value: RelayMultipart, limits: RelayUploadLimits?, callback: (Result<RelayMultipart>) -> Unit): () -> Unit =
@@ -62,8 +62,8 @@ internal class RelayDelivery(private val configuration: RelayConfiguration, priv
         return attempt::cancel
     }
 
-    private fun deliver(endpoint: String, envelope: RelayEnvelope, attempt: Attempt): RelayReceipt {
-        val metadata = envelope.toJson()
+    private fun deliver(endpoint: String, envelope: RelayEnvelope, attempt: Attempt, collected: JSONObject?): RelayReceipt {
+        val metadata = collected ?: envelope.toJson()
         if (JsonSnapshot.utf8(metadata.toString()).size > 128 * 1024) throw RelayDeliveryError("invalid-data", "Submission exceeds 128 KiB. Reduce the data and try again.")
         val parts = envelope.multipart?.let { value ->
             if (!value.prepared) throw RelayDeliveryError("invalid-data", "Prepare multipart data using this client's upload limits before sending.")

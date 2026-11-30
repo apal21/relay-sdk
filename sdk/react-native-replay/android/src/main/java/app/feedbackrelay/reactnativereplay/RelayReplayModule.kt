@@ -35,6 +35,9 @@ class RelayReplayModule(private val context: ReactApplicationContext) : NativeRe
         recorders[id] = RelayReplayCapture(context.applicationContext as Application, fps)
         id
     }
+    @Synchronized override fun getCurrentFPS(recorderId: String): Double = safely(0.0) {
+        if (invalidated) 0.0 else recorders[recorderId]?.currentFps?.toDouble() ?: 0.0
+    }
     @Synchronized override fun attach(optionsJson: String): String = safely("") {
         check(!invalidated)
         val options = JSONObject(optionsJson); val recorderID = options.getString("recorderId")
@@ -50,6 +53,14 @@ class RelayReplayModule(private val context: ReactApplicationContext) : NativeRe
         val options = JSONObject(optionsJson); val ownerID = options.getString("attachmentId"); val owner = checkNotNull(owners[ownerID])
         val value = owner.value.freeze(options.getString("submissionId"), context.currentActivity,
             options.optBoolean("allowed", false), options.optBoolean("isRetry", false))
+        val id = UUID.randomUUID().toString(); leases[id] = Lease(owner.recorder, ownerID, value); id
+    }
+    @Synchronized override fun preview(optionsJson: String): String = safely("") {
+        check(!invalidated)
+        val ownerID = JSONObject(optionsJson).getString("attachmentId"); val owner = checkNotNull(owners[ownerID])
+        val recorder = checkNotNull(recorders[owner.recorder])
+        context.currentActivity?.let(recorder::observe)
+        val value = recorder.freezePreview(owner.value)
         val id = UUID.randomUUID().toString(); leases[id] = Lease(owner.recorder, ownerID, value); id
     }
     @Synchronized override fun materialize(leaseId: String, promise: Promise) {

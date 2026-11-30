@@ -400,12 +400,13 @@ final class RelayClientTests: XCTestCase {
         _ = try await client.send(data: form)
     }
     func testInvalidInputMakesNoNetworkRequest() async throws {
-        let client = try makeClient()
+        let client = try makeClient(); var collected = false
         RelayURLProtocol.handler = { _, _ in XCTFail("Invalid input must not start networking") }
         for data in [JSONValue.number(.nan), .string(String(repeating: "x", count: 70000))] {
-            do { _ = try await client.send(data: data); XCTFail("Expected invalid-data") }
+            do { _ = try await client.send(data: data, options: .init(onCollected: { _, _ in collected = true })); XCTFail("Expected invalid-data") }
             catch let error as RelaySendError { XCTAssertEqual(error.code, .invalidData); XCTAssertNotNil(error.submissionID) }
         }
+        XCTAssertFalse(collected)
         do { _ = try await client.send(data: .null, options: .init(submissionID: "bad")); XCTFail("Expected invalid-options") }
         catch let error as RelaySendError { XCTAssertEqual(error.code, .invalidOptions) }
         do {
@@ -495,6 +496,105 @@ final class RelayClientTests: XCTestCase {
         RelayURLProtocol.handler = { _, _ in XCTFail("Cancelled caller cannot request") }
         let task = Task { try await client.send(data: .null) }; task.cancel()
         do { _ = try await task.value; XCTFail("Expected cancellation") } catch let error as RelaySendError { XCTAssertEqual(error.code, .cancelled) }
+    }
+    func testCollectedSnapshotExistsBeforeUnreachableDeliveryWithoutSDKCredentials() async throws {
+        let client = try makeClient(context: ["screen": .string("Checkout")], screenshot: false)
+        var snapshot: [String: Any] = [:]; var calls = 0
+        RelayURLProtocol.handler = { request, transport in
+            XCTAssertEqual(calls, 1)
+            XCTAssertEqual((snapshot["submission"] as? [String: Any])?["submissionId"] as? String, requestJSON(request)["submissionId"] as? String)
+            transport.client?.urlProtocol(transport, didFailWithError: URLError(.cannotConnectToHost))
+        }
+        do {
+            _ = try await client.send(data: ["message": "offline"], options: .init(onCollected: { json, png in
+                calls += 1; snapshot = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
+                XCTAssertNil(png)
+                XCTAssertFalse(json.contains("publishable")); XCTAssertFalse(json.contains("relay.test"))
+            }))
+            XCTFail("Expected delivery failure")
+        } catch let error as RelaySendError { XCTAssertEqual(error.code, .delivery) }
+        XCTAssertEqual(calls, 1); XCTAssertEqual(Set(snapshot.keys), ["submission"])
+        let submission = try XCTUnwrap(snapshot["submission"] as? [String: Any])
+        XCTAssertEqual((submission["data"] as? [String: String])?["message"], "offline")
+        XCTAssertEqual(submission["context"] as? [String: String], ["screen": "Checkout"])
+        XCTAssertNotNil(submission["device"]); XCTAssertNil(submission["screenshot"])
+    }
+    func testCollectedMultipartUsesDescriptorsAndCannotMutatePreparedBytesOrContext() async throws {
+        let client = try makeClient(context: ["userId": .string("original")], screenshot: false)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Data([0, 1, 2]).write(to: url); defer { try? FileManager.default.removeItem(at: url) }
+        var form = RelayFormData(); form.append("tag", value: "one"); form.append("tag", value: "two")
+        form.append("attachment", data: Data([255, 0]), filename: "bytes.bin"); form.append("attachment", file: url, filename: "notes.bin", mimeType: "text/plain")
+        var snapshot: [String: Any] = [:]
+        RelayURLProtocol.handler = { request, transport in
+            let boundary = (request.value(forHTTPHeaderField: "Content-Type") ?? "").components(separatedBy: "boundary=").last ?? ""
+            let parts = multipartParts(requestBody(request), boundary: boundary)
+            XCTAssertEqual(parts.count, 5); XCTAssertEqual(parts[2].body, Data([255, 0])); XCTAssertEqual(parts[3].body, Data([0, 1, 2]))
+            let metadata = requestMetadata(request)
+            XCTAssertEqual(metadata["context"] as? [String: String], ["userId": "original"])
+            transport.respond(200, json: receipt(metadata["submissionId"] as! String))
+        }
+        _ = try await client.send(data: form, options: .init(onCollected: { json, png in
+            XCTAssertNil(png)
+            snapshot = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
+            XCTAssertFalse(json.contains(url.path)); XCTAssertFalse(json.contains("publishable"))
+            try client.setContext(["userId": .string("changed")]); form.append("late", value: "must not be sent")
+            try Data([9]).write(to: url)
+        }))
+        let fields = try XCTUnwrap(snapshot["formData"] as? [[String: Any]])
+        XCTAssertEqual(fields.compactMap { $0["name"] as? String }, ["tag", "tag", "attachment", "attachment"])
+        XCTAssertEqual(fields.prefix(2).compactMap { $0["value"] as? String }, ["one", "two"])
+        XCTAssertEqual(fields[2]["file"] as? [String: AnyHashable], ["name": "bytes.bin", "mimeType": "application/octet-stream", "byteSize": 2])
+        XCTAssertEqual(fields[3]["file"] as? [String: AnyHashable], ["name": "notes.bin", "mimeType": "text/plain", "byteSize": 3])
+        XCTAssertNil((snapshot["submission"] as? [String: Any])?["data"])
+    }
+    func testCollectedCallbackThrowIsIgnoredAndNilCallbackLeavesDeliveryUnchanged() async throws {
+        let client = try makeClient(screenshot: false); var callbacks = 0; var posts = 0
+        RelayURLProtocol.handler = { request, transport in
+            posts += 1; let body = requestJSON(request)
+            XCTAssertEqual(body["data"] as? String, "value"); XCTAssertNil(body["onCollected"])
+            transport.respond(200, json: receipt(body["submissionId"] as! String))
+        }
+        _ = try await client.send(data: "value", options: .init(onCollected: { _, _ in callbacks += 1; throw NSError(domain: "Host callback", code: 1) }))
+        _ = try await client.send(data: "value")
+        XCTAssertEqual(callbacks, 1); XCTAssertEqual(posts, 2)
+    }
+    func testCollectedCallbackCancellationAndDestroyPreventHTTP() async throws {
+        for destroy in [false, true] {
+            let client = try makeClient(screenshot: false); var calls = 0
+            RelayURLProtocol.handler = { _, _ in XCTFail("Cancelled collection must not request an upload or event") }
+            var task: Task<RelayReceipt, Error>?
+            let options = RelaySendOptions(onCollected: { _, _ in calls += 1; if destroy { client.destroy() } else { task?.cancel() } })
+            task = Task { try await client.send(data: "value", options: options) }
+            do { _ = try await task!.value; XCTFail("Expected cancellation") }
+            catch let error as RelaySendError { XCTAssertEqual(error.code, .cancelled) }
+            XCTAssertEqual(calls, 1)
+            client.destroy()
+        }
+    }
+    func testCollectedScreenshotDescriptorPrecedesFailedTicketRequest() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first { $0.activationState == .foregroundActive })
+        let previous = scene.windows.first { $0.isKeyWindow }; let window = UIWindow(windowScene: scene)
+        window.rootViewController = UIViewController(); window.rootViewController?.view.backgroundColor = .systemBlue; window.makeKeyAndVisible()
+        defer { window.isHidden = true; previous?.makeKeyAndVisible() }
+        let client = try makeClient(); var calls = 0; var snapshot: [String: Any] = [:]; var retainedPNG: Data?
+        RelayURLProtocol.handler = { request, transport in
+            XCTAssertEqual(calls, 1); XCTAssertTrue(request.url?.path.hasSuffix("/uploads") == true)
+            let screenshot = (snapshot["submission"] as? [String: Any])?["screenshot"] as? [String: Any]
+            XCTAssertEqual(screenshot?["mimeType"] as? String, "image/png"); XCTAssertGreaterThan(screenshot?["byteSize"] as? Int ?? 0, 0)
+            XCTAssertNil(screenshot?["data"]); transport.respond(503)
+        }
+        do {
+            _ = try await client.send(data: "value", from: window, options: .init(onCollected: { json, png in
+                calls += 1; snapshot = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
+                retainedPNG = png
+                XCTAssertNotNil(png.flatMap(UIImage.init(data:)))
+                var localCopy = png; localCopy?.removeAll()
+                XCTAssertGreaterThan(png?.count ?? 0, 0)
+            }))
+            XCTFail("Expected ticket failure")
+        } catch let error as RelaySendError { XCTAssertEqual(error.code, .delivery) }
+        XCTAssertEqual(calls, 1); XCTAssertNotNil(retainedPNG.flatMap(UIImage.init(data:)))
     }
     func testReplayFreezesBeforeNormalizationAndOnlyStartsAfterReceipt() async throws {
         let provider = ReplayProviderStub()
@@ -798,6 +898,70 @@ private func testUploadLimits() -> RelayUploadLimits { .init(maxFiles: 10, maxFi
 
 @MainActor
 final class RelayReplayTests: XCTestCase {
+    func testCurrentFPSIsLocalSelectedRateAndUnavailableWithoutEligibleCapture() throws {
+        for fixed: Int? in [nil, 3] {
+            let recorder = RelayReplayRecorder(fps: fixed)
+            XCTAssertNil(recorder.currentFPS)
+            let disabled = try XCTUnwrap(recorder.attach(destination: RelayReplayDestination(configuration: try .init(teamID: "team", relayID: "disabled", publishableKey: "key", screenshotEnabled: false))))
+            XCTAssertNil(recorder.currentFPS)
+            let enabled = try XCTUnwrap(recorder.attach(destination: RelayReplayDestination(configuration: try .init(teamID: "team", relayID: "active", publishableKey: "key"))))
+            if let window = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first(where: { $0.activationState == .foregroundActive })?.windows.first(where: { $0.isKeyWindow && !$0.isHidden }) {
+                recorder.setWindow(window); XCTAssertEqual(recorder.currentFPS, fixed ?? 1)
+            }
+            let hidden = UIWindow(); recorder.setWindow(hidden); XCTAssertNil(recorder.currentFPS)
+            recorder.destroy(); XCTAssertNil(recorder.currentFPS)
+            enabled.detach(); disabled.detach()
+        }
+    }
+
+    func testExpiredBorrowedPreviewDoesNotBlockANewLocalPreview() async throws {
+        let recorder = RelayReplayRecorder(); defer { recorder.destroy() }
+        let attachment = try XCTUnwrap(recorder.attach(destination: RelayReplayDestination(configuration: try .init(teamID: "team", relayID: "offline", publishableKey: "key"))))
+        defer { attachment.detach() }
+        let previous = try await recorder.preview()
+        let native = try XCTUnwrap(Mirror(reflecting: recorder).children.first { $0.label == "native" }?.value as? RelayVideoRecorder)
+        let id = try XCTUnwrap(Mirror(reflecting: previous).children.first { $0.label == "leaseID" }?.value as? UUID)
+        let expiry = try XCTUnwrap(native.deadline(leaseID: id)); XCTAssertNil(native.deadline(leaseID: id, now: expiry.addingTimeInterval(0.001)))
+        let next = try await recorder.preview(); XCTAssertNotEqual(next.omitted, "replay-busy")
+        previous.release(); next.release()
+    }
+
+    func testOfflinePreviewBorrowsOneLeaseAndReleaseAllowsAnotherWithoutSending() async throws {
+        let recorder = RelayReplayRecorder(); defer { recorder.destroy() }
+        let attachment = try XCTUnwrap(recorder.attach(destination: RelayReplayDestination(configuration: try .init(teamID: "team", relayID: "offline", publishableKey: "key", baseURL: URL(string: "http://127.0.0.1:1")!))))
+        defer { attachment.detach() }
+        let first = try await recorder.preview()
+        XCTAssertNil(first.url); XCTAssertEqual(first.omitted, "history-unavailable"); XCTAssertEqual(first.byteSize, 0)
+        let busy = try await recorder.preview(); XCTAssertEqual(busy.omitted, "replay-busy"); busy.release()
+        first.release(); first.release()
+        let next = try await recorder.preview(); XCTAssertNotEqual(next.omitted, "replay-busy"); next.release()
+    }
+    func testPreviewClearAndCancellationCannotKeepOrReleaseANewerBorrowedLease() async throws {
+        let recorder = RelayReplayRecorder(); defer { recorder.destroy() }
+        let attachment = try XCTUnwrap(recorder.attach(destination: RelayReplayDestination(configuration: try .init(teamID: "team", relayID: "offline", publishableKey: "key"))))
+        defer { attachment.detach() }
+        let cancelled = Task { try await recorder.preview() }; cancelled.cancel()
+        do { _ = try await cancelled.value; XCTFail("Expected preview cancellation") } catch is CancellationError {}
+        let previous = try await recorder.preview(); recorder.clear()
+        let current = try await recorder.preview(); previous.release()
+        let busy = try await recorder.preview(); XCTAssertEqual(busy.omitted, "replay-busy"); busy.release()
+        current.release(); recorder.destroy()
+        let destroyed = try await recorder.preview(); XCTAssertEqual(destroyed.omitted, "recorder-unavailable"); destroyed.release()
+    }
+    func testPreviewRebindsEligibleAttachmentAfterPreviousRecorderRetires() async throws {
+        let retiring = RelayVideoRecorder(); _ = try XCTUnwrap(retiring.attach(scope: "old"))
+        let recorder = RelayReplayRecorder(); defer { recorder.destroy(); retiring.destroy() }
+        let attachment = try XCTUnwrap(recorder.attach(destination: RelayReplayDestination(configuration: try .init(teamID: "new-team", relayID: "offline", publishableKey: "key"))))
+        defer { attachment.detach() }
+        let busy = try await recorder.preview(); XCTAssertEqual(busy.omitted, "replay-busy"); busy.release()
+        retiring.destroy()
+        try await Task.sleep(nanoseconds: 10_000_000)
+        let native = try XCTUnwrap(Mirror(reflecting: recorder).children.first { $0.label == "native" }?.value as? RelayVideoRecorder)
+        let enabled = Mirror(reflecting: native).children.first { $0.label == "attachments" }?.value as? [UUID: Bool]
+        XCTAssertEqual(enabled?.values.filter { $0 }.count, 1, "Ownership release must start capture before the first preview action")
+        let preview = try await recorder.preview(); XCTAssertNotEqual(preview.omitted, "replay-busy"); XCTAssertNotEqual(preview.omitted, "recorder-unavailable"); preview.release()
+    }
+
     func testReplayCaptureSkipsNonfiniteScaleFromSubnormalBounds() {
         for bounds in [CGRect(x: 0, y: 0, width: CGFloat.leastNonzeroMagnitude, height: 1), CGRect(x: 0, y: 0, width: 1, height: CGFloat.leastNonzeroMagnitude)] {
             XCTAssertNil(RelayVideoRecorder.captureScale(bounds: bounds, size: CGSize(width: 2, height: 2)))

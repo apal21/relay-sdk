@@ -14,9 +14,9 @@ package struct RelayDelivery: Sendable {
         return URLSession(configuration: settings, delegate: NoRelayRedirects(), delegateQueue: nil)
     }
 
-    func submit(_ envelope: RelayEnvelope, form: RelayFormData? = nil) async throws -> RelayReceipt {
+    func submit(_ envelope: RelayEnvelope, form: RelayFormData? = nil, encodedEnvelope: Data? = nil) async throws -> RelayReceipt {
         try Task.checkCancellation()
-        guard var metadata = try JSONSerialization.jsonObject(with: JSONEncoder().encode(envelope)) as? [String: Any] else {
+        guard var metadata = try JSONSerialization.jsonObject(with: encodedEnvelope ?? JSONEncoder().encode(envelope)) as? [String: Any] else {
             throw RelaySendError(.invalidData, "Could not encode submission metadata.")
         }
         if let screenshot = envelope.screenshot {

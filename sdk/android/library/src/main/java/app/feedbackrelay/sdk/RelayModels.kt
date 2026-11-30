@@ -1,6 +1,7 @@
 package app.feedbackrelay.sdk
 
 import org.json.JSONObject
+import org.json.JSONArray
 import java.util.concurrent.atomic.AtomicReference
 
 internal data class RelaySdk(val name: String = "relay-android", val version: String = "0.1.0", val platform: String = "android")
@@ -21,7 +22,8 @@ data class RelayConfiguration(
     val replay: RelayReplayProvider? = null,
 )
 
-data class RelaySendOptions(val submissionId: String? = null, val context: Map<String, Any?>? = null, val screenshotEnabled: Boolean? = null)
+data class RelaySendOptions(val submissionId: String? = null, val context: Map<String, Any?>? = null, val screenshotEnabled: Boolean? = null,
+                            val onCollected: ((String, ByteArray?) -> Unit)? = null)
 data class RelayReceipt(val id: String, val submissionId: String, val receivedAt: String)
 class RelaySendException(val submissionId: String, val code: String, message: String) : Exception(message)
 
@@ -53,4 +55,16 @@ internal data class RelayEnvelope(
         put("sdk", JSONObject().put("name", sdk.name).put("version", sdk.version).put("platform", sdk.platform))
         screenshot?.let { put("screenshot", JSONObject().put("mimeType", it.mimeType).put("width", it.width).put("height", it.height).put("byteSize", it.byteSize)) }
     }
+
+    fun collectedJson(metadata: JSONObject): String = JSONObject().put("submission", metadata).apply {
+        multipart?.let { form -> put("formData", JSONArray().apply {
+            form.parts.forEach { part -> put(JSONObject().put("name", part.name).apply {
+                when (part) {
+                    is RelayPart.Text -> put("value", part.value)
+                    is RelayPart.Binary -> put("file", JSONObject().put("name", part.filename).put("mimeType", part.contentType)
+                        .put("byteSize", (part.source as RelaySource.Bytes).value.size))
+                }
+            }) }
+        }) }
+    }.toString().let { String(JsonSnapshot.utf8(it), Charsets.UTF_8) }
 }

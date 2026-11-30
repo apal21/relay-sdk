@@ -16,7 +16,7 @@ const copied = vi.fn();
 let encodedBytes: number;
 let encode: (frame: unknown, options: unknown) => void;
 let bodies: Record<string, unknown>[];
-const recorder = (fps: 1 | "auto" = 1) => { const value = createReplayRecorder({ fps }); recorders.push(value); return value; };
+const recorder = (fps: number | "auto" = 1) => { const value = createReplayRecorder({ fps }); recorders.push(value); return value; };
 const deferred = <T,>() => { let resolve!: (value: T) => void; const promise = new Promise<T>(yes => { resolve = yes; }); return { promise, resolve }; };
 
 beforeEach(() => {
@@ -44,6 +44,76 @@ beforeEach(() => {
 afterEach(async () => { recorders.splice(0).forEach(value => value.destroy()); await vi.advanceTimersByTimeAsync(0); vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 describe("optional local video recorder", () => {
+  it("reads its chosen FPS without adding timers and follows adaptation, privacy, pause and destruction", async () => {
+    const value = recorder("auto");
+    expect(value.currentFPS).toBeUndefined();
+    value.attach({ ...scope, enabled: false }); expect(value.currentFPS).toBeUndefined();
+    const attachment = value.attach(scope); expect(value.currentFPS).toBe(1);
+    await vi.advanceTimersByTimeAsync(9_000); expect(value.currentFPS).toBe(2);
+    const timers = vi.getTimerCount(); void value.currentFPS; void value.currentFPS;
+    expect(vi.getTimerCount()).toBe(timers);
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+    expect(value.currentFPS).toBeUndefined(); document.dispatchEvent(new Event("visibilitychange"));
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
+    window.dispatchEvent(new Event("pageshow")); expect(value.currentFPS).toBe(1);
+    attachment.detach(); expect(value.currentFPS).toBeUndefined();
+    value.destroy(); expect(value.currentFPS).toBeUndefined();
+    expect(Object.getOwnPropertyDescriptor(value, "currentFPS")?.set).toBeUndefined();
+    const fixed = recorder(10); fixed.attach(scope); expect(fixed.currentFPS).toBe(10);
+    fixed.destroy(); expect(fixed.currentFPS).toBeUndefined();
+  });
+  it("previews existing frames offline without creating an event or another capture", async () => {
+    const value = recorder(); value.attach(scope); await vi.advanceTimersByTimeAsync(100);
+    const count = capture.mock.calls.length, pending = value.preview();
+    expect(mux).not.toHaveBeenCalled(); await vi.advanceTimersByTimeAsync(0);
+    const preview = await pending;
+    expect(preview).toMatchObject({ video: expect.any(Blob), width: 32, height: 32, durationMs: 100 });
+    expect(capture).toHaveBeenCalledTimes(count); expect(fetch).not.toHaveBeenCalled(); expect(mux).toHaveBeenCalledOnce();
+    expect(await value.preview()).toMatchObject({ omitted: "busy" });
+    preview.release(); preview.release();
+    const next = value.preview(); await vi.advanceTimersByTimeAsync(0); (await next).release();
+    expect(mux).toHaveBeenCalledTimes(2); expect(fetch).not.toHaveBeenCalled();
+  });
+  it("cancels queued preview work on clear or destroy without an upload", async () => {
+    const value = recorder(); value.attach(scope); await vi.advanceTimersByTimeAsync(100);
+    const cleared = value.preview(); value.clear();
+    await expect(cleared).resolves.toMatchObject({ omitted: "cancelled" }); await vi.advanceTimersByTimeAsync(100);
+    const destroyed = value.preview(); value.destroy(); await expect(destroyed).resolves.toMatchObject({ omitted: "cancelled" });
+    await vi.advanceTimersByTimeAsync(0); expect(mux).not.toHaveBeenCalled(); expect(fetch).not.toHaveBeenCalled();
+    expect(await value.preview()).toMatchObject({ omitted: "destroyed" });
+  });
+  it("expires a retained preview even when its timer was suspended", async () => {
+    const value = recorder(); value.attach(scope); await vi.advanceTimersByTimeAsync(100);
+    const first = value.preview(); await vi.advanceTimersByTimeAsync(0); const old = await first;
+    vi.setSystemTime(Date.now() + 60_001);
+    const next = value.preview(); await vi.advanceTimersByTimeAsync(0);
+    const fresh = await next; expect(fresh).not.toHaveProperty("omitted", "busy");
+    old.release(); fresh.release(); expect(fetch).not.toHaveBeenCalled();
+  });
+  it("counts local previews in the four-lease limit and contains mux failure", async () => {
+    const value = recorder(); const attachment = value.attach(scope); await vi.advanceTimersByTimeAsync(100);
+    const local = value.preview(); await vi.advanceTimersByTimeAsync(0); const preview = await local;
+    const held = Array.from({ length: 3 }, (_, index) => attachment.freeze(String(index), false, true));
+    attachment.freeze("full", false, true).accepted(receipt("full")); await vi.advanceTimersByTimeAsync(0); expect(fetch).not.toHaveBeenCalled();
+    held.forEach(lease => lease.cancel()); preview.release();
+    mux.mockImplementationOnce(() => { throw new Error("Synthetic mux failure"); });
+    const failed = value.preview(); await vi.advanceTimersByTimeAsync(0); await expect(failed).resolves.toMatchObject({ omitted: "invalid-video" });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+  it("uses the same worker as media delivery while freezing local history immediately", async () => {
+    let finishUpload!: (response: Response) => void;
+    const fetcher = vi.fn().mockResolvedValueOnce(response({ id: "media", status: "pending", upload: { url: "https://bucket.example.test", fields: {} } }))
+      .mockImplementationOnce(() => new Promise<Response>(resolve => { finishUpload = resolve; }))
+      .mockResolvedValueOnce(response({ id: "media", status: "ready" })); vi.stubGlobal("fetch", fetcher);
+    const value = recorder(), attachment = value.attach(scope); await vi.advanceTimersByTimeAsync(100);
+    attachment.freeze("event", false, true).accepted(receipt()); await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(100);
+    const pending = value.preview(); let resolved = false; void pending.then(() => { resolved = true; });
+    await vi.advanceTimersByTimeAsync(2_000); expect(resolved).toBe(false); expect(fetcher).toHaveBeenCalledTimes(2);
+    finishUpload(response(undefined)); await vi.advanceTimersByTimeAsync(0);
+    const preview = await pending; expect(preview).toHaveProperty("durationMs", 200); preview.release();
+    expect(fetcher).toHaveBeenCalledTimes(3);
+  });
   it("does not let an old encoder probe erase a restarted capture's cancellation handle", async () => {
     const probe = deferred<VideoEncoderSupport>(), hanging = deferred<boolean>();
     vi.mocked(VideoEncoder.isConfigSupported).mockReturnValueOnce(probe.promise);

@@ -157,6 +157,139 @@ class RelayClientTest {
         } finally { client.destroy(); file.delete() }
     } }
 
+    @Test fun collectedPreviewPrecedesEveryRequestEvenWhenScreenshotUploadFails() = withHost { host, _, _ -> Fixture().use { server ->
+        val client = client(server); server.failUpload = true
+        val preview = AtomicReference<String>(); val callbackThread = AtomicReference<Looper>()
+        val pngCopy = AtomicReference<ByteArray>(); val pngSignature = AtomicReference<ByteArray>()
+        val decodedSize = AtomicReference<Pair<Int, Int>>()
+        val calls = AtomicInteger(); val requestsAtCollection = AtomicInteger(-1)
+        try {
+            instrumentation.waitForIdleSync(); SystemClock.sleep(160)
+            val options = RelaySendOptions(onCollected = { value, png ->
+                preview.set(value); callbackThread.set(Looper.myLooper()); calls.incrementAndGet()
+                pngCopy.set(png)
+                if (png != null) {
+                    pngSignature.set(png.copyOfRange(0, minOf(8, png.size)))
+                    val bitmap = BitmapFactory.decodeByteArray(png, 0, png.size)
+                    if (bitmap != null) try { decodedSize.set(bitmap.width to bitmap.height) } finally { bitmap.recycle() }
+                    png.fill(0)
+                }
+                requestsAtCollection.set(server.requests.size)
+            })
+            val error = send { client.send(mapOf("count" to 42, "enabled" to false), host.get(), options, it) }.exceptionOrNull() as RelaySendException
+            assertEquals("delivery", error.code); assertEquals(1, calls.get())
+            assertEquals(Looper.getMainLooper(), callbackThread.get()); assertEquals(0, requestsAtCollection.get())
+            val json = JSONObject(requireNotNull(preview.get()))
+            assertEquals(1, json.length())
+            val submission = json.getJSONObject("submission")
+            assertEquals(2, submission.getInt("schemaVersion")); assertEquals(error.submissionId, submission.getString("submissionId"))
+            assertEquals(42, submission.getJSONObject("data").getInt("count")); assertFalse(submission.getJSONObject("data").getBoolean("enabled"))
+            val screenshot = submission.getJSONObject("screenshot")
+            assertEquals(4, screenshot.length())
+            assertEquals("image/png", screenshot.getString("mimeType")); assertTrue(screenshot.getInt("byteSize") > 8)
+            val signature = byteArrayOf(-119, 80, 78, 71, 13, 10, 26, 10)
+            val observedPng = requireNotNull(pngCopy.get())
+            assertArrayEquals(signature, pngSignature.get()); assertEquals(screenshot.getInt("byteSize"), observedPng.size)
+            assertEquals(screenshot.getInt("width") to screenshot.getInt("height"), decodedSize.get())
+            assertTrue("The observer mutates only its detached PNG copy", observedPng.all { it == 0.toByte() })
+            assertFalse(screenshot.has("data")); assertFalse(submission.has("uploadId")); assertFalse(json.has("formData"))
+            assertFalse(preview.get().contains("pk_test"))
+            assertEquals(1, server.uploadTickets.get()); assertNotNull(server.png.get()); assertTrue(server.submissions.isEmpty())
+            assertArrayEquals("Observer mutation must leave the actual upload PNG intact", signature, requireNotNull(server.png.get()).copyOfRange(0, 8))
+        } finally { client.destroy() }
+    } }
+
+    @Test fun collectedMultipartPreviewPreservesOrderAndOnlyExposesActualFileDescriptors() = Fixture().use { server ->
+        val client = client(server)
+        val file = java.io.File.createTempFile("relay-preview-", ".bin", application.cacheDir)
+        val original = "secret".toByteArray(Charsets.UTF_8); file.writeBytes(original)
+        val reportedFile = object : java.io.File(file.path) { override fun length(): Long = 1 }
+        val data = RelayFormData().append("tag", "one").append("tag", "two")
+            .append("bytes", original, "nested/bytes.bin", "application/x-relay-test")
+            .append("file", reportedFile)
+            .append("uri", android.net.Uri.fromFile(file), "nested\\uri.bin")
+        val preview = AtomicReference<String>(); val calls = AtomicInteger(); val requestsAtCollection = AtomicInteger(-1)
+        val pngCopy = AtomicReference<ByteArray>()
+        val callbackThread = AtomicReference<Looper>()
+        try {
+            val options = RelaySendOptions(screenshotEnabled = false, onCollected = { value, png ->
+                preview.set(value); calls.incrementAndGet(); callbackThread.set(Looper.myLooper()); requestsAtCollection.set(server.requests.size)
+                pngCopy.set(png)
+            })
+            assertTrue(send { client.send(data, options = options, callback = it) }.isSuccess)
+            assertEquals(1, calls.get()); assertEquals(0, requestsAtCollection.get()); assertEquals(Looper.getMainLooper(), callbackThread.get())
+            assertNull("Screenshot-disabled previews must not expose PNG bytes", pngCopy.get())
+            val text = requireNotNull(preview.get()); val json = JSONObject(text)
+            val submission = json.getJSONObject("submission")
+            assertEquals("data", submission.getString("kind")); assertFalse(submission.has("data")); assertFalse(submission.has("screenshot"))
+            val parts = json.getJSONArray("formData")
+            assertEquals(listOf("tag", "tag", "bytes", "file", "uri"), (0 until parts.length()).map { parts.getJSONObject(it).getString("name") })
+            assertEquals("one", parts.getJSONObject(0).getString("value")); assertEquals("two", parts.getJSONObject(1).getString("value"))
+            val expectedNames = listOf("nested/bytes.bin", file.name, "nested\\uri.bin")
+            for (index in 2 until parts.length()) {
+                val part = parts.getJSONObject(index); val descriptor = part.getJSONObject("file")
+                assertEquals(2, part.length()); assertEquals(3, descriptor.length())
+                assertEquals(expectedNames[index - 2], descriptor.getString("name"))
+                assertEquals(if (index == 2) "application/x-relay-test" else "application/octet-stream", descriptor.getString("mimeType"))
+                assertEquals("Preview sizes must use prepared bytes rather than File.length()", 6, descriptor.getInt("byteSize"))
+            }
+            assertFalse(text.contains("secret")); assertFalse(text.contains("pk_test"))
+            assertFalse(text.contains(file.absolutePath)); assertFalse(text.contains(application.cacheDir.absolutePath))
+            assertFalse(text.contains("file://")); assertFalse(text.contains("content://"))
+            assertEquals(listOf("POST"), server.requests.map { it.first })
+            assertTrue(file.exists()); assertArrayEquals(original, file.readBytes())
+        } finally { client.destroy(); file.delete() }
+    }
+
+    @Test fun collectedObserverExceptionsDoNotFailDeliveryOrRetireTheClient() = Fixture().use { server ->
+        val client = client(server); val calls = AtomicInteger(); val callbackThread = AtomicReference<Looper>()
+        try {
+            val options = RelaySendOptions(screenshotEnabled = false, onCollected = { _, _ ->
+                calls.incrementAndGet(); callbackThread.set(Looper.myLooper()); throw IllegalStateException("Synthetic observer failure")
+            })
+            assertTrue(send { client.send("observed", options = options, callback = it) }.isSuccess)
+            assertEquals(1, calls.get()); assertEquals(Looper.getMainLooper(), callbackThread.get())
+            assertTrue(send { client.send("still usable", callback = it) }.isSuccess)
+            assertEquals(2, server.submissions.size); assertEquals(1, calls.get())
+        } finally { client.destroy() }
+    }
+
+    @Test fun collectedObserverCanCancelTheOperationAfterPngPreparationBeforeAnyRequest() = withHost { host, _, _ -> Fixture().use { server ->
+        val client = client(server)
+        val file = java.io.File.createTempFile("relay-preview-cancel-", ".bin", application.cacheDir)
+        val original = byteArrayOf(0, 1, 2, 3, 4, 5); file.writeBytes(original)
+        val done = CountDownLatch(1); val result = AtomicReference<Result<RelayReceipt>>()
+        val preview = AtomicReference<String>(); val calls = AtomicInteger(); val completions = AtomicInteger()
+        lateinit var operation: RelayOperation
+        try {
+            instrumentation.waitForIdleSync(); SystemClock.sleep(160)
+            main {
+                operation = client.send(RelayFormData().append("file", file), host.get(), RelaySendOptions(onCollected = { value, _ ->
+                    preview.set(value); calls.incrementAndGet(); operation.cancel()
+                })) { value -> result.set(value); completions.incrementAndGet(); done.countDown() }
+            }
+            await(done); instrumentation.waitForIdleSync()
+            assertEquals("cancelled", (result.get().exceptionOrNull() as RelaySendException).code)
+            assertTrue(JSONObject(requireNotNull(preview.get())).getJSONObject("submission").has("screenshot"))
+            assertEquals(1, calls.get()); assertEquals(1, completions.get()); assertTrue(server.requests.isEmpty())
+            assertTrue(file.exists()); assertArrayEquals(original, file.readBytes())
+        } finally { client.destroy(); file.delete() }
+    } }
+
+    @Test fun collectedObserverCanDestroyTheClientBeforeAnyRequest() = Fixture().use { server ->
+        val client = client(server); val calls = AtomicInteger(); val callbackThread = AtomicReference<Looper>()
+        try {
+            val options = RelaySendOptions(screenshotEnabled = false, onCollected = { _, _ ->
+                calls.incrementAndGet(); callbackThread.set(Looper.myLooper()); client.destroy()
+            })
+            val error = send { client.send("destroy before sending", options = options, callback = it) }.exceptionOrNull() as RelaySendException
+            assertEquals("cancelled", error.code); assertEquals(1, calls.get()); assertEquals(Looper.getMainLooper(), callbackThread.get())
+            assertTrue(server.requests.isEmpty())
+            assertEquals("destroyed", (send { client.send("already destroyed", options = options, callback = it) }.exceptionOrNull() as RelaySendException).code)
+            assertEquals(1, calls.get()); assertTrue(server.requests.isEmpty())
+        } finally { client.destroy() }
+    }
+
     @Test fun explicitLocalUploadLimitsCanIncreaseDefaultsAndAreCheckedBeforeCapture() = withHost { host, _, _ -> Fixture().use { server ->
         val client = client(server)
         val larger = client(server, screenshotEnabled = false, uploadLimits = RelayUploadLimits(10, 4_000_000, 4_000_000))
@@ -502,18 +635,20 @@ class RelayClientTest {
 
     @Test fun invalidDataOptionsAndEnvelopeLimitsMakeNoNetworkRequest() = Fixture().use { server ->
         val client = client(server)
+        val collected = AtomicInteger()
         try {
             var deep: Any? = true; repeat(33) { deep = listOf(deep) }
             for (value in listOf("x".repeat(64 * 1024), deep, List(10_000) { 0 })) {
-                assertEquals("invalid-data", (send { client.send(value, callback = it) }.exceptionOrNull() as RelaySendException).code)
+                assertEquals("invalid-data", (send { client.send(value, options = RelaySendOptions(onCollected = { _, _ -> collected.incrementAndGet() }), callback = it) }.exceptionOrNull() as RelaySendException).code)
             }
-            assertEquals("invalid-options", (send { client.send(true, options = RelaySendOptions(submissionId = "bad"), callback = it) }.exceptionOrNull() as RelaySendException).code)
+            assertEquals("invalid-options", (send { client.send(true, options = RelaySendOptions(submissionId = "bad", onCollected = { _, _ -> collected.incrementAndGet() }), callback = it) }.exceptionOrNull() as RelaySendException).code)
             for (id in listOf(".", "..")) {
                 try { this.client(server, relayId = id); fail("Invalid relay IDs must fail during initialization") }
                 catch (_: IllegalArgumentException) { }
             }
             val context = mapOf("a" to "x".repeat(65_526))
-            assertEquals("invalid-data", (send { client.send("x".repeat(65_534), options = RelaySendOptions(context = context), callback = it) }.exceptionOrNull() as RelaySendException).code)
+            assertEquals("invalid-data", (send { client.send("x".repeat(65_534), options = RelaySendOptions(context = context, onCollected = { _, _ -> collected.incrementAndGet() }), callback = it) }.exceptionOrNull() as RelaySendException).code)
+            assertEquals("Invalid data, options, or final envelope size must not reach the observer", 0, collected.get())
             assertTrue(server.requests.isEmpty()); assertTrue(server.submissions.isEmpty())
         } finally { client.destroy() }
     }

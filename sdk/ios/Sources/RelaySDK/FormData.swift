@@ -85,6 +85,18 @@ public struct RelayFormData: Sendable {
         return try await withTaskCancellationHandler(operation: { try await task.value }, onCancel: { task.cancel() })
     }
 
+    func collectedFields() throws -> JSONValue {
+        .array(try parts.map { part in
+            var field: [String: JSONValue] = ["name": .string(part.name)]
+            switch part.content {
+            case .text(let value): field["value"] = .string(value)
+            case .data(let data, let name, let mimeType): field["file"] = .object(["name": .string(name), "mimeType": .string(mimeType), "byteSize": .number(Double(data.count))])
+            case .file: throw RelaySendError(.invalidData, "Multipart file was not prepared.")
+            }
+            return .object(field)
+        })
+    }
+
     func encoded(metadata: Data, boundary: String) throws -> Data {
         var result = Data()
         func append(_ data: Data) throws {

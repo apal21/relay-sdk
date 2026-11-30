@@ -81,6 +81,32 @@ After durable acceptance, return:
 
 SDK methods resolve/call back only after validating a receipt with the matching submission ID. Use the receipt's `id` as the server record ID. App IDs and publishable keys do not establish app authenticity.
 
+## Local collection observer
+
+The optional per-send `onCollected(json, screenshot)` callback runs after data normalization, diagnostics, file preparation, optional PNG capture and final size validation, before any ticket, storage upload or event HTTP request. Completed collection emits it once per attempt, including a retry. Failure/cancellation before that point emits none.
+
+The first argument is an immutable JSON string:
+
+| Snapshot key | Contents |
+| --- | --- |
+| `submission` | The version-2 envelope above. For multipart, `data` is absent. A captured PNG has only `mimeType`, `width`, `height` and `byteSize`; no upload ticket exists yet. |
+| `formData` | Multipart only: ordered `{name, value}` text entries or `{name, file: {name, mimeType, byteSize}}` descriptors, preserving repeated names. |
+
+This JSON adds no publishable key, upload permission, binary bytes or internal/local URI. Explicit caller data/context remain intact. It contains no replay video or later media status.
+
+The optional second argument supplies the actual captured PNG separately:
+
+| Platform | Callback | PNG ownership |
+| --- | --- | --- |
+| Swift | `@MainActor @Sendable (String, Data?) throws -> Void` | Data value can be retained; host changes do not alter delivery data. |
+| Kotlin | `(String, ByteArray?) -> Unit` on main | Detached byte copy owned by the host; mutation does not affect delivery. |
+| Web | `onCollected(json: string, screenshot?: Blob)` | Immutable Blob can be retained; host creates/revokes its own object URL. |
+| React Native | `onCollected(json: string, screenshotUri?: string)` | Borrowed SDK URI, readable **only synchronously inside the callback**. Copy synchronously before return; never move/delete the SDK file. |
+
+No second argument is available when capture is disabled/failed or a replay provider replaces PNG. It reuses the selected capture, adding no recapture, JSON/base64 media or transport change. File attachments are still descriptors here, not their contents. The host owns its viewer and retained images/files; release them when replacing/closing it. Video playback uses the optional recorder's local preview API.
+
+Observer throws/rejected Promises are contained; JavaScript does not await the callback. In RN, neither an async callback nor an async file copy extends the URI borrow. Cancellation is checked afterward. Omitting the observer adds no preview serialization or observer-only PNG copy. A local preview is not a receipt or proof of acceptance.
+
 ## Strict data and context
 
 `send` detects input automatically. Finite JSON (null, booleans, strings, finite numbers, arrays and string-keyed objects) is preserved exactly. JavaScript exact objects are plain data objects/dense arrays. Errors, cycles, dates, collections and custom native objects use bounded diagnostic normalization. Valid JSON that exceeds size/depth/node limits fails; it does not fall back to truncation. FormData/File/Blob and native RelayFormData take the multipart path, not diagnostic normalization.
@@ -177,7 +203,7 @@ Return either `{ "receipt": { ... } }` for already accepted work, or a ticket:
 }
 ```
 
-The SDK sends ticket fields plus a binary PNG `file` in multipart form data to `url`, without `X-Relay-Key`. It then finalizes at the relay URL using JSON or multipart metadata with the PNG descriptor and `uploadId`. No base64, arbitrary screenshot URL or caller bucket is accepted as report metadata. Temporary RN files stay internal until upload/finalization completes or cancellation cleans them up.
+The SDK sends ticket fields plus a binary PNG `file` in multipart form data to `url`, without `X-Relay-Key`. It then finalizes at the relay URL using JSON or multipart metadata with the PNG descriptor and `uploadId`. No base64, arbitrary screenshot URL or caller bucket is accepted as report metadata. Temporary RN files stay SDK-owned until upload/finalization completes or cancellation cleans them up. An observer may borrow the PNG URI only during its synchronous callback; it must copy rather than retain that URI.
 
 Upload failure fails the send; it does not silently remove a selected capture. An oversized image returns `screenshot-too-large`. The host can offer an explicit retry with capture disabled and the same submission ID. The app owns file selection, previews and retry input; the SDK keeps no persistent queue.
 
@@ -190,6 +216,64 @@ The host supplies the recorder through the client's local `replay` option. Clien
 Automatic frame rate starts at one frame per second (fps) and adapts between 1 and 5 fps. A fixed rate is an integer from 1 to 10 fps. Invalid rates, including zero, fall back to automatic mode; zero is not an off mode. History length is fixed at ten seconds. Video is silent H.264 MP4, with a longest edge of at most 720 pixels, a 2 MiB clip limit and a target bitrate of 500 kbit/s. At 500,000 bits/s, ten seconds targets about 625,000 bytes (610.35 KiB) before MP4 overhead. Actual encoder output varies; the 2 MiB clip cap still applies.
 
 Recorder resources are bounded: a 2 MiB rolling buffer, at most 8 MiB of retained clip data, four frozen clips and one media worker. A frozen clip expires after 60 seconds; a media job has a 30-second budget. All limits apply together, so the byte budget can omit clips before four leases are occupied. These are SDK-controlled compressed/retained-data limits, not a process RAM cap: renderer/raster copies and OS codec/GPU buffers add memory. CPU use, peak process RAM and battery impact have not been benchmarked for this revision. The host can clear history or destroy the recorder, including on logout; it must not keep another user's history available to later events. On web, shared recorders combine attached clients' private selectors; adding a stricter exclusion clears older history and cancels retained clips. Password/private/iframe exclusions still apply to every frame.
+
+The optional recorder exposes read-only `currentFPS` (Swift/web/RN) or `currentFps` (Kotlin). It reports the selected adaptive/fixed capture target, not measured/encoded/delivered FPS, and is nil/undefined when recording is inactive, unavailable, backgrounded or destroyed. It adds no SDK timer or uploaded field. Hosts may read it to update their own UI; zero remains invalid as a recording mode.
+
+### Automatic FPS rules
+
+Auto starts at 1 FPS and can select 1–5 FPS. It does not rise just because recording has run for a while. The controller needs three qualifying checks before each increase of one FPS; load or missed work can keep it at 1 indefinitely. Checks are at least about 2.5 seconds apart while recording, but capture/main-thread delays can postpone them. The first iOS check can occur at startup, so the first increase is not guaranteed at exactly 7.5 seconds.
+
+All three controllers target **50 ms of elapsed capture work per second**; this is not a CPU percentage guarantee. Before other constraints, a higher rate needs these frame costs:
+
+| Target | Frame cost that fits 50 ms/second |
+| --- | --- |
+| 2 FPS | At most 25 ms |
+| 3 FPS | At most 50/3 ms (about 16.67 ms) |
+| 4 FPS | At most 12.5 ms |
+| 5 FPS | At most 10 ms |
+
+A cost over 25 ms therefore prevents an increase from 1 to 2. Each platform measures cost and pressure differently:
+
+#### iOS
+
+Every eligible timer check at least 2.5 seconds after the previous one computes a cap from the last UIKit frame rendering time: `floor(50 / max(0.001, captureCostMs))`, limited to 1–5.
+
+- Force the cap to 1 for Low Power Mode, serious/critical thermal state, app allocation headroom below 64 MiB, known battery at or below 20%, normalized app CPU at least 50%, or worst extra timer delay at least 100 ms.
+- Otherwise limit the cap to at most 2 for normalized app CPU at least 25%, extra timer delay at least 50 ms, or encoder completion latency at least 200 ms.
+- At a check, reduce immediately to a lower cap. Raise by one only after three checks whose cap exceeds the current rate; reaching the cap resets that count.
+
+Normalized app CPU is the change in process CPU time divided by elapsed time and active processor count. Timer delay is the largest delay beyond the expected 100 ms tick since the last check. Battery is cached for up to 60 seconds; an unknown negative battery value does not constrain the rate. Encoder latency is elapsed completion time, not measured encoder CPU use.
+
+#### Android
+
+Checks run on capture opportunities at least 2.5 seconds apart. Frame cost includes capture/encoding handoff time and is smoothed as 75% previous cost + 25% latest cost. The cost cap is `floor(50 / frameCostMs)`, limited to 1–5; a missing, zero, negative or invalid cost keeps the cap at 1.
+
+- Force the cap to 1 for capture-budget/resource pressure, used Java heap above 80% of maximum, power saver, known battery from 0–14%, or thermal status MODERATE or worse (API 29+). A failed signal read uses this conservative pressure path too.
+- App CPU-time change divided by elapsed time above 0.7 caps the rate at 2. This ratio is not divided by processor count and is not the percentage of the whole device's CPU.
+- A missed capture opportunity caps at one below the current rate, never below 1. Examples are a tick over 100 ms late, an earlier bitmap still busy or an allocation/budget block.
+
+At a check, reduce immediately to a lower cap. An increase needs three checks with room for a higher rate and no pressure, elevated CPU or missed opportunity. Any of those resets the healthy count, so elevated CPU can keep an existing 1 FPS target at 1 even though its upper cap is 2. Unknown negative battery values do not constrain the rate.
+
+#### Web
+
+Web uses only elapsed DOM-capture/encode-enqueue time, smoothed as 75% previous + 25% latest. After a completed capture, at least 2.5 seconds after the previous check:
+
+- If `costMs × currentFPS > 50`, reduce by one immediately, no lower than 1, and reset the healthy count.
+- Otherwise increase by one, no higher than 5, after three checks where `costMs × (currentFPS + 1) ≤ 50`. A check without room for the next rate resets that count.
+
+There are no CPU, RAM or battery reads for this controller. Slow captures delay the checks themselves. Initial rendering/encoder setup can also raise the smoothed cost.
+
+#### React Native and fixed rates
+
+React Native uses its underlying iOS or Android controller; it has no separate JavaScript policy. The native policies intentionally differ; a host web adapter uses the web SDK policy. A fixed 1–10 FPS bypasses automatic rate adjustment, while foreground/privacy rules, memory/byte limits and overload skipping still apply. Neither a fixed nor selected automatic rate guarantees that many encoded/delivered frames. Zero is not an off mode.
+
+Timings from simulators, emulators, Debug builds or development tools are not physical-device performance benchmarks. The selected FPS alone does not reveal which constraint is active. These signals stay local; no FPS/vitals timeline is uploaded.
+
+### Offline local preview
+
+The optional recorder can prepare a playable clip from current history without an event, submission ID, receipt or HTTP upload. `onCollected` separately provides collected JSON and an optional PNG; it never provides video. The app owns playback; the SDK adds no player UI or dependency.
+
+At most one preview request/lease is active. It uses the same export worker, four lease slots, byte budgets and 60-second lifetime as event media, not extra resources. Unsupported/prohibited capture, missing history or busy resources return an omission. Native clip URLs/URIs belong to the SDK and can disappear on release, clear, destroy or expiry; copy them to host-owned storage before releasing if playback must continue. Browser hosts own Blob/object-URL retention and must revoke old URLs/drop references. The host cleans up its copies and Blob references; their resource use is outside SDK retention budgets. A later send independently freezes event history; preview is not accepted media or a retry occurrence.
 
 ### Event first, media afterward
 
@@ -266,7 +350,7 @@ X-Relay-Key: your-publishable-key
 {}
 ```
 
-Completion uses the media record's ID and returns its media status. The client accepts completion only when its returned ID matches the ticket and status is ready; otherwise the media attempt failed. The service must verify stored bytes and atomically preserve the first accepted asset. Capture/encoder omissions are reported best effort; network delivery failures can leave status pending or unknown without another omission request. A missing media record means unattached/unknown, not a successful upload. No public media callback is added. The service needs private media storage, expiring upload permissions, idempotency and cleanup for failed/abandoned uploads. The event's JSON envelope and receipt do not gain replay fields.
+Completion uses the media record's ID and returns its media status. The client accepts completion only when its returned ID matches the ticket and status is ready; otherwise the media attempt failed. The service must verify stored bytes and atomically preserve the first accepted asset. Capture/encoder omissions are reported best effort; network delivery failures can leave status pending or unknown without another omission request. A missing media record means unattached/unknown, not a successful upload. No per-send media-completion callback is added. The service needs private media storage, expiring upload permissions, idempotency and cleanup for failed/abandoned uploads. The event's JSON envelope and receipt do not gain replay fields.
 
 ## Retry, cancellation and server responsibilities
 
@@ -303,6 +387,8 @@ All device fields below are optional. Unsupported APIs, unavailable services, in
 | `networkType` | `wifi`, `cellular`, `ethernet`, `none` or `other`, where available | Omitted |
 | `userAgent` | Omitted | Browser-provided user agent |
 | `online` | Omitted | Browser-provided boolean hint |
+
+To display native battery percentage, multiply an available `batteryLevel` by 100. An absent reading means unavailable, not 0%; simulators/emulators may provide no battery reading. Web intentionally omits battery rather than requesting a separate API.
 
 `viewport` contains `width`, `height`, `scale` and `orientation` (`portrait` or `landscape`). Width and height are **points on iOS**, **dp on Android** and **CSS pixels on web**. Scale is screen density or the browser's device pixel ratio.
 

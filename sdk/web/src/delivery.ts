@@ -1,6 +1,11 @@
 import { RelaySendError } from "./errors";
 import { utf8ByteSize } from "./payload";
-import type { RelayOptions, RelayReceipt, RelaySubmission } from "./types";
+import type { RelayOptions, RelayReceipt, RelaySubmission, Screenshot } from "./types";
+
+export function describeScreenshot(image: Screenshot, submissionId: string) {
+  if (image.blob.size > 8 * 1024 * 1024) throw new RelaySendError("screenshot-too-large", submissionId, "Screenshot exceeds 8 MiB. Retry with screenshot: false and the same submissionId.");
+  return { mimeType: image.mimeType, width: image.width, height: image.height, byteSize: image.blob.size };
+}
 
 export function httpURL(value: string, base: boolean): string {
   const url = new URL(value);
@@ -97,8 +102,7 @@ export function createTransport(options: Pick<RelayOptions, "baseUrl" | "teamId"
       let screenshot: { mimeType: "image/png"; width: number; height: number; byteSize: number } | undefined;
       let uploadId: string | undefined;
       if (image) {
-        if (image.blob.size > 8 * 1024 * 1024) throw new RelaySendError("screenshot-too-large", report.submissionId, "Screenshot exceeds 8 MiB. Retry with screenshot: false and the same submissionId.");
-        screenshot = { mimeType: image.mimeType, width: image.width, height: image.height, byteSize: image.blob.size };
+        screenshot = describeScreenshot(image, report.submissionId);
         const ticket = await post(`${endpoint}/uploads`, { submissionId: report.submissionId, screenshot }, signal);
         const receipt = accepted(ticket); if (receipt) return receipt;
         if (typeof ticket.uploadId !== "string" || !ticket.uploadId || ticket.uploadId.length > 128 || typeof ticket.url !== "string" || typeof ticket.expiresAt !== "string" || !Number.isFinite(Date.parse(ticket.expiresAt)) || !ticket.fields || typeof ticket.fields !== "object" || Array.isArray(ticket.fields)) throw new Error("Invalid Relay upload ticket.");

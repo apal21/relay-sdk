@@ -24,6 +24,7 @@ struct RelayRecordedVideo: Sendable {
     private var scope: String?
     private var attachments: [UUID: Bool] = [:]
     private static weak var activeRecorder: RelayVideoRecorder?
+    static let ownershipAvailable = Notification.Name("app.feedbackrelay.replay.ownershipAvailable")
     private var leases: [UUID: FrozenReplay] = [:]
     private var exportReservations: [UUID: Int] = [:]
     private var timer: Timer?
@@ -54,16 +55,29 @@ struct RelayRecordedVideo: Sendable {
     deinit { timer?.invalidate(); if let backgroundObserver { NotificationCenter.default.removeObserver(backgroundObserver) }; encoder.stop() }
 
     func attach(scope: String, enabled: Bool = true) -> UUID? {
-        guard !destroyed, self.scope == nil || self.scope == scope, !enabled || Self.activeRecorder == nil || Self.activeRecorder === self else { return nil }
+        guard !destroyed, self.scope == nil || self.scope == scope else { return nil }
         self.scope = scope
+        guard !enabled || Self.activeRecorder == nil || Self.activeRecorder === self else { return nil }
         if enabled { Self.activeRecorder = self }
         let id = UUID(); attachments[id] = enabled; start(); return id
+    }
+
+    var currentFPS: Int? {
+        guard !destroyed, Self.activeRecorder === self, attachments.values.contains(true),
+              let window = window ?? Self.activeWindow(), !window.isHidden, window.windowScene?.activationState == .foregroundActive else { return nil }
+        return fps
     }
 
     func setWindow(_ window: UIWindow?) {
         guard !destroyed else { return }
         if self.window !== window { resetEpoch(); self.window = window }
         start()
+    }
+
+    func preview(attachmentID: UUID? = nil, window: UIWindow? = nil) -> UUID {
+        let id = attachmentID ?? attachments.first(where: { $0.value })?.key ?? attachments.keys.first ?? UUID()
+        if attachments[id] == true, let window { setWindow(window) }
+        return freeze(attachmentID: id, submissionID: UUID().uuidString, isRetry: false, allowed: attachments[id] == true)
     }
 
     func freeze(attachmentID: UUID, submissionID: String, isRetry: Bool, allowed: Bool) -> UUID {
@@ -79,7 +93,8 @@ struct RelayRecordedVideo: Sendable {
         }
         let id = UUID(); let now = CACurrentMediaTime()
         let reason: String?
-        if destroyed || attachments[attachmentID] == nil { reason = "recorder-unavailable" }
+        if destroyed { reason = "recorder-unavailable" }
+        else if attachments[attachmentID] == nil { reason = Self.activeRecorder != nil && Self.activeRecorder !== self ? "replay-busy" : "recorder-unavailable" }
         else if !allowed || attachments[attachmentID] == false { reason = "capture-disabled" }
         else if isRetry { reason = "retry-history-unavailable" }
         else if leases.count >= 4 { reason = "replay-busy" }
@@ -150,7 +165,10 @@ struct RelayRecordedVideo: Sendable {
     }
 
     private func releaseOwnershipIfIdle() {
-        if !attachments.values.contains(true), exportReservations.isEmpty, Self.activeRecorder === self { Self.activeRecorder = nil }
+        if !attachments.values.contains(true), exportReservations.isEmpty, Self.activeRecorder === self {
+            Self.activeRecorder = nil
+            NotificationCenter.default.post(name: Self.ownershipAvailable, object: nil)
+        }
     }
 
     private func start() {

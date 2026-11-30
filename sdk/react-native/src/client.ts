@@ -1,5 +1,5 @@
 import { cloneContext, prepareData, type PreparedData } from './data';
-import { deliver, httpURL, TransportError, type Envelope, type Snapshot } from './delivery';
+import { deliver, httpURL, screenshotDescriptor, TransportError, type Envelope, type Snapshot } from './delivery';
 import { RelaySendError } from './errors';
 import { utf8ByteSize } from './payload';
 import type { RelayClient, RelayConfiguration, RelayContext, RelayErrorCode, RelayReceipt, RelayReplayAttachment, RelayReplayLease, RelaySendOptions, UploadLimits } from './types';
@@ -75,12 +75,13 @@ export function createClient(native: NativeBridge | null, configuration: RelayCo
     let signal: AbortSignal | undefined;
     let localContext: RelayContext;
     let screenshot: boolean;
+    let onCollected: RelaySendOptions['onCollected'];
     let isRetry = false;
     let wasAborted = false;
     try {
       if (arguments.length > 2 || !options || typeof options !== 'object') throw new TypeError();
       const prototype = Object.getPrototypeOf(options);
-      if ((prototype !== Object.prototype && prototype !== null) || Reflect.ownKeys(options).some(key => typeof key !== 'string' || !['submissionId', 'signal', 'context', 'screenshot'].includes(key))) throw new TypeError();
+      if ((prototype !== Object.prototype && prototype !== null) || Reflect.ownKeys(options).some(key => typeof key !== 'string' || !['submissionId', 'signal', 'context', 'screenshot', 'onCollected'].includes(key))) throw new TypeError();
       const providedId = options.submissionId;
       if (providedId !== undefined) {
         if (typeof providedId !== 'string' || !uuid.test(providedId)) throw new TypeError();
@@ -95,9 +96,11 @@ export function createClient(native: NativeBridge | null, configuration: RelayCo
       const suppliedScreenshot = options.screenshot;
       screenshot = suppliedScreenshot === undefined ? true : suppliedScreenshot;
       if (typeof screenshot !== 'boolean') throw new TypeError();
+      onCollected = options.onCollected;
+      if (onCollected !== undefined && typeof onCollected !== 'function') throw new TypeError();
       const suppliedContext = options.context;
       localContext = cloneContext(suppliedContext === undefined ? context : suppliedContext);
-    } catch { return fail('invalid-options', 'Check submissionId, signal, context and screenshot options.'); }
+    } catch { return fail('invalid-options', 'Check submissionId, signal, context, screenshot and onCollected options.'); }
     if (destroyed) return fail('destroyed', 'Relay client has been destroyed.');
     if (wasAborted) return fail('cancelled', 'Relay submission was cancelled.');
     if (active.size >= 4) return fail('busy', 'Four Relay submissions are already in progress. Try again after one finishes.');
@@ -125,6 +128,7 @@ export function createClient(native: NativeBridge | null, configuration: RelayCo
       catch (error) { return fail('invalid-data', error instanceof TypeError ? error.message : 'Could not prepare Relay data.'); }
       check();
       const attachmentURIs = prepared.parts?.flatMap(([, value]) => typeof value === 'string' ? [] : [value.uri]) ?? [];
+      let attachmentSizes: number[] | undefined;
       let snapshot: Snapshot = { app: { id: appId, ...(identity.appVersion ? { version: identity.appVersion } : {}), ...(identity.appBuild ? { build: identity.appBuild } : {}) }, device: {} };
       try {
         nativeStarted = true;
@@ -144,6 +148,7 @@ export function createClient(native: NativeBridge | null, configuration: RelayCo
           ])) as { attachments?: number[] };
           const sizes = result.attachments;
           if (!Array.isArray(sizes) || sizes.length !== attachmentURIs.length || sizes.some(size => !Number.isSafeInteger(size) || size < 0 || size > limits.maxFileBytes) || sizes.reduce((sum, size) => sum + size, 0) > limits.maxTotalFileBytes) throw new Error('Invalid attachment sizes.');
+          attachmentSizes = sizes;
         } catch (error) {
           if (error && typeof error === 'object' && 'code' in error && error.code === 'E_BUSY') return fail('busy', 'Native file processing is busy. Try again after the current work finishes.');
           return fail('invalid-data', 'Files must be readable, have a known size and fit this relay’s upload limits. Copy unavailable files into your app cache, then retry.');
@@ -169,6 +174,16 @@ export function createClient(native: NativeBridge | null, configuration: RelayCo
         device: snapshot.device, context: localContext,
       };
       if (utf8ByteSize(JSON.stringify(envelope)) > 128 * 1024) return fail('invalid-data', 'Combined Relay data, context and diagnostics exceed 128 KiB.');
+      if (onCollected) {
+        const descriptor = screenshotDescriptor(snapshot.screenshot);
+        const submission = { ...envelope, ...(descriptor ? { screenshot: descriptor } : {}) };
+        if (utf8ByteSize(JSON.stringify(submission)) > 128 * 1024) return fail('invalid-data', 'Combined Relay data, context and diagnostics exceed 128 KiB.');
+        let fileIndex = 0;
+        const json = JSON.stringify({ submission, ...(prepared.parts ? { formData: prepared.parts.map(([name, value]) => typeof value === 'string'
+          ? { name, value } : { name, file: { name: value.name, mimeType: value.type, byteSize: attachmentSizes![fileIndex++]! } }) } : {}) });
+        try { void Promise.resolve(onCollected(json, descriptor ? snapshot.screenshot?.uri : undefined)).catch(() => {}); } catch { /* Local inspection must not affect delivery. */ }
+        check();
+      }
       const receipt = await deliver(endpoint, key, envelope, snapshot.screenshot, controller.signal, prepared.parts);
       check();
       try { replayLease?.accepted(receipt); } catch { /* The accepted event does not depend on replay delivery. */ }

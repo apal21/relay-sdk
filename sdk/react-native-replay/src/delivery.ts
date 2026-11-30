@@ -9,6 +9,11 @@ function httpURL(value: string): string {
   return url.href;
 }
 function check(signal: AbortSignal, deadline: number) { if (signal.aborted || Date.now() >= deadline) throw new Error('Replay cancelled or expired.'); }
+export function validateVideo(video: ReplayVideo): void {
+  if (typeof video.uri !== 'string' || !video.uri.startsWith('file://') || !Number.isSafeInteger(video.byteSize) || video.byteSize <= 0 || video.byteSize > 2 * 1024 * 1024 ||
+      !Number.isSafeInteger(video.width) || video.width <= 0 || video.width > 720 || video.width % 2 !== 0 || !Number.isSafeInteger(video.height) || video.height <= 0 || video.height > 720 || video.height % 2 !== 0 ||
+      ![video.durationMs, video.startedBeforeEventMs, video.endedBeforeEventMs].every(value => Number.isSafeInteger(value) && value >= 0 && value <= 10_000) || video.durationMs === 0 || video.endedBeforeEventMs > video.startedBeforeEventMs || Math.abs(video.durationMs - video.startedBeforeEventMs + video.endedBeforeEventMs) > 1) throw new Error('Invalid replay video.');
+}
 async function request(url: string, init: RequestInit, signal: AbortSignal, json = true, deadline = Infinity): Promise<Record<string, unknown>> {
   check(signal, deadline);
   const transport: typeof fetch = init.body instanceof FormData ? require('react-native/Libraries/Network/fetch').fetch : fetch;
@@ -29,9 +34,7 @@ export async function sendReplay(scope: Destination, submissionId: string, video
   let description: Record<string, unknown>;
   if (typeof video.omitted === 'string' && video.omitted) description = { omitted: /^[\x20-\x7e]{1,64}$/.test(video.omitted) ? video.omitted : 'capture-failed' };
   else {
-    if (typeof video.uri !== 'string' || !video.uri.startsWith('file://') || !Number.isSafeInteger(video.byteSize) || video.byteSize <= 0 || video.byteSize > 2 * 1024 * 1024 ||
-        !Number.isSafeInteger(video.width) || video.width <= 0 || video.width > 720 || video.width % 2 !== 0 || !Number.isSafeInteger(video.height) || video.height <= 0 || video.height > 720 || video.height % 2 !== 0 ||
-        ![video.durationMs, video.startedBeforeEventMs, video.endedBeforeEventMs].every(value => Number.isSafeInteger(value) && value >= 0 && value <= 10_000) || video.durationMs === 0 || video.endedBeforeEventMs > video.startedBeforeEventMs || Math.abs(video.durationMs - video.startedBeforeEventMs + video.endedBeforeEventMs) > 1) throw new Error('Invalid replay video.');
+    validateVideo(video);
     description = { video: { mimeType: 'video/mp4', byteSize: video.byteSize, width: video.width, height: video.height,
       durationMs: video.durationMs, startedBeforeEventMs: video.startedBeforeEventMs, endedBeforeEventMs: video.endedBeforeEventMs } };
   }

@@ -38,6 +38,12 @@ Cancel the send Task or destroy the client. Native captures are not masked. Keep
 
 Edit Sources/RelaySDK; RN stages these sources. Use the README's iOS simulator tests; macOS swift test does not check UIKit. Run one build/runtime at a time and report unavailable checks.
 
+## Local collection preview
+
+Use optional per-send `onCollected(json, png)` for local inspection before ticket/upload/event requests. Emit it once after collection/file preparation/PNG and validation. JSON remains `{submission, formData?}` with ordered text/file descriptors, no binary/SDK URI/key; explicit caller data/context remain. Supply the actual selected PNG separately, absent when no capture or replay is configured. Reuse capture, never recapture or change transport. Swift uses a synchronous main-actor @Sendable throwing callback `(String, Data?)`; retain the Data value safely, without changing transport data.
+
+Contain observer errors and recheck cancellation afterward. No observer means no extra preview serialization/copy. Supply it again for retries. The host owns local data/image UI and cleanup; no server echo or receipt is needed for a preview. Optional video uses recorder.preview separately, not this callback.
+
 ## Failure isolation
 
 Keep operational failures in the existing async error/result path; never convert a failed delivery into a receipt. Avoid SDK-owned traps and keep optional capture/diagnostics best effort. Invalid setup validation remains explicit. Add no error UI, console logging, automatic retries or blanket suppression of host errors.
@@ -57,6 +63,8 @@ The app owns all UI and file selection. Add no UI, global error interception, ge
 
 ## Optional replay
 
+Keep automatic-rate behavior and threshold changes aligned with the [automatic FPS rules](https://github.com/apal21/relay-sdk/blob/main/sdk/CONTRACT.md#automatic-fps-rules). Do not claim identical iOS/Android/web policies or equate the selected target with measured throughput.
+
 RelayReplay is a separate Swift product; RelaySDK contains only provider hooks. Keep VideoRecorder.swift independent of RelaySDK so the React Native addon can reuse it without native delivery. The native adapter owns replay HTTP through the package-shared bounded Foundation transport.
 
 Create one RelayReplayRecorder(fps: nil) and pass it to RelayClient(configuration: ..., replay: recorder). nil/invalid FPS uses automatic 1–5; fixed 1–10 is supported. setWindow selects the foreground app window; otherwise discover only an unambiguous key window. Share one recorder only across the same backend/team/app. Disabled capture must never start a recorder or reuse a captured clip on retry. Replay replaces PNG for attached clients.
@@ -64,5 +72,9 @@ Create one RelayReplayRecorder(fps: nil) and pass it to RelayClient(configuratio
 Freeze before input inspection. Send the event first and return its normal receipt, then run best-effort media work independently. Register omissions rather than failing accepted events. No automatic retries, audio or gestures. An explicit retry reuses original history for its original 60-second lease; unknown retry IDs never capture newer history.
 
 Keep real H.264 keyframe boundaries, ten-second maximum age, 2 MiB compressed ring, 8 MiB encoded retention/file/upload-body budget, four leases, one 30-second media worker and 720-pixel/500-kbit target. The UIKit raster and OS encoder buffers are additional bounded working memory. Clear/destroy must invalidate old callbacks and remove owned temporary MP4s. Backgrounding resets only the rolling capture epoch; preserve already frozen event clips through their original expiry. Temporary MP4s use the owned relay-replay directory and original-expiry filenames; prune only expired matching names once per process without reading file timestamps. Never delete host files. Context changes do not implicitly clear replay; call recorder.clear at the host's privacy boundary.
+
+`RelayReplayRecorder.preview(from: UIWindow? = nil)` is async throws and returns RelayReplayPreview with optional url/omitted, byteSize/width/height/durationMs and idempotent release(). It exports existing history without event/receipt/HTTP. One preview uses the existing worker/lease/byte budgets. A host player must first copy the borrowed URL into its own cache, release the SDK clip and eventually remove its own copy. SDK clips can disappear on release, clear, destroy or original expiry. Cancellation must release pending preview ownership; add no AVKit/player code to the SDK. Native batteryLevel stays a fraction from 0 to 1 in collected data; never substitute 0 for an unavailable simulator reading.
+
+Read-only recorder.currentFPS:Int? exposes the selected capture target, not measured/encoded/delivered FPS. Return nil when inactive/backgrounded/unavailable/destroyed; add no sampling timer or uploaded field.
 
 Keep addon's SystemBootTime/35F9.1 privacy manifest and document host consent/recording-indicator obligations. Do not turn them into an SDK permission UI or a new masking framework. Test actual MP4 playback/duration, retry privacy restrictions, cancellation, scope isolation and resource bounds, one platform at a time.

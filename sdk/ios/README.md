@@ -40,6 +40,8 @@ import RelaySDK
 @MainActor
 final class ReportSender {
     private let relay: RelayClient
+    private(set) var collectedJSON: String?
+    private(set) var collectedPNG: Data?
 
     init() throws {
         let configuration = try RelayConfiguration(
@@ -53,7 +55,11 @@ final class ReportSender {
     func sendMessage(_ message: String, window: UIWindow?) async throws -> RelayReceipt {
         try await relay.send(
             data: .object(["message": .string(message), "rating": .number(3)]),
-            from: window
+            from: window,
+            options: .init(onCollected: { [weak self] json, png in
+                self?.collectedJSON = json
+                self?.collectedPNG = png
+            })
         )
     }
 
@@ -120,6 +126,12 @@ Cancel the Task running a send to cancel owned capture/network work. `destroy()`
 
 Retry only on the same client/relay with the saved input/files and ID; a new occurrence gets a new ID. Clear saved retries when replacing the client. A server may have accepted a request before cancellation or a lost response, so it must return the original receipt for that ID.
 
+## Inspect collected data
+
+The `sendMessage` example uses optional `RelaySendOptions(onCollected:)`. Its main-actor callback receives `(json: String, png: Data?)` once after collection/validation and before delivery. Save the Data value if your UI needs it; unwrap it with `if let png`, then display `UIImage(data: png)` in your own UIImageView. This is the actual selected PNG, not another capture. Host changes do not alter the SDK's delivery data. No PNG is supplied when capture is absent or replay replaces it.
+
+The JSON string contains `{ submission, formData? }`: normalized data/metadata and PNG/file descriptors, never binary bytes, SDK keys or internal URIs. Explicit input/context remain. Video uses the recorder's local preview API, not this callback. Keep only the image history your app needs and clear it at privacy/lifetime boundaries. Callback throws are contained. Omitting it adds no preview serialization/copies or UI. A preview can remain visible after delivery failure; only a receipt confirms acceptance. See the [snapshot reference](https://github.com/apal21/relay-sdk/blob/main/sdk/CONTRACT.md#local-collection-observer).
+
 ## Failure behavior
 
 For quiet background reporting, use `Task { _ = try? await relay.send(data: error) }` from the client's main-actor owner. Use do/catch when your app needs the result. Operational failure does not present UI or terminate a throwing Task's owner. Configuration/context validation still throws; avoid try! for SDK calls. Process termination, exhausted memory and traps in host code cannot be recovered by the SDK.
@@ -134,9 +146,9 @@ Screenshot capture is configured locally. Pass the intended foreground app windo
 
 Keep the privacy manifest. Device details are collected once per send without a permission prompt. Optional replay also samples lightweight resource signals while recording. Your app's privacy disclosures must describe the data it sends.
 
-Capture failure, no foreground host or an expired capture budget sends without an image. Drawing cannot always be interrupted; late images are ignored. An image upload failure fails the send. For `screenshot-too-large`, your UI can offer a retry with capture disabled and the same submission ID.
+Capture failure, no foreground host or an expired capture budget sends without an image. Drawing cannot always be interrupted; late images are ignored. A PNG upload failure fails the send. For `screenshot-too-large`, your UI can offer a retry with capture disabled and the same submission ID.
 
-Device details are one-time snapshots such as OS/model, viewport, language, RAM and network hints. No persistent device ID, location, clipboard, logs or disk scan is collected. See the [field reference](https://github.com/apal21/relay-sdk/blob/main/sdk/CONTRACT.md#device-information-and-units) for exact readings and units.
+Device details are one-time snapshots such as OS/model, viewport, language, RAM and network hints. Native `batteryLevel` is a fraction from 0 to 1: multiply by 100 for a percentage, or display Unavailable when absent (including on some simulators/emulators). No persistent device ID, location, clipboard, logs or disk scan is collected. See the [field reference](https://github.com/apal21/relay-sdk/blob/main/sdk/CONTRACT.md#device-information-and-units) for exact readings and units.
 
 ## Optional video replay
 
@@ -156,17 +168,48 @@ relay = RelayClient(configuration: configuration, replay: recorder)
 
 Replay is off unless you create and attach a recorder. It keeps up to the previous ten seconds from the app window, without audio or gestures. A fixed `fps: 1...10` is also supported; nil or an invalid value uses automatic sampling. Automatic sampling starts at one FPS and adjusts every 2.5 seconds using app CPU, capture/encoder timing, memory headroom, battery, power and thermal state. It increases after three healthy samples. Rates are best effort; the SDK skips work rather than building a frame backlog.
 
+Read `let selectedFPS = recorder.currentFPS` for the current adaptive/fixed target. This optional Int is nil while recording is inactive, unavailable, backgrounded or destroyed. It is not measured encoded/delivered FPS. The getter adds no SDK timer or uploaded data; your app controls label updates.
+
+**Automatic FPS:** Auto uses the last UIKit capture cost plus app CPU, timer/encoder delays, power, thermal, battery and app-memory signals. A capture over 25 ms cannot qualify for 2 FPS; known battery at or below 20% also caps at 1. Three qualifying checks are needed per increase, with no exact startup deadline. See the [complete iOS rules](https://github.com/apal21/relay-sdk/blob/main/sdk/CONTRACT.md#automatic-fps-rules).
+
 The recorder can discover a single foreground key window. Pass `setWindow` explicitly for apps with several scenes or a preferred window. Only clients with capture enabled start recording. Keep one recorder for clients with the same API base URL, team and app identity. A recorder cannot mix scopes, and only one recorder records in a process. Client-level or per-send `screenshotEnabled: false` also prohibits a replay for that send. When replay is attached, it replaces the PNG screenshot.
 
 Your app must arrange appropriate user consent and a recording indicator. Apple requires these for recording user activity, including screen recording. The SDK does not add recording UI, mask content or inspect private fields. See [Apple's recording rule](https://developer.apple.com/app-store/review/guidelines/#software-requirements).
 
-A send freezes history at invocation. Event acceptance returns its normal receipt first; a separate worker then prepares and uploads the video. A missing recording is registered with an omission reason. Media failure never changes an accepted event into a failed send. Retrying the same submission ID uses its original frozen history when still available; an unknown retry ID never attaches newer history.
+A send freezes history at invocation. Event acceptance returns its normal receipt first; a separate worker then prepares and uploads the video. Capture/encoder omissions are reported best effort; failed media requests can leave status pending or unknown. Media failure never changes an accepted event into a failed send. Retrying the same submission ID uses its original frozen history when still available; an unknown retry ID never attaches newer history.
 
 The compressed ring is capped at 2 MiB. These are retained-data budgets, not a total process RAM limit; peak RAM and CPU overhead have not been benchmarked. Large clips can reach the byte budget before all four lease slots are used. The recorder retains at most four frozen leases and budgets 8 MiB for its encoded ring, pinned clips, MP4 files and upload-body copies; OS encoder buffers and a bounded 720-pixel raster are additional. Video uses H.264 MP4 at a target 500 kbit/s and a maximum 720-pixel edge. It trims at real keyframes, so the available clip can be shorter than ten seconds. A frozen lease expires 60 seconds after the original send, and one media worker has 30 seconds per job. There are no automatic retries or persistent queues. Temporary MP4s stay in the SDK's own temporary folder; normal cleanup removes them, and the next recorder initialization prunes expired leftovers from a terminated process.
 
 Use `recorder.clear()` on logout or another privacy boundary. `recorder.destroy()` stops recording and releases its resources permanently. `relay.destroy()` detaches that client without shutting down another client's shared recorder. Backgrounding clears the rolling history while preserving frozen event clips until their original expiry. Keep the addon's privacy manifest: its monotonic clock is used only for elapsed capture timings.
 
 The optional service calls are `POST .../replays`, the returned storage POST, then `POST .../replays/{id}/complete`. They identify the already accepted submission. No recording request blocks event acceptance.
+
+### Play a local preview before sending
+
+After attaching an enabled recorder and recording a few seconds, call `preview(from:)` without sending an event. This method needs no running Relay service. In your existing main-actor owner:
+
+```swift
+func copyLocalPreview(window: UIWindow?) async throws -> URL? {
+    let clip = try await recorder.preview(from: window)
+    defer { clip.release() }
+    guard let source = clip.url else { return nil } // Show clip.omitted if needed.
+    return try await Task.detached(priority: .utility) {
+        let ownedURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("relay-preview-\(UUID().uuidString).mp4")
+        do {
+            try FileManager.default.copyItem(at: source, to: ownedURL)
+            return ownedURL
+        } catch {
+            try? FileManager.default.removeItem(at: ownedURL)
+            throw error
+        }
+    }.value
+}
+```
+
+Play the returned host-owned URL with your app's player, such as AVPlayerViewController, and delete that copy when replacing/closing playback. Host-owned copies use storage outside SDK budgets. Handle the throwing call in your action; discard late copies if the screen has closed. The SDK adds no player or AVKit dependency. The result has optional `url`/`omitted`, `byteSize`, `width`, `height`, `durationMs` and idempotent `release()`.
+
+The original URL is borrowed and can disappear on release, clear, destroy or its 60-second expiry; always copy before releasing if playback must continue. One preview can be pending/held at a time and shares existing export/lease/byte limits. Unavailable history/capture returns an omission; cancellation can throw. Preview creates no receipt or upload, and a later send independently freezes its own event history.
 
 ## Service configuration
 

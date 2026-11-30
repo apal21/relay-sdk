@@ -8,13 +8,17 @@ The core SDK works without this package. It does not include the recorder or vid
 
 Use React Native `>=0.86.3 <0.87`, New Architecture and compatible React `^19.2.3`. Minimums are iOS 15.1 and Android API 24. Android recording needs API 26; older versions omit video while event delivery continues. RN 0.86.3 iOS tooling requires Xcode 16.1+. Hosts can require higher OS versions. Expo requires a native development/production build; Expo Go and Legacy Architecture are unsupported. Native bindings support only iOS/Android; React Native Windows/macOS are unsupported. Browser targets use the independent web SDK replay entry.
 
-Once the first npm releases are published, install both packages in your app with:
+From your app folder, install the core SDK and optional replay addon:
 
 ```sh
-npm install @feedbackrelay/react-native @feedbackrelay/react-native-replay
+npm install @feedbackrelay/react-native@0.1.0 @feedbackrelay/react-native-replay@0.1.0
 ```
 
-The packages are not published yet. Until then, use Node.js 26/npm and a complete repository checkout to pack the core first, then this addon:
+Install pods/rebuild using your host's normal native workflow. Expo can use `npx expo run:ios` or `npx expo run:android`. JavaScript reload alone cannot install the module. The package includes its canonical recorder sources and privacy resources; do not install separate Swift/Kotlin replay packages in the same app.
+
+### Local archives for contributors
+
+To test source changes before publishing another version, use Node.js 26/npm and a complete repository checkout to pack the core first, then this addon:
 
 ```sh
 cd "/path/to/relay-sdk/sdk/react-native"
@@ -31,7 +35,7 @@ Install both archives in your app:
 npm install "/path/to/feedbackrelay-react-native-0.1.0.tgz" "/path/to/feedbackrelay-react-native-replay-0.1.0.tgz"
 ```
 
-Install pods/rebuild using your host's normal native workflow. Expo can use `npx expo run:ios` or `npx expo run:android`. JavaScript reload alone cannot install the module. The archive includes its canonical recorder sources and privacy resources; do not install separate Swift/Kotlin replay packages in the same app.
+Reinstall the archives after source changes and rebuild when native code changes.
 
 ## 2. Attach a recorder
 
@@ -61,17 +65,29 @@ Reuse one recorder object. Extra recorder instances omit capture while another o
 
 `fps` defaults to automatic: it starts at 1 and adapts within 1–5 based on available resources. An integer 1–10 selects a fixed rate. Invalid values fall back to automatic. History is always ten seconds; there is no duration option.
 
+Read `const selectedFPS = recorder.currentFPS` for the selected adaptive/fixed target. It is undefined when recording is inactive, unavailable, backgrounded or destroyed. This is not measured encoded/delivered FPS. The getter reads existing native state; no SDK timer or uploaded telemetry is added. Refresh your own label only while needed.
+
+**Automatic FPS:** The addon uses the underlying iOS/Android controller, not a separate JavaScript policy. Their cost/resource thresholds differ, and three healthy checks are needed per increase. Auto may remain at 1; a selected rate is not a throughput measurement. See the [exact native rules](https://github.com/apal21/relay-sdk/blob/main/sdk/CONTRACT.md#automatic-fps-rules).
+
 With `replay` configured, the core never captures PNG, even when video is unavailable. Client/per-send `screenshot: false` prohibits video too. A globally disabled-only client does not start recording.
 
-## 3. Understand completion and retry
+## 3. Play a local preview before sending
 
-`await relay.send(data)` waits for the event receipt, not video export/upload. Catch the normal event failure as described in the core guide. Ignored event promises are internally handled. Video work is best effort and never changes a successful receipt or shows SDK UI.
+Call `await recorder.preview()` from your own Preview action after a few seconds of foreground recording. It makes no event/upload request and needs no running Relay service. The result contains optional `uri`/`omitted`, `byteSize`, `width`, `height`, `durationMs` and `release()`.
+
+The URI is borrowed. Copy it into your app's own cache with your host's file API **before** calling `release()`, then pass that copied URI to your existing player. Use `try/finally` to release on success or error. Do not play the borrowed URI after release: clear, destroy or its 60-second expiry can remove it. The SDK adds no file-copy or player library. Remove the host-owned copy when playback is replaced/closed; it uses storage outside SDK budgets.
+
+Only one preview can be pending/held at a time, sharing existing lease, worker and byte limits. Missing history, prohibited/unsupported capture or busy resources return an omission. A later send independently freezes event history; a preview is not a receipt or accepted replay. `onCollected` has collected JSON plus an optional PNG argument; a replay client supplies no PNG, and video always uses this separate preview API.
+
+## 4. Understand completion and retry
+
+`await relay.send(data)` waits for the event receipt, not video export/upload. Catch the normal event failure as described in the core guide. Ignored event promises are internally handled. Video work is best effort and never changes a successful receipt or shows SDK UI. The core send's optional `onCollected` callback never includes video; local video preview is separate from post-receipt upload.
 
 A frozen lease lasts at most 60 seconds. Ordinary event/upload failure retains its original history/artifact for an explicit same-client, same-ID retry within that window. The addon never retries automatically. A retry without surviving history reports an omission; it does not record a different moment. Turning capture off on a retry prevents use of an earlier retained clip.
 
 The addon runs one media job at a time, with a 30-second job budget and at most four leases. Cancellation holds file ownership until a running read/export settles. No media bytes or base64 are read into JavaScript; networking uploads a private native file URI.
 
-## 4. Stop or clear recording
+## 5. Stop or clear recording
 
 ```ts
 // On logout or another user identity boundary:

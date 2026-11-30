@@ -33,6 +33,7 @@ import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import java.util.UUID
 import kotlin.math.roundToInt
 
@@ -46,26 +47,96 @@ data class RelayReplayMedia(
     val endedBeforeEventMs: Long = 0,
     val omitted: String? = null,
     val expiresAt: Long,
-)
+) : AutoCloseable {
+    val byteSize: Long get() = file?.length() ?: 0
+    private val releaser = AtomicReference<(() -> Unit)?>(null)
+    internal fun borrowed(release: () -> Unit) { releaser.set(release) }
+    internal fun forgetRelease() { releaser.set(null) }
+    fun release() { releaser.getAndSet(null)?.invoke() }
+    override fun close() = release()
+}
 
 /** Shared native recorder used by the optional Kotlin facade and React Native adapter. */
 class RelayReplayCapture(private val application: Application, fps: Int? = null) {
     private val fps = fps?.takeIf { it in 1..10 }
     private val owners = mutableSetOf<Owner>()
-    private var destroyed = false
+    @Volatile private var destroyed = false
+    private class Preview(val owner: Owner, val lease: Lease, var callback: ((RelayReplayMedia) -> Unit)? = null)
+    @Volatile private var preview: Preview? = null
+    val currentFps: Int?
+        get() = synchronized(this) {
+            if (destroyed) null else owners.firstNotNullOfOrNull { owner ->
+                val engine = owner.engine
+                if (!owner.detached && owner.destination.captureEnabled && engine?.retiring == false) engine.currentFps else null
+            }
+        }
 
     @Synchronized fun attach(destination: RelayReplayDestination): RelayReplayAttachment {
         val key = Scope(application, scope(destination), destination.teamId, destination.appId)
         synchronized(registry) {
+            bindWaiting()
             val engine = if (!destroyed && destination.captureEnabled && Build.VERSION.SDK_INT >= 26) {
                 registry[key]?.takeIf { !it.retiring && it.fps == fps } ?: if (registry.isNotEmpty()) null else Engine(application, fps).also { registry[key] = it }
             } else null
-            return Owner(destination, key, engine).also { owner -> owners.add(owner); engine?.addOwner(owner) }
+            return Owner(destination, key, engine).also { owner ->
+                owners.add(owner); engine?.addOwner(owner)
+                if (!destroyed && destination.captureEnabled && Build.VERSION.SDK_INT >= 26 && engine == null && registry.values.any { it.retiring }) waiting.add(owner)
+            }
         }
     }
 
     /** Supplies an already-resumed host when a native bridge initializes after onResume. */
-    fun observe(activity: Activity) { synchronized(this) { owners.mapNotNull(Owner::engine).distinct() }.forEach { it.observe(activity) } }
+    fun observe(activity: Activity) { synchronized(this) { owners.toList() }.forEach { it.observe(activity) } }
+
+    /** Freezes a distinct offline lease. Native bridges can queue its materialization themselves. */
+    fun freezePreview(attachment: RelayReplayAttachment): RelayReplayLease {
+        val owner = attachment as? Owner ?: throw IllegalArgumentException("Preview requires this recorder's attachment.")
+        require(owner.capture === this) { "Preview requires this recorder's attachment." }
+        synchronized(this) {
+            if (preview != null) return Lease(owner, UUID.randomUUID().toString(), SystemClock.uptimeMillis(), "busy")
+            val lease = owner.freeze(UUID.randomUUID().toString(), null, true, false) as Lease
+            preview = Preview(owner, lease)
+            return lease
+        }
+    }
+
+    fun preview(callback: (RelayReplayMedia) -> Unit): AutoCloseable {
+        val owner = synchronized(this) {
+            owners.firstOrNull { it.destination.captureEnabled && it.engine?.retiring == false }
+                ?: owners.firstOrNull { it.destination.captureEnabled }
+        }
+        if (owner == null) { main.post { runCatching { callback(omission(if (destroyed) "destroyed" else "recording-disabled")) } }; return AutoCloseable {} }
+        val lease = freezePreview(owner) as Lease
+        val request = synchronized(this) { preview?.takeIf { it.lease === lease }?.also { it.callback = callback } }
+        if (request == null) { main.post { runCatching { callback(omission(lease.reason ?: "cancelled", lease)) } }; return AutoCloseable {} }
+        materialize(lease) { media ->
+            if (lease.cancelled.get() || SystemClock.elapsedRealtime() >= lease.deadline) { owner.cancel(lease); return@materialize }
+            val done = synchronized(this) { if (preview === request) request.callback.also { request.callback = null } else null }
+            if (done == null) { owner.cancel(lease); return@materialize }
+            media.borrowed { owner.cancel(lease) }
+            if (!runCatching { done(media) }.isSuccess || media.file == null) media.release()
+        }
+        return AutoCloseable { owner.cancel(lease) }
+    }
+
+    private fun previewCancelled(lease: Lease) {
+        if (preview?.lease !== lease) return
+        main.post {
+            val done = synchronized(this) { preview?.takeIf { it.lease === lease }?.let { it.callback.also { _ -> it.callback = null } } }
+            if (done != null) runCatching { done(omission(if (SystemClock.elapsedRealtime() >= lease.deadline) "expired" else "cancelled", lease)) }
+        }
+    }
+
+    private fun previewReleased(lease: Lease) {
+        if (preview?.lease === lease) main.post { synchronized(this) { if (preview?.lease === lease) preview = null } }
+    }
+
+    private fun previewTimedOut(lease: Lease) {
+        val request = synchronized(this) { preview?.takeIf { it.lease === lease } } ?: return
+        val done = synchronized(this) { request.callback.also { request.callback = null } }
+        if (done != null) runCatching { done(omission("timeout", lease)) }
+        request.owner.cancel(lease)
+    }
 
     fun materialize(lease: RelayReplayLease, callback: (RelayReplayMedia) -> Unit) {
         val value = lease as? Lease
@@ -77,6 +148,7 @@ class RelayReplayCapture(private val application: Application, fps: Int? = null)
     }
 
     fun clear() {
+        synchronized(this) { preview }?.let { it.owner.cancel(it.lease) }
         val current = synchronized(this) { owners.toList() }
         current.forEach { owner -> synchronized(owner) { owner.leases.values.toList() }.forEach(owner::cancel) }
         current.mapNotNull(Owner::engine).distinct().forEach { it.clear() }
@@ -85,6 +157,7 @@ class RelayReplayCapture(private val application: Application, fps: Int? = null)
     fun destroy() {
         val current = synchronized(this) { if (destroyed) return; destroyed = true; owners.toList() }
         current.forEach(Owner::detach)
+        synchronized(this) { preview }?.let { it.owner.cancel(it.lease) }
     }
 
     internal fun deliver(lease: RelayReplayLease, send: (String, RelayReplayMedia, ReplayJob) -> Unit) {
@@ -127,6 +200,7 @@ class RelayReplayCapture(private val application: Application, fps: Int? = null)
             lease.timeout = Runnable { if (!job.finished.get()) {
                 job.cancel(); lease.future?.cancel(true)
                 if (job.cancelBeforeStart()) { lease.timeout = null; lease.started.set(false) }
+                previewTimedOut(lease)
             } }.also { main.postDelayed(it, (job.deadline - SystemClock.elapsedRealtime()).coerceAtLeast(0)) }
         } catch (_: Exception) {
             job.cancel(); lease.future?.cancel(true)
@@ -139,15 +213,19 @@ class RelayReplayCapture(private val application: Application, fps: Int? = null)
         }
     }
 
-    private inner class Owner(val destination: RelayReplayDestination, val key: Scope, val engine: Engine?) : RelayReplayAttachment {
+    private inner class Owner(val destination: RelayReplayDestination, val key: Scope, @Volatile var engine: Engine?) : RelayReplayAttachment {
         val capture get() = this@RelayReplayCapture
         val leases = mutableMapOf<String, Lease>()
-        private var detached = false
+        @Volatile var detached = false
+        @Volatile var observed = WeakReference<Activity>(null)
+
+        fun observe(activity: Activity) { observed = WeakReference(activity); synchronized(registry) { bindWaiting() }; engine?.observe(activity) }
 
         override fun freeze(submissionId: String, activity: Activity?, captureEnabled: Boolean, isRetry: Boolean): RelayReplayLease {
             val now = SystemClock.uptimeMillis()
             val elapsed = SystemClock.elapsedRealtime()
             synchronized(this) {
+                synchronized(registry) { bindWaiting() }
                 leases.values.filter { elapsed >= it.deadline }.toList().forEach(::cancel)
                 leases[submissionId]?.takeIf { !it.cancelled.get() && elapsed < it.deadline }?.let { current ->
                     if (captureEnabled && destination.captureEnabled) return current
@@ -175,6 +253,7 @@ class RelayReplayCapture(private val application: Application, fps: Int? = null)
         override fun cancel(lease: RelayReplayLease) {
             val value = lease as? Lease ?: return
             if (value.owner !== this || !value.cancelled.compareAndSet(false, true)) return
+            previewCancelled(value)
             value.job?.cancel(); value.future?.cancel(true)
             synchronized(this) { if (leases[value.id] === value) leases.remove(value.id) }
             val job = value.job
@@ -186,9 +265,11 @@ class RelayReplayCapture(private val application: Application, fps: Int? = null)
             current.forEach(::cancel)
             synchronized(this@RelayReplayCapture) { owners.remove(this) }
             val retire = synchronized(registry) {
-                engine != null && engine.removeOwner(this) && (registry[key] === engine).also { if (it) engine.retiring = true }
+                waiting.remove(this)
+                val currentEngine = engine
+                if (currentEngine != null && currentEngine.removeOwner(this) && registry[key] === currentEngine) currentEngine.also { it.retiring = true } else null
             }
-            if (retire) engine?.destroy()
+            retire?.destroy()
         }
     }
 
@@ -208,8 +289,9 @@ class RelayReplayCapture(private val application: Application, fps: Int? = null)
             if (!cleaned.compareAndSet(false, true)) return
             expiry?.let(main::removeCallbacks); expiry = null; timeout?.let(main::removeCallbacks); timeout = null
             frames.forEach { it.bytes.fill(0) }; frames = emptyList(); format = null
-            file?.let { runCatching { it.delete() } }; file = null; media = null
+            file?.let { runCatching { it.delete() } }; file = null; media?.forgetRelease(); media = null
             owner.engine?.release(this)
+            owner.capture.previewReleased(this)
         }
     }
 
@@ -231,6 +313,8 @@ class RelayReplayCapture(private val application: Application, fps: Int? = null)
         private var host = WeakReference<Activity>(null)
         private var resumed = false
         @Volatile private var destroyed = false
+        @Volatile var currentFps: Int? = null
+            private set
         private var generation = 0L
         private var bitmapBusy = false
         private var bitmapBytes = 0L
@@ -294,6 +378,7 @@ class RelayReplayCapture(private val application: Application, fps: Int? = null)
         }
 
         fun clear(reason: String = "cleared", cancelLeases: Boolean = true) {
+            currentFps = null
             val current = synchronized(lock) { generation++; buffer.clear(); format = null; this.reason = reason; if (cancelLeases) leases.toList() else emptyList() }
             current.forEach { it.owner.cancel(it) }
             codec.post { codec.removeCallbacks(drain); val currentEncoder = encoder; encoder = null; cadences.clear(); runCatching { currentEncoder?.close() } }
@@ -336,7 +421,7 @@ class RelayReplayCapture(private val application: Application, fps: Int? = null)
 
         private fun retireIfReady() {
             val settled = synchronized(lock) { destroyed && codecStopped && uploadsStopped && !bitmapBusy && leases.isEmpty() }
-            if (settled) synchronized(registry) { registry.entries.removeAll { it.value === this } }
+            if (settled) synchronized(registry) { registry.entries.removeAll { it.value === this }; bindWaiting() }
         }
 
         fun mux(lease: Lease, job: ReplayJob): RelayReplayMedia {
@@ -373,9 +458,10 @@ class RelayReplayCapture(private val application: Application, fps: Int? = null)
             val activity = host.get()
             if (!resumed || activity == null || !eligible(activity)) { clear("no-foreground-window", false); return }
             if ((activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) != 0) { clear("protected-content", false); return }
+            val view = activity.window.peekDecorView()
+            if (view == null || view.width <= 0 || view.height <= 0) { currentFps = null; return }
             signals()
-            val view = activity.window.peekDecorView() ?: return
-            if (view.width <= 0 || view.height <= 0) return
+            currentFps = fps ?: automatic.fps
             val scale = minOf(1.0, 720.0 / maxOf(view.width, view.height))
             val width = maxOf(2, ((view.width * scale).roundToInt() / 2) * 2)
             val height = maxOf(2, ((view.height * scale).roundToInt() / 2) * 2)
@@ -466,6 +552,21 @@ class RelayReplayCapture(private val application: Application, fps: Int? = null)
         private val main = Handler(Looper.getMainLooper())
         private data class Scope(val application: Application, val backend: String, val teamId: String, val appId: String)
         private val registry = mutableMapOf<Scope, Engine>()
+        private val waiting = mutableSetOf<Owner>()
+        private fun bindWaiting() {
+            waiting.removeAll { it.detached || it.capture.destroyed || !it.destination.captureEnabled }
+            if (registry.isNotEmpty()) return
+            val next = waiting.firstOrNull() ?: return
+            val engine = try { Engine(next.key.application, next.capture.fps) } catch (_: Exception) { return }
+            registry[next.key] = engine
+            val cohort = waiting.filter { it.key == next.key && it.capture.fps == next.capture.fps }
+            waiting.removeAll(cohort.toSet())
+            var attached = false
+            cohort.forEach { owner -> if (!owner.detached && !owner.capture.destroyed) {
+                owner.engine = engine; engine.addOwner(owner); attached = true; owner.observed.get()?.let(engine::observe)
+            } }
+            if (!attached) { engine.retiring = true; engine.destroy() }
+        }
         private val fallbackUploads by lazy { uploadExecutor() }
         private fun uploadExecutor(stopped: (() -> Unit)? = null) = object : ThreadPoolExecutor(1, 1, 30, TimeUnit.SECONDS, ArrayBlockingQueue<Runnable>(4), { task -> Thread(task, "RelayReplayUpload").apply { isDaemon = true } }) {
             override fun terminated() { stopped?.invoke() }

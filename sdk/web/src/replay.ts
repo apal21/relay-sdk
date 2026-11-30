@@ -4,13 +4,21 @@ import { muxMP4, validateAVC, type ReplaySample } from "./replay-mp4";
 import type { RelayReceipt, RelayReplayAttachment, RelayReplayLease, RelayReplayProvider } from "./types";
 
 export interface ReplayRecorderOptions { fps?: "auto" | number }
-export interface ReplayRecorder extends RelayReplayProvider {}
+export interface ReplayRecorder extends RelayReplayProvider {
+  /** Current capture target, absent while recording is unavailable or paused. */
+  readonly currentFPS: number | undefined;
+  preview(): Promise<ReplayPreview>;
+}
 type Scope = Parameters<RelayReplayProvider["attach"]>[0];
 interface Movie { video: Blob; width: number; height: number; durationMs: number; startedBeforeEventMs: number; endedBeforeEventMs: number }
+export type ReplayPreview = (Movie | { omitted: string }) & { release(): void };
 interface FrozenMovie extends Omit<Movie, "video"> { samples: ReplaySample[]; description: Uint8Array; endTimestamp: number }
 type Snapshot = Movie | FrozenMovie | { omitted: string };
 interface Owner { scope: Scope; leases: Map<string, Lease>; detached: boolean }
-interface Lease { owner: Owner; id: string; snapshot: Snapshot; bytes: number; expiresAt: number; timer: ReturnType<typeof setTimeout>; accepted: boolean; cancelled: boolean; controller?: AbortController }
+interface Retained { snapshot: Snapshot; bytes: number; expiresAt: number; timer: ReturnType<typeof setTimeout>; cancelled: boolean; controller?: AbortController }
+interface Lease extends Retained { owner: Owner; id: string; accepted: boolean }
+interface PreviewLease extends Retained { resolve(value: ReplayPreview): void; resolved: boolean }
+type Held = Lease | PreviewLease;
 const RING_BYTES = 2 * 1024 * 1024, TOTAL_BYTES = 8 * 1024 * 1024;
 let activeRecorder: object | undefined;
 
@@ -59,8 +67,9 @@ export function createReplayRecorder(options: ReplayRecorderOptions = {}): Repla
   let samples: ReplaySample[] = [], ringBytes = 0, leaseBytes = 0, width = 0, height = 0;
   let description: Uint8Array | undefined, needKey = true, lastKey = -Infinity;
   let reason = "empty", lastCompleted = 0, controllerAt = 0, captureCost = 0;
-  const owners = new Set<Owner>(), selectors = new Set<string>(), leases = new Set<Lease>(), queue: Lease[] = [];
+  const owners = new Set<Owner>(), selectors = new Set<string>(), leases = new Set<Held>(), queue: Held[] = [];
   let worker: Promise<void> | undefined;
+  let previewLease: PreviewLease | undefined;
   const clock = () => performance.now();
   const visible = () => typeof document !== "undefined" && document.visibilityState !== "hidden";
   const enabled = () => [...owners].some(owner => owner.scope.enabled && !owner.detached);
@@ -76,17 +85,19 @@ export function createReplayRecorder(options: ReplayRecorderOptions = {}): Repla
       samples = samples.slice(first); ringBytes = samples.reduce((sum, sample) => sum + sample.data.length, 0);
     }
   };
-  const dispose = (lease: Lease) => {
+  const dispose = (lease: Held) => {
     if (!leases.delete(lease)) return;
     clearTimeout(lease.timer);
-    if (lease.owner.leases.get(lease.id) === lease) lease.owner.leases.delete(lease.id);
+    if ("owner" in lease) { if (lease.owner.leases.get(lease.id) === lease) lease.owner.leases.delete(lease.id); }
+    else if (previewLease === lease) previewLease = undefined;
     leaseBytes -= lease.bytes; lease.snapshot = { omitted: "cancelled" };
     const index = queue.indexOf(lease); if (index >= 0) queue.splice(index, 1);
   };
-  const release = (lease: Lease) => {
+  const release = (lease: Held, reason = "cancelled") => {
     if (!leases.has(lease)) return;
     lease.cancelled = true; lease.controller?.abort();
-    if (lease.owner.leases.get(lease.id) === lease) lease.owner.leases.delete(lease.id);
+    if ("owner" in lease) { if (lease.owner.leases.get(lease.id) === lease) lease.owner.leases.delete(lease.id); }
+    else if (!lease.resolved) { lease.resolved = true; lease.resolve({ omitted: reason, release() {} }); }
     if (!lease.controller) dispose(lease);
   };
   const stop = (why: string) => {
@@ -105,12 +116,12 @@ export function createReplayRecorder(options: ReplayRecorderOptions = {}): Repla
       await new Promise<void>(resolve => setTimeout(resolve, 0));
       while (queue.length && !destroyed) {
         const lease = queue.shift()!;
-        if (!leases.has(lease) || lease.cancelled || lease.owner.detached) continue;
-        if (Date.now() >= lease.expiresAt) { release(lease); continue; }
+        if (!leases.has(lease) || lease.cancelled || ("owner" in lease && lease.owner.detached)) continue;
+        if (Date.now() >= lease.expiresAt) { release(lease, "expired"); continue; }
         const controller = new AbortController(); lease.controller = controller;
         const deadline = Math.min(lease.expiresAt, Date.now() + 30_000);
         const timer = setTimeout(() => controller.abort(), Math.max(0, deadline - Date.now()));
-        let delivered = false;
+        let delivered = false, retainedPreview = false;
         try {
           if ("samples" in lease.snapshot) {
             const frozen = lease.snapshot;
@@ -123,13 +134,23 @@ export function createReplayRecorder(options: ReplayRecorderOptions = {}): Repla
             const bytes = "video" in snapshot ? snapshot.video.size : 0;
             leaseBytes += bytes - lease.bytes; lease.bytes = bytes; lease.snapshot = snapshot;
           }
-          await deliver(lease.owner.scope, lease.id, lease.snapshot, controller.signal, deadline);
-          delivered = true;
+          if ("owner" in lease) {
+            await deliver(lease.owner.scope, lease.id, lease.snapshot, controller.signal, deadline);
+            delivered = true;
+          } else {
+            const valid = !lease.cancelled && !controller.signal.aborted && Date.now() < deadline;
+            const snapshot = valid ? lease.snapshot : { omitted: "expired" };
+            if (!lease.resolved) {
+              lease.resolved = true; retainedPreview = "video" in snapshot;
+              lease.resolve({ ...snapshot, release: () => release(lease) });
+            }
+          }
         } catch { /* Retain failed media for an explicit retry until its original expiry. */ }
         finally {
           clearTimeout(timer); delete lease.controller;
-          if (delivered || lease.cancelled || lease.owner.detached || destroyed) dispose(lease);
-          else lease.accepted = false;
+          if (delivered || lease.cancelled || destroyed || ("owner" in lease && lease.owner.detached)) dispose(lease);
+          else if ("owner" in lease) lease.accepted = false;
+          else if (!retainedPreview) { release(lease); }
         }
       }
     })().catch(() => {}).finally(() => { worker = undefined; if (queue.length && !destroyed) pump(); });
@@ -229,7 +250,36 @@ export function createReplayRecorder(options: ReplayRecorderOptions = {}): Repla
     for (const lease of [...leases]) release(lease);
     start();
   };
+  const freeze = (allowed: boolean, isRetry: boolean): { snapshot: Snapshot; bytes: number } => {
+    const now = Math.round(clock() * 1_000); evict(now);
+    let snapshot: Snapshot = { omitted: !allowed ? "disabled" : isRetry ? "retry-expired" : reason };
+    if (allowed && !isRetry && visible() && description && samples.length) {
+      try {
+        const end = Math.min(now, lastCompleted + Math.round(1_000_000 / fps));
+        const startedBeforeEventMs = Math.round((now - samples[0]!.timestamp) / 1_000), endedBeforeEventMs = Math.round((now - end) / 1_000);
+        if (end <= lastCompleted || startedBeforeEventMs <= endedBeforeEventMs) snapshot = { omitted: "empty" };
+        else if (ringBytes + leaseBytes + 2 * ringBytes + description.length + 16_384 > TOTAL_BYTES) snapshot = { omitted: "budget" };
+        else snapshot = { width, height, description, samples: samples.slice(), endTimestamp: end, durationMs: startedBeforeEventMs - endedBeforeEventMs, startedBeforeEventMs, endedBeforeEventMs };
+      } catch { snapshot = { omitted: "invalid-video" }; }
+    }
+    return { snapshot, bytes: "samples" in snapshot ? 2 * ringBytes + snapshot.description.length + 16_384 : 0 };
+  };
   return {
+    get currentFPS() { return !destroyed && running && visible() && enabled() ? fps : undefined; },
+    preview(): Promise<ReplayPreview> {
+      const omitted = (reason: string): ReplayPreview => ({ omitted: reason, release() {} });
+      if (destroyed) return Promise.resolve(omitted("destroyed"));
+      if (typeof document === "undefined") return Promise.resolve(omitted("unsupported"));
+      if (previewLease && Date.now() >= previewLease.expiresAt) release(previewLease, "expired");
+      if (previewLease || leases.size >= 4) return Promise.resolve(omitted("busy"));
+      try {
+        const frozen = freeze(enabled(), false);
+        return new Promise(resolve => {
+          const lease: PreviewLease = { ...frozen, resolve, resolved: false, cancelled: false, expiresAt: Date.now() + 60_000, timer: setTimeout(() => release(lease, "expired"), 60_000) };
+          previewLease = lease; leases.add(lease); leaseBytes += lease.bytes; queue.push(lease); pump();
+        });
+      } catch { return Promise.resolve(omitted("capture-failed")); }
+    },
     attach(input): RelayReplayAttachment {
       if (destroyed) throw new Error("Replay recorder has been destroyed.");
       const scope = { ...input, baseUrl: httpURL(input.baseUrl, true), privateSelectors: [...input.privateSelectors] };
@@ -251,20 +301,9 @@ export function createReplayRecorder(options: ReplayRecorderOptions = {}): Repla
           if (lease && !allowed && !("omitted" in lease.snapshot)) { release(lease); lease = undefined; }
           if (!lease) {
             if (destroyed || owner.detached || leases.size >= 4) return { accepted() {}, cancel() {} };
-            const now = Math.round(clock() * 1_000); evict(now);
-            let snapshot: Snapshot = { omitted: !allowed || !scope.enabled ? "disabled" : isRetry ? "retry-expired" : reason };
-            if (allowed && scope.enabled && !isRetry && visible() && description && samples.length) {
-              try {
-                const end = Math.min(now, lastCompleted + Math.round(1_000_000 / fps));
-                const startedBeforeEventMs = Math.round((now - samples[0]!.timestamp) / 1_000), endedBeforeEventMs = Math.round((now - end) / 1_000);
-                if (end <= lastCompleted || startedBeforeEventMs <= endedBeforeEventMs) snapshot = { omitted: "empty" };
-                else if (ringBytes + leaseBytes + 2 * ringBytes + description.length + 16_384 > TOTAL_BYTES) snapshot = { omitted: "budget" };
-                else snapshot = { width, height, description, samples: samples.slice(), endTimestamp: end, durationMs: startedBeforeEventMs - endedBeforeEventMs, startedBeforeEventMs, endedBeforeEventMs };
-              } catch { snapshot = { omitted: "invalid-video" }; }
-            }
-            const bytes = "samples" in snapshot ? 2 * ringBytes + snapshot.description.length + 16_384 : 0;
-            lease = { owner, id, snapshot, bytes, expiresAt: Date.now() + 60_000, accepted: false, cancelled: false, timer: setTimeout(() => { if (lease) release(lease); }, 60_000) };
-            owner.leases.set(id, lease); leases.add(lease); leaseBytes += bytes;
+            const frozen = freeze(allowed && scope.enabled, isRetry);
+            lease = { owner, id, ...frozen, expiresAt: Date.now() + 60_000, accepted: false, cancelled: false, timer: setTimeout(() => { if (lease) release(lease); }, 60_000) };
+            owner.leases.set(id, lease); leases.add(lease); leaseBytes += lease.bytes;
           }
           const retained = lease;
           return {

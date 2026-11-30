@@ -98,7 +98,7 @@ public final class RelayClient {
             guard try JSONEncoder().encode(envelope).count <= 128 * 1024 else { throw RelaySendError(.invalidData, "Submission exceeds 128 KiB.") }
             let token = UUID()
             let hasReplay = replay != nil
-            let task = Task<RelayReceipt, Error> { @MainActor [configuration, delivery] in
+            let task = Task<RelayReceipt, Error> { @MainActor [configuration, delivery, weak self] in
                 try Task.checkCancellation()
                 let form = try await form?.prepared(limits: configuration.uploadLimits)
                 try Task.checkCancellation()
@@ -115,8 +115,17 @@ public final class RelayClient {
                                              data: envelope.data, app: envelope.app, device: .object(device), context: envelope.context, screenshot: envelope.screenshot)
                 }
                 try Task.checkCancellation()
-                guard try JSONEncoder().encode(envelope).count <= 128 * 1024 else { throw RelaySendError(.invalidData, "Submission exceeds 128 KiB.") }
-                return try await delivery.submit(envelope, form: form)
+                let encoded = try JSONEncoder().encode(envelope)
+                guard encoded.count <= 128 * 1024 else { throw RelaySendError(.invalidData, "Submission exceeds 128 KiB.") }
+                if let onCollected = options.onCollected {
+                    var collected = Data("{\"submission\":".utf8); collected.append(encoded)
+                    if let form { collected.append(Data(",\"formData\":".utf8)); collected.append(try JSONEncoder().encode(form.collectedFields())) }
+                    collected.append(125)
+                    try? onCollected(String(decoding: collected, as: UTF8.self), envelope.screenshot?.data)
+                }
+                try Task.checkCancellation()
+                guard self?.destroyed == false else { throw RelaySendError(.destroyed, "This Relay client has been destroyed.") }
+                return try await delivery.submit(envelope, form: form, encodedEnvelope: encoded)
             }
             operations[token] = task
             defer { operations.removeValue(forKey: token) }

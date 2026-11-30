@@ -12,13 +12,19 @@ A client always sends to its configured team/relay. Reuse it for repeated sends;
 
 This source targets React Native `>=0.86.3 <0.87` with New Architecture and compatible React `^19.2.3`. Core minimums are iOS 15.1 and Android API 24; replay recording needs Android API 26+. The iOS toolchain for RN 0.86.3 requires Xcode 16.1+. Your host can require higher OS versions. Expo needs a development/production native build. Expo Go and Legacy Architecture are unsupported. Native bindings support only iOS and Android; React Native Windows/macOS are unsupported. Web targets use the separate web SDK, not this native package.
 
-Once the first npm release is published, install it in your app with:
+From your app folder, install the SDK:
 
 ```sh
-npm install @feedbackrelay/react-native
+npm install @feedbackrelay/react-native@0.1.0
 ```
 
-The package is not published yet. Until then, use Node.js 26/npm and the complete repository checkout to pack it. Packaging includes its shared native sources:
+For bare iOS, install pods using your app's normal CocoaPods command, then rebuild its native target. For Expo, run your normal prebuild/native build flow, such as `npx expo run:ios` or `npx expo run:android`. Reloading JavaScript alone cannot add a native module.
+
+The package includes shared Swift/Kotlin sources, resources and manifests. Do not also install the standalone native SDKs or link sibling source folders.
+
+### Local archive for contributors
+
+To test source changes before publishing another version, use Node.js 26/npm and a complete repository checkout to pack the SDK:
 
 ```sh
 cd "/path/to/relay-sdk/sdk/react-native"
@@ -33,11 +39,11 @@ cd "/path/to/your-react-native-app"
 npm install "/path/to/relay-sdk/sdk/react-native/feedbackrelay-react-native-0.1.0.tgz"
 ```
 
-For bare iOS, install pods using your app's normal CocoaPods command, then rebuild its native target. For Expo, run your normal prebuild/native build flow, such as `npx expo run:ios` or `npx expo run:android`. Reloading JavaScript alone cannot add a native module.
+Repack/reinstall after SDK changes and rebuild for native changes.
 
-The archive includes shared Swift/Kotlin sources, resources and manifests. Do not also install the standalone native SDKs or link sibling source folders. Repack/reinstall after SDK changes and rebuild for native changes.
+### Expo Web
 
-For Expo Web, install the matching web SDK too: `npm install @feedbackrelay/web` after publication. Before publication, pack `sdk/web` with `npm ci` and `npm pack`, then install its `feedbackrelay-web-0.1.0.tgz` in the same host. Keep native bindings out of the browser by adding two host files:
+For Expo Web, install the matching web SDK too: `npm install @feedbackrelay/web@0.1.0`. When testing local source changes, use the web guide's local archive steps instead. Keep native bindings out of the browser by adding two host files:
 
 ```ts
 // relay.ts — used by native targets
@@ -146,6 +152,33 @@ Connect `sendCancelable` and `cancelActiveSend` to your Send/Cancel controls; ca
 
 Retry only on the same client/relay with the saved input/files and ID; a new occurrence gets a new ID. Clear saved retries when replacing the client. A server may have accepted a request before cancellation or a lost response, so it must return the original receipt for that ID.
 
+## Inspect collected data
+
+The optional observer supplies collected JSON and an optional PNG URI before delivery. The URI is borrowed **only while the callback is running**. Copy it synchronously into your app's own cache before returning:
+
+```ts
+let collectedJSON: string | undefined;
+let collectedPNG: string | undefined;
+async function sendWithPreview(
+  input: unknown,
+  copyPNGToCache: (borrowedURI: string) => string,
+): Promise<void> {
+  try {
+    const receipt = await relay.send(input, {
+      onCollected: (json, borrowedPNG) => {
+        collectedJSON = json;
+        collectedPNG = borrowedPNG ? copyPNGToCache(borrowedPNG) : undefined;
+      },
+    });
+    // Show acceptance separately from the local preview.
+  } catch (error) { /* Keep the owned preview even when delivery failed. */ }
+}
+```
+
+`copyPNGToCache` is your host's synchronous file-copy function, returning its own file URI. It must copy, not return/move/delete the SDK file. An async copy or returned Promise does not extend the borrow. For an Expo host already using expo-file-system, use File.copySync here; File.copy is asynchronous. The SDK adds no file library. A web adapter instead receives a Blob from the web SDK and must use/revoke an object URL, not the native file-copy function. In a React component, store JSON/the owned URI with state setters so your Image rerenders; the variables above represent that host state. Display only the owned URI, and remove the previous host copy when replacing/closing it. Keep the callback short.
+
+The JSON string `{ submission, formData? }` contains normalized data/metadata and PNG/file descriptors, never SDK binary bytes/URIs or credentials; explicit input/context remain. No PNG URI is supplied when capture is absent or replay replaces it. Video uses the optional recorder's preview API. The callback runs once after collection/validation and before delivery; throws/rejected Promises are contained and not awaited. Omitting it adds no preview serialization/file copy or UI. A local preview does not confirm acceptance. See the [snapshot reference](https://github.com/apal21/relay-sdk/blob/main/sdk/CONTRACT.md#local-collection-observer).
+
 ## Failure behavior
 
 For quiet background reporting, use `void relay.send(error)`. The SDK observes an ignored send promise internally without showing UI or logging a failure. The original promise still rejects: use try/catch when awaiting it, and catch failures in any promise chain you create. Invalid client configuration or context updates still throw synchronously; handle those in your setup/action code. A bridge failure before ID assignment may have no submission ID.
@@ -162,9 +195,9 @@ Native capture returns a private temporary PNG URI to the SDK. JavaScript upload
 
 The host web adapter follows web capture/privacy behavior, including `data-relay-private`; it cannot collect native-only diagnostics. See the independent [web SDK guide](https://github.com/apal21/relay-sdk/blob/main/sdk/web/README.md).
 
-Capture failure, no foreground host or an expired capture budget sends without an image. Drawing cannot always be interrupted; late images are ignored. An image upload failure fails the send. For `screenshot-too-large`, your UI can offer a retry with capture disabled and the same submission ID.
+Capture failure, no foreground host or an expired capture budget sends without an image. Drawing cannot always be interrupted; late images are ignored. A PNG upload failure fails the send. For `screenshot-too-large`, your UI can offer a retry with capture disabled and the same submission ID.
 
-Device details are one-time snapshots such as OS/model, viewport, language, RAM and network hints. No persistent device ID, location, clipboard, logs or disk scan is collected. See the [field reference](https://github.com/apal21/relay-sdk/blob/main/sdk/CONTRACT.md#device-information-and-units) for exact readings and units.
+Device details are one-time snapshots such as OS/model, viewport, language, RAM and network hints. Native `batteryLevel` is a fraction from 0 to 1: multiply by 100 for a percentage, or display Unavailable when absent (including on some simulators/emulators). No persistent device ID, location, clipboard, logs or disk scan is collected. See the [field reference](https://github.com/apal21/relay-sdk/blob/main/sdk/CONTRACT.md#device-information-and-units) for exact readings and units.
 
 ## Local settings and service requests
 
@@ -200,7 +233,11 @@ const relay = createRelayClient({
 
 A replay client uses video instead of PNG; it never falls back to a screenshot. The event receipt does not wait for video export/upload. Media failures stay in the background and cannot turn an accepted event into a failure. Client/per-send `screenshot: false` also prohibits replay for that send.
 
-A recorder may be shared by clients using the same backend, team and app. `relay.destroy()` detaches one client; `recorder.destroy()` stops the shared recorder. Context updates do not clear video history. At a user identity boundary, cancel old-user work, call `recorder.clear()`, then replace or clear context and saved retries. Read the addon guide for installation, lifetime and resource limits.
+The optional addon recorder also exposes read-only `currentFPS`: `const selectedFPS = recorder.currentFPS`. It is the selected capture target, not measured throughput, and is undefined while inactive/backgrounded/unavailable. The core client has no FPS property or sampling timer.
+
+**Automatic FPS:** The addon follows the device's native controller: iOS and Android have different capture-cost, CPU, memory, battery and pressure thresholds. There is no JavaScript controller. Three healthy checks are needed per increase; Auto may stay at 1. See the [exact native rules](https://github.com/apal21/relay-sdk/blob/main/sdk/CONTRACT.md#automatic-fps-rules).
+
+A recorder may be shared by clients using the same backend, team and app. `relay.destroy()` detaches one client; `recorder.destroy()` stops the shared recorder. Context updates do not clear video history. At a user identity boundary, cancel old-user work, call `recorder.clear()`, then replace or clear context and saved retries. Read the addon guide for installation, lifetime, resource limits and its offline `preview()` API. That API returns a borrowed local clip for your own player before sending; it does not contact the service and is separate from `onCollected` JSON/PNG.
 
 ## Limits and data handling
 

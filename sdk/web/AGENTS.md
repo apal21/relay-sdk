@@ -6,7 +6,7 @@ Read the host instructions and [README.md](README.md). Keep the host's UI/framew
 
 Use Node.js 26/npm for this checkout's build and packaging commands; Node is a development tool, not a device/browser requirement.
 
-Install @feedbackrelay/web from npm once its first release exists; before publication, use the packed archive as described in README.md. `createRelayClient` requires appId/teamId/relayId/publishableKey; optional settings include baseUrl, app release, context, screenshot restriction, private selectors, local uploadLimits and replay. `send(input, options?)` returns a receipt Promise. Imports stay SSR-safe; sends need a browser. Core source/API floors are Chrome/Edge 93+, Firefox 92+ and Safari/iOS Safari 15.4+ (Object.hasOwn); do not claim old-browser certification or add polyfills. Plain HTML needs no JavaScript SDK.
+Install @feedbackrelay/web@0.1.0 from npm. Contributors can use the local archive steps in README.md to test source changes. `createRelayClient` requires appId/teamId/relayId/publishableKey; optional settings include baseUrl, app release, context, screenshot restriction, private selectors, local uploadLimits and replay. `send(input, options?)` returns a receipt Promise. Imports stay SSR-safe; sends need a browser. Core source/API floors are Chrome/Edge 93+, Firefox 92+ and Safari/iOS Safari 15.4+ (Object.hasOwn); do not claim old-browser certification or add polyfills. Plain HTML needs no JavaScript SDK.
 
 Browser FormData/File/Blob uploads real files. Empty files count; never remove caller parts silently. Snapshot without mutating the form. Native HTML uses hidden _relay_key; enhanced forms remove reserved fields before SDK send. No script is required for plain HTML, which returns JSON and adds no SDK diagnostics/capture.
 
@@ -35,6 +35,12 @@ Use AbortSignal for one send and destroy for final cleanup. Preserve lazy DOM ca
 
 Edit src/index.ts, data.ts, payload.ts, delivery.ts, metadata.ts or capture.ts as appropriate. Keep types and README examples aligned. Run typecheck, unit and package checks; capture/transport changes also need serial browser checks from the README. Verify the installed archive and preserve third-party notices. Report unavailable browsers honestly.
 
+## Local collection preview
+
+Use optional per-send `onCollected(json, png)` for local inspection before ticket/upload/event requests. Emit it once after collection/file preparation/PNG and validation. JSON remains `{submission, formData?}` with ordered text/file descriptors, no binary/SDK URI/key; explicit caller data/context remain. Supply the actual selected PNG separately, absent when no capture or replay is configured. Reuse capture, never recapture or change transport. Web uses `(json: string, png?: Blob)`; the immutable captured Blob can be retained. The host owns/revokes object URLs. Do not await returned Promises; contain rejections.
+
+Contain observer errors and recheck cancellation afterward. No observer means no extra preview serialization/copy. Supply it again for retries. The host owns local data/image UI and cleanup; no server echo or receipt is needed for a preview. Optional video uses recorder.preview separately, not this callback.
+
 ## Failure isolation
 
 Keep ignored send promises internally handled without changing await/catch rejection; do not create a second rejected promise or install global error listeners. Host-created chains/tasks still need their own catch. Invalid setup validation remains explicit. Add no error UI, console logging, automatic retries or blanket suppression of host errors.
@@ -54,11 +60,17 @@ The app owns all UI and file selection. Add no UI, global error interception, ge
 
 ## Optional replay
 
+Keep automatic-rate behavior and threshold changes aligned with the [automatic FPS rules](https://github.com/apal21/relay-sdk/blob/main/sdk/CONTRACT.md#automatic-fps-rules). Do not claim identical iOS/Android/web policies or equate the selected target with measured throughput.
+
 Use `import { createReplayRecorder } from '@feedbackrelay/web/replay'`, then pass `replay: createReplayRecorder({ fps: 'auto' })` at client initialization. Reuse one recorder for clients with the same base URL/team/app. FPS is auto 1–5 or fixed 1–10; invalid values fall back to auto. No backend configuration request, hosted form or HTML recording exists.
 
 Replay additionally needs Chrome/Edge 94+, desktop Firefox 130+ or Safari/iOS Safari 16.4+, HTTPS/localhost and an available H.264 encoder. Firefox Android replay is unsupported. These API floors are not runtime certification. Replay uses privacy-filtered canvas frames directly with WebCodecs H.264 and the restricted MP4 writer. It replaces PNG even when unsupported. Keep the ten-second/keyframe-aware/2 MiB ring, 720-pixel edge, 500 kbit/s target, 8 MiB retained budget, four 60-second leases and one 30-second upload job. Drop work rather than queue captures. Close frames/encoders and pause on hidden/pagehide; pageshow resumes with fresh history. No gestures/vitals are uploaded.
 
-Core communicates through small opaque attach/freeze/accepted/cancel/detach hooks. It catches media-hook failures, preserves its receipt and does not import encoders. Freeze retains samples; mux/upload happens only after durable event acceptance in a deferred worker. Ordinary send failure retains the same lease for retry; explicit abort/detach/clear/destroy/expiry cancels it. A stale retry never captures new history. Local screenshot false restricts replay too.
+Core communicates through small opaque attach/freeze/accepted/cancel/detach hooks. It catches media-hook failures, preserves its receipt and does not import encoders. Freeze retains samples; event-associated mux/upload follows durable acceptance in a deferred worker. Explicit local preview can mux before a send and never uploads. Ordinary send failure retains the same lease for retry; explicit abort/detach/clear/destroy/expiry cancels it. A stale retry never captures new history. Local screenshot false restricts replay too.
+
+The optional recorder's `preview()` exports local history without send/HTTP. It returns a Promise of either `{video: Blob,width,height,durationMs,startedBeforeEventMs,endedBeforeEventMs,release()}` or `{omitted,release()}`. Keep at most one pending/held preview using the existing worker/lease/byte limits. The host owns its player and object URL; revoke/drop old URLs/Blob references on replacement/clear/unload. SDK release cannot revoke a handed-out Blob. Keep the player private from later capture. Never create a fake receipt or require a server read for playback.
+
+Read-only recorder.currentFPS:number|undefined is the selected adaptive/fixed target, not measured throughput. Return undefined when inactive/hidden/unavailable/destroyed; add no SDK timer or uploaded field.
 
 Post media separately to `/replays` using protocolVersion 1 and the accepted submissionId, with video descriptor or omission reason. Only pending status plus a valid upload ticket permits storage upload. Never send the publishable key to storage. Complete with `{}` at `/replays/{id}/complete`. An initial ready/omitted/failed/expired handshake needs no upload. Completion succeeds only with the ticket's matching id and status ready; other completion replies are media failures retained for explicit retry within the original lease. Preserve bounded response reads and independent cancellation.
 

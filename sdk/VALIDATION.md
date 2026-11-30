@@ -1,28 +1,30 @@
 # Verification and size record
 
-Updated 30 November 2026. The current revision moves SDK options into the host app and adds optional ten-second replay modules. It removes the settings request. The version-2 event envelope and receipt stay unchanged; replay uses a separate version-1 media protocol.
+Updated 30 November 2026. The current revision adds local collection/media previews and a read-only selected-FPS getter. SDK configuration remains local. The version-2 event envelope and receipt stay unchanged; replay uses a separate version-1 media protocol.
 
-## Replay implementation: initial compilation checks
+## Current revision: verification scope
 
-This milestone is limited to compilation and package checks. New replay runtime, browser, simulator/emulator and physical-device checks are deferred. No completed replay recording, codec, playback, lifecycle, privacy or upload test is claimed here. Compilation alone cannot verify those behaviors.
+Builds and checks ran one platform at a time. The Swift consumer also ran three focused offline UI checks on one iPhone 17 Pro Simulator with iOS 26.5. These verified actual PNG display, playable local MP4 before Send, and automatic local video playback after a failed Send. Playback assertions require player readiness and advancing playback time, not just a visible player. The final run also checked the Auto FPS readout.
 
 Completed checks for this revision:
 
-| Target | Compilation/package check only |
+| Target | Completed checks |
 | --- | --- |
-| Web | SDK build/pack and isolated SSR-import/notices checks passed (12 archive files); replay/MP4/delivery test sources passed strict TypeScript compilation. No browser or unit tests executed |
-| iOS | `build-for-testing` succeeded for the SDK, optional `RelayReplay` product and test target on generic iOS Simulator arm64/x86_64; the separate Swift consumer's Release arm64 build also passed. All 55 defined SDK test cases compiled; no tests executed |
-| Android | Core/replay Release AARs, JVM-test Kotlin, the example's Android-test APK and the separate Kotlin consumer's Debug build compiled successfully. No JVM or instrumentation tests executed |
-| React Native | Core/replay archives passed TypeScript compilation/native staging; Codegen produced both platforms' bindings. Core/addon regression sources also passed strict TypeScript compilation. No JavaScript or bridge tests executed |
+| Web | 243 mocked unit regressions passed; strict SDK/test types, build/pack and isolated SSR-import/notices checks passed. Archive contains 12 files, without development files or source maps |
+| iOS | 65 SDK XCTest cases passed through the example test host on the Simulator. The separate Swift consumer passed the three focused UI cases above. No physical device used |
+| Android | 85 JVM tests passed without failures/skips. Core/replay Release AARs, the example's Android-test APK and the separate Kotlin consumer's Debug app compiled. Instrumentation cases were compiled, not executed |
+| React Native | 81 core and 22 addon JavaScript regressions passed with mocked native modules. Strict source/test types, independent archives/native staging and both platforms' Codegen passed |
 | Standalone web consumer | TypeScript and Vite production build passed; no browser execution |
-| Expo consumer | Fresh archives installed; host TypeScript, Android arm64 Debug assembly/Hermes production export, iOS arm64 Debug build for a generic Simulator and Expo Web production export passed. CocoaPods installed both SDK/replay pods from archives. No emulator, Simulator app or UI-test execution |
-| Local endpoint | Node syntax checks passed for `server.mjs`, `mp4.mjs` and `server.test.mjs`; the server and its tests were not run |
+| Expo consumer | Fresh archives installed; host TypeScript, Android arm64 Debug assembly/Hermes production export, iOS arm64 Debug build for a generic Simulator and Expo Web production export passed. CocoaPods includes the test-app-only Expo video player. No Expo app/UI runtime check in this pass |
+| Local endpoint | Separate fixture health check passed. Its implementation/protocol did not change in this follow-up; the HTTP suite was not rerun |
 
-Source review tightened recorder ownership, late callback cleanup, foreground frame scheduling and URL validation. Compilation confirms the code builds; these behaviors still need runtime tests.
+Regression coverage includes observer exceptions/cancellation, PNG ownership and absent capture, preview release/expiry, stale work, recorder replacement and selected-FPS access. Mocked and focused Simulator checks do not establish performance or correctness on every device. Full replay upload/playback, browser engines, physical devices, CPU/RAM/battery benchmarks and the remaining native lifecycle/UI matrix are deferred.
 
-The iOS manifest is `sdk/ios/Package.swift`; there is no repository-root Swift package. The native consumer resolves `../../sdk/ios`. The local package and consumer passed iOS Simulator compilation after this path change; no runtime test is implied.
+The iOS manifest is `sdk/ios/Package.swift`; there is no repository-root Swift package. The native consumer resolves `../../sdk/ios`. An isolated copy of the package-location fix passed package/test-source and consumer compilation before that fix was pushed.
 
-Current measurements follow. A paired final APK/IPA measurement for React Native is still unavailable. Older measurements and executed runtime checks are labeled historical below; none validate the new replay runtime. Tests, examples and development tools are excluded from app contents in these measurements.
+Apache-2.0 packaging checks passed: the web, React Native core and replay archives contain the full license (12, 33 and 26 files respectively). Web build and isolated imports passed again; both React Native packages rebuilt and packed. Native Android Release AARs include the license with unchanged compiled code. Both CocoaPods specifications passed Ruby syntax checks. Third-party license texts are unchanged. These packaging checks do not replace the device tests listed above.
+
+Current JavaScript measurements follow. Native final-app measurements below are the replay-introduction baseline, before the local-preview/FPS additions; they have not been remeasured. A paired final APK/IPA measurement for React Native is still unavailable. Tests, examples and development tools are excluded from runtime measurements.
 
 ## Distribution preparation
 
@@ -36,17 +38,17 @@ Minified, split ESM output. Measurements use Node.js 26.13.1 `gzipSync` at level
 
 | Module | Raw | gzip |
 | --- | ---: | ---: |
-| Base entry | 11,612 B | 4,585 B |
-| Shared runtime chunk | 10,680 B | 4,373 B |
-| Core total | 22,292 B | 8,958 B |
-| Optional replay increment | 15,030 B | 6,061 B |
+| Base entry | 12,266 B | 4,795 B |
+| Shared runtime chunk | 10,716 B | 4,386 B |
+| Core total | 22,982 B | 9,181 B |
+| Optional replay increment | 15,963 B | 6,355 B |
 | Lazy DOM renderer | 203,663 B | 47,810 B |
-| Core + renderer (PNG capture) | 225,955 B | 56,768 B |
-| Core + replay + renderer | 240,985 B | 62,829 B |
+| Core + renderer (PNG capture) | 226,645 B | 56,991 B |
+| Core + replay + renderer | 242,608 B | 63,346 B |
 
 The core entry contains no video encoder. Replay adds its optional module; PNG/replay capture loads the existing DOM renderer when needed. The shared chunk is counted once. These are shipped JavaScript bytes, not memory use or a native-app increase; the host bundler/compression can change the result. Package archive bytes are not app-size measurements.
 
-## Current native iOS final-app size
+## Native iOS final-app size: replay-introduction baseline
 
 Three matched minimal UIKit hosts used Xcode 27.2/device SDK 27.2, arm64, iOS 15, Release `-O`, dead stripping and unsigned output. Builds ran sequentially. Integration calls retained the SDK APIs; examples, tests and toolchains are not included in app contents.
 
@@ -63,7 +65,7 @@ Three matched minimal UIKit hosts used Xcode 27.2/device SDK 27.2, arm64, iOS 15
 
 ZIP uses deflate level 9 and is a local IPA-like proxy, **not an App Store download measurement**. App totals include resources; executable sizes show the code portion. These results apply to this host/toolchain, not every app.
 
-## Current native Android final-app size
+## Native Android final-app size: replay-introduction baseline
 
 Three matched minimal hosts used AGP 8.13.2, Kotlin 2.2, JDK 17, compile API 36 and minimum API 24. Release APKs used R8 shrinking and the same UI and permissions. Builds ran sequentially; examples, tests and build tools are not included in app contents.
 
@@ -85,9 +87,9 @@ Packaged JavaScript before Metro/Hermes, counting the exact runtime file list. M
 
 | Package portion | Runtime files | Raw | gzip |
 | --- | ---: | ---: | ---: |
-| Core | 7 | 39,770 B | 11,734 B |
-| Optional replay addon | 4 | 15,196 B | 4,452 B |
-| Both | 11 | 54,966 B | 16,186 B |
+| Core | 7 | 41,253 B | 12,045 B |
+| Optional replay addon | 4 | 18,646 B | 5,195 B |
+| Both | 11 | 59,899 B | 17,240 B |
 
 These figures cover JavaScript only. They exclude RN's native adapters/recorders and are **not** a final APK/IPA increase. A paired RN app measurement is not available. Its native code is shared with the native SDKs, but shared-code elimination and the host build prevent an exact result by adding the standalone measurements together.
 
@@ -168,6 +170,6 @@ Package archives, AARs, debug apps, runtime RAM and store downloads measure diff
 - Diagnostic inspection is bounded and incomplete; it cannot make arbitrary host code side-effect-free.
 - The local endpoint cannot certify production authorization, deduplication, storage policy, networking or abuse controls.
 
-Replay additionally needs tests for H.264 support, complete MP4 playback, rolling-window boundaries, resource caps, scope sharing, cleared history, same-ID retries and event-first failure isolation. Local file allowances must also be exercised after removing the settings request. These runtime checks have not been run for this revision.
+The current checks exercise buffer/resource rules and retry/failure isolation with unit regressions, plus focused offline H.264 playback on the iOS Simulator. Broader real-encoder/device coverage is still needed for capture protection, rotation/backgrounding, scope sharing, interrupted uploads, runtime reload and resource use under load. Unit tests and one Simulator do not replace that matrix.
 
 Historical results apply to the listed hosts and toolchains. The SDKs are licensed under the [Apache License 2.0](../LICENSE); third-party components retain their own licenses.

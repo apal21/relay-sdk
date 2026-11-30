@@ -16,7 +16,7 @@ These are declared source/API baselines, not certification that every listed ver
 
 RN packages declare `>=0.86.3 <0.87` and React `^19.2.3`. A host may require newer OS versions: the Expo 57.0.34 host used for builds requires iOS 16.4. Native builds use Xcode or JDK 17/Android SDK 36; this checkout's JavaScript build tools use Node.js 26/npm. Build-tool versions are separate from the device minimums above.
 
-Native SDKs use system frameworks; RN reuses the Swift/Kotlin collectors, and web loads its DOM renderer only for capture. Each guide covers installation, JSON/errors/files, retries, cancellation and checks. Registry releases are being prepared; the guides retain working local installation steps until those releases exist. The iOS source package lives in `sdk/ios`; its planned distribution repository will put the manifest at its root. Maintainers can follow the [distribution guide](DISTRIBUTION.md). The SDKs are licensed under the [Apache License 2.0](../LICENSE). Third-party components retain their own licenses.
+Native SDKs use system frameworks; RN reuses the Swift/Kotlin collectors, and web loads its DOM renderer only for capture. Each guide covers installation, JSON/errors/files, retries, cancellation and checks. Install web and React Native from npm; local archives remain available for contributors. Native Swift/Maven releases are not available yet, so use their source integration steps. The iOS source package lives in `sdk/ios`; its planned distribution repository will put the manifest at its root. Maintainers can follow the [distribution guide](DISTRIBUTION.md). The SDKs are licensed under the [Apache License 2.0](../LICENSE). Third-party components retain their own licenses.
 
 ## One send method
 
@@ -72,6 +72,7 @@ Sending normally needs `data` and, on Kotlin, a result callback. The remaining c
 | `options.context` | Replace stored context for this send only. Omit it to use the stored context. |
 | `options.screenshot` / native `screenshotEnabled` | Prohibit capture for this send without changing future sends. Omit it to inherit existing restrictions. |
 | `options.signal` | Web/RN cancellation through AbortSignal. Swift uses Task cancellation; Kotlin returns a RelayOperation with cancel(). |
+| `options.onCollected` | Optional callback receiving collected JSON and, when captured, the actual PNG separately. Use it for local data/image previews before delivery; it is not a receipt. |
 | Swift `from: UIWindow?` | Optional window for PNG capture/window diagnostics. Replay uses the recorder's selected window. |
 | Kotlin `activity: Activity?` | Optional screen for PNG capture/window diagnostics. Replay tracks the foreground host separately. |
 | Kotlin result `callback` | Required success/failure result without a coroutine dependency. It runs on the main thread. |
@@ -97,6 +98,8 @@ Install the replay module only when your app needs recent screen history:
 
 The recorder's tuning option is `fps`. Omit it for automatic mode (`"auto"` in JavaScript; `nil`/`null` in Swift/Kotlin). Swift can discover one foreground key window; use `setWindow(window)` for multiple scenes or a preferred window. Kotlin receives the host Application. These supply capture context without additional OS permission prompts.
 
+Read the optional recorder's `currentFPS` (`currentFps` in Kotlin) for its currently selected adaptive/fixed capture rate. This is a target, not measured encoded/delivered FPS. It is nil/undefined while inactive, backgrounded, unavailable or destroyed. Reading it adds no SDK sampling timer or upload; your app owns any label refresh.
+
 Pass the recorder through the local `replay` client option. Swift supplies it to `RelayClient`; Kotlin/web/RN include it in client configuration. Share one recorder among clients using the same backend, team, app and FPS policy. Only one recorder can capture at a time per native process or browser page; conflicting scopes/settings or a still-retiring recorder can omit video. Retiring one client must not destroy a recorder still used by another. Clear history on logout or when the host wants to discard it; destroy the recorder when no longer needed. Platform guides show setup and ownership.
 
 History is fixed at ten seconds. Automatic capture starts at one frame per second (fps) and adapts between 1 and 5 fps; fixed capture accepts 1–10 fps. Invalid rates, including zero, fall back to automatic mode. Zero never means off. Video is silent H.264 MP4, at most 720 pixels on its longest edge and 2 MiB per clip, targeting 500 kbit/s. Recording may yield a shorter clip or no clip. It adds no audio, gestures or SDK UI. Active recording has a separate CPU, memory and battery cost from one-shot device diagnostics.
@@ -107,15 +110,31 @@ A client/per-send screenshot prohibition also suppresses video. When a replay pr
 
 A replay retry keeps the original history for its submission ID. It never substitutes newer activity. The [replay contract](CONTRACT.md#optional-ten-second-replay) defines budgets, media status and server endpoints.
 
+Auto can remain at 1 FPS when capture cost or resource limits leave no room for a higher rate. See the [exact automatic FPS rules](CONTRACT.md#automatic-fps-rules) for thresholds, platform differences and timing; three healthy checks do not guarantee an increase at a fixed elapsed time.
+
+### Play a local preview before sending
+
+The optional recorder can export its current history without sending an event or contacting the Relay service. This is separate from `onCollected`, which supplies JSON plus an optional PNG, never video. Your app supplies the player. A preview can be unavailable while history starts, when recording is prohibited, or when the encoder/worker is unavailable.
+
+Only one local preview can be held at a time. It shares the recorder's existing lease, worker, byte and expiry limits; it does not create a second recorder. Native URLs/URIs are borrowed: copy the clip into your app's own cache before releasing it, and remove your copy when replacing/closing playback. In a browser, revoke the old object URL and drop the Blob when replacing it. Release the SDK preview promptly; `clear`, `destroy` and expiry can invalidate SDK-owned clips. Preview creates no receipt or automatic upload. A later send freezes that send's own event history.
+
 ## Submission flow
 
 1. Copy explicit data/context, collect available diagnostics and validate local options/files.
-2. For an ordinary client, capture a permitted app-only PNG. Capture failure or a five-second budget permits data without an image. If a PNG exists, obtain a ticket and upload it before submitting the event.
-3. For a replay client, freeze the available pre-event history instead of taking a PNG.
-4. Submit JSON or real multipart data directly to the configured relay URL.
+2. For an ordinary client, capture a permitted app-only PNG. Capture failure or a five-second budget permits data without an image. For a replay client, freeze pre-event history instead.
+3. If supplied, call `onCollected(json, screenshot)` once with the completed local snapshot and optional PNG, before any ticket, upload or event request.
+4. Upload any PNG through its ticket, then submit JSON or real multipart data to the configured relay URL.
 5. Validate the event receipt and, for replay, schedule the separate media follow-up without waiting for it. Return the same event receipt so your app can show the outcome.
 
 A PNG upload failure fails the submission; it is not silently dropped. For an oversized PNG, your app can offer a retry without capture. Replay media has different failure behavior: its best-effort follow-up never changes an accepted event. Neither path adds automatic event retries or a persistent queue.
+
+## Inspect collected data locally
+
+Pass `onCollected` in the send options to inspect the collected submission before delivery. Its first argument is an immutable JSON string containing `submission` (the version-2 envelope) and optional ordered `formData` text/file descriptors. The JSON includes only a PNG descriptor, not bytes, keys or internal file URIs; explicit app data/context remain unchanged.
+
+The optional second argument is the **actual PNG from that send's capture**, without another capture: Swift Data, a detached Kotlin ByteArray, a web Blob or a borrowed RN file URI. Swift/Kotlin/web values can be retained by your app. RN must synchronously copy its URI into host-owned storage before the callback returns; an asynchronous copy is too late. There is no PNG argument when capture is absent or replay is configured. Video uses the optional recorder's local preview API instead, never this callback.
+
+The callback runs once after successful collection/validation, before Relay delivery requests. A later delivery failure does not remove a host-owned preview. Invalid input or early cancellation may produce no callback. Observer errors are contained; web/RN do not await returned Promises. Omit the observer to avoid preview serialization/copies; the SDK adds no viewer. Clean up your own image/object URLs or files when replacing them. Only a receipt confirms acceptance. See the [types and ownership](CONTRACT.md#local-collection-observer) and platform examples.
 
 ## Failure behavior
 
@@ -139,7 +158,7 @@ Screenshots and replay frames may contain personal information. Native images ha
 
 For iOS replay, your app supplies explicit consent and a recording indication under [Apple guideline 2.5.14](https://developer.apple.com/app-store/review/guidelines/#software-requirements). The SDK adds no consent or recording UI. Keep the bundled privacy manifests, including the replay timing declaration.
 
-Device details are collected once per send from a fixed list, without a permission prompt or background monitoring. Optional replay separately samples local capture/resource signals while recording; it uploads no device-vitals timeline. Missing values remain absent. No persistent device IDs, user-assigned names, location, clipboard, disk scans, intercepted logs or network traffic are collected. See the [field reference](CONTRACT.md#device-information-and-units) for units and platform differences. Host apps still need accurate privacy disclosures.
+Device details are collected once per send from a fixed list, without a permission prompt or background monitoring. Native `batteryLevel` is a fraction from 0 to 1; multiply by 100 for a percentage and show Unavailable when absent. Simulator/emulator battery readings may be unavailable. Web intentionally omits battery data. Optional replay separately samples local capture/resource signals while recording; it uploads no device-vitals timeline. Missing values remain absent. No persistent device IDs, user-assigned names, location, clipboard, disk scans, intercepted logs or network traffic are collected. See the [field reference](CONTRACT.md#device-information-and-units) for units and platform differences. Host apps still need accurate privacy disclosures.
 
 Limits are 64 KiB each for exact JSON/context, 32 levels/10,000 values for exact JSON, 32 KiB for diagnostic output, 128 KiB for JSON metadata and 8 MiB for a captured PNG. Local file allowances protect the device; client checks are not an abuse boundary. Multipart structural guards remain 1,000 caller parts and 64 KiB field names/text values. Size limits use encoded UTF-8 bytes. The service must enforce its own validation, permissions and abuse controls.
 

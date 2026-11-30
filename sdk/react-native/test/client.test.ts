@@ -205,6 +205,79 @@ test('diagnostic or capture failure still permits a data-only submission', async
   assert.deepEqual(body.device, {}); assert.deepEqual(body.app, { id: configuration.appId }); assert.equal(body.screenshot, undefined);
 });
 
+test('local collection runs once before a failed screenshot ticket and excludes native file locations and credentials', async t => {
+  const m = mock(); let requests = 0; const summaries: string[] = [];
+  m.native.capture = async () => JSON.stringify({ uri: 'file:///private/sdk/screenshot.png', mimeType: 'image/png', width: 200, height: 100, byteSize: 1000 });
+  t.mock.method(globalThis, 'fetch', async () => { requests++; throw new Error('Server unavailable'); });
+  const relay = createClient(m.native, { ...configuration, screenshot: true, context: { screen: 'Checkout' } });
+  await assert.rejects(relay.send({ message: 'Prepared locally' }, { onCollected(json, uri) {
+    assert.equal(requests, 0); assert.equal(uri, 'file:///private/sdk/screenshot.png'); summaries.push(json);
+  } }), code('delivery'));
+  assert.equal(summaries.length, 1); assert.equal(requests, 1);
+  const collected = JSON.parse(summaries[0]);
+  assert.deepEqual(collected.submission.data, { message: 'Prepared locally' });
+  assert.deepEqual(collected.submission.context, { screen: 'Checkout' });
+  assert.deepEqual(collected.submission.device, { memoryTotalBytes: 1234 });
+  assert.deepEqual(collected.submission.screenshot, { mimeType: 'image/png', width: 200, height: 100, byteSize: 1000 });
+  assert.equal(collected.formData, undefined);
+  assert.ok(!summaries[0].includes('file:///')); assert.ok(!summaries[0].includes(configuration.publishableKey));
+  assert.equal(m.calls.at(-1)?.method, 'release');
+});
+
+test('local multipart collection preserves field order and inspected file metadata without URIs when capture fails', async t => {
+  const form = nativeFormData(t); const calls = network(t); const m = mock(); const summaries: string[] = [];
+  form.append('tag', 'one'); form.append('file', { uri: 'file:///cache/local.txt', name: 'local.txt', type: 'text/plain' });
+  form.append('tag', 'two'); form.append('photo', { uri: 'content://granted/photo', name: '雪.png', type: 'image/png' });
+  m.native.inspectFiles = async () => JSON.stringify({ attachments: [19, 70] });
+  m.native.capture = async () => { throw new Error('Protected content'); };
+  await createClient(m.native, { ...configuration, screenshot: true }).send(form, { onCollected(json, uri) {
+    assert.equal(calls.length, 0); assert.equal(uri, undefined); summaries.push(json);
+  } });
+  assert.equal(summaries.length, 1);
+  const collected = JSON.parse(summaries[0]);
+  assert.deepEqual(collected.formData, [
+    { name: 'tag', value: 'one' }, { name: 'file', file: { name: 'local.txt', mimeType: 'text/plain', byteSize: 19 } },
+    { name: 'tag', value: 'two' }, { name: 'photo', file: { name: '雪.png', mimeType: 'image/png', byteSize: 70 } },
+  ]);
+  assert.equal(collected.submission.data, undefined); assert.equal(collected.submission.screenshot, undefined);
+  assert.ok(!summaries[0].includes('file:///')); assert.ok(!summaries[0].includes('content://'));
+  assert.deepEqual(collected.submission, JSON.parse((calls[0].init.body as unknown as URIFormData).parts.at(-1)![1] as string));
+});
+
+test('local collection failures and unresolved observer promises cannot alter or delay event acceptance', async t => {
+  const calls = network(t); const m = mock();
+  m.native.capture = async () => JSON.stringify({ uri: 'file:///private/screenshot.png', mimeType: 'image/png', width: 200, height: 100, byteSize: 1000 });
+  const relay = createClient(m.native, { ...configuration, screenshot: true });
+  for (const onCollected of [() => { throw new Error('Observer failed'); }, () => Promise.reject(new Error('Observer rejected')), () => new Promise<void>(() => {})]) {
+    const receipt = await relay.send({ count: 1 }, { onCollected });
+    assert.equal(receipt.id, 'event-1');
+  }
+  await tick(); assert.equal(calls.length, 3); assert.equal(m.calls.filter(call => call.method === 'release').length, 3);
+  assert.ok(calls.every(call => call.url.endsWith('/uploads') && !String(call.init.body).includes('file:///')));
+});
+
+test('local collection can cancel or destroy its send before any request', async t => {
+  const calls = network(t);
+  for (const destroy of [false, true]) {
+    const m = mock(); const relay = createClient(m.native, configuration); const controller = new AbortController(); let collected = 0;
+    await assert.rejects(relay.send({}, { signal: controller.signal, onCollected() {
+      collected++; if (destroy) relay.destroy(); else controller.abort();
+    } }), code('cancelled'));
+    assert.equal(collected, 1); assert.equal(m.calls.at(-1)?.method, 'release');
+  }
+  assert.equal(calls.length, 0);
+});
+
+test('local collection is read once and is not emitted for rejected data or oversized final metadata', async t => {
+  const calls = network(t); const m = mock(); const relay = createClient(m.native, configuration); let reads = 0, collected = 0;
+  await relay.send({}, { get onCollected() { reads++; return (_json: string, uri?: string) => { assert.equal(uri, undefined); collected++; }; } });
+  assert.equal(reads, 1); assert.equal(collected, 1);
+  await assert.rejects(relay.send({ text: 'x'.repeat(65 * 1024) }, { onCollected() { collected++; } }), code('invalid-data'));
+  m.native.collect = async () => JSON.stringify({ app: { id: configuration.appId }, device: { text: 'x'.repeat(128 * 1024) } });
+  await assert.rejects(relay.send({}, { onCollected() { collected++; } }), code('invalid-data'));
+  assert.equal(collected, 1); assert.equal(calls.length, 1);
+});
+
 test('four active sends are bounded and cancellation releases each native operation', async t => {
   network(t); t.mock.method(globalThis, 'fetch', async (_url: unknown, init: RequestInit) => new Promise<Response>((_resolve, reject) => {
     init.signal!.addEventListener('abort', () => reject(new Error('Aborted')), { once: true });
@@ -295,7 +368,7 @@ test('reentrant destruction during context copying cannot restore retired identi
 
 test('invalid send options retain a usable generated submission ID', async t => {
   const calls = network(t); const relay = createClient(mock().native, configuration);
-  for (const options of [{ submissionId: 'bad' }, { screenshot: 'yes' }, { context: [] }, { signal: {} }]) {
+  for (const options of [{ submissionId: 'bad' }, { screenshot: 'yes' }, { context: [] }, { signal: {} }, { onCollected: true }]) {
     await assert.rejects(relay.send({}, options as never), code('invalid-options'));
   }
   assert.equal(calls.length, 0);

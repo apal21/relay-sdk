@@ -4,7 +4,7 @@ Read [README.md](README.md) and the host instructions. This optional package ext
 
 ## Public integration
 
-After the first npm release, install @feedbackrelay/react-native and @feedbackrelay/react-native-replay. Until then, build/install both archives as shown in README.md. Native sources and resources are already included; do not add standalone Swift/Kotlin packages to the same host.
+Install @feedbackrelay/react-native@0.1.0 and @feedbackrelay/react-native-replay@0.1.0 from npm. Contributors can build/install both archives as shown in README.md to test source changes. Native sources and resources are already included; do not add standalone Swift/Kotlin packages to the same host.
 
 Use Node.js 26/npm for this checkout's build and packaging commands; Node is a development tool, not a device/browser requirement.
 
@@ -16,11 +16,19 @@ History is up to ten seconds; startup/keyframes/budgets can shorten it. Apple gu
 
 ## Lifecycle and transport
 
-Opaque core hooks attach/freeze/accepted/cancel/detach must stay synchronous and cheap. Freeze pins existing compressed history before the event network request. Export/mux/upload starts only after the durable receipt. Never await media from core or change a successful event receipt because replay failed.
+Keep automatic-rate behavior and threshold changes aligned with the [automatic FPS rules](https://github.com/apal21/relay-sdk/blob/main/sdk/CONTRACT.md#automatic-fps-rules). Do not claim identical iOS/Android/web policies or equate the selected target with measured throughput.
+
+Opaque core hooks attach/freeze/accepted/cancel/detach must stay synchronous and cheap. Freeze pins existing compressed history before the event network request. Event-associated export/upload starts only after the durable receipt; an explicit local preview can mux/export before any send and never uploads. Never await media from core or change a successful event receipt because replay failed. The core onCollected observer carries JSON and an optional PNG (absent for replay); never put video bytes, URIs or status into it.
 
 Keep one actual media worker, at most 4 leases, 60-second frozen lifetime and 30-second jobs. Ordinary main/sidechannel failure retains the original clip for explicit same-ID retry; never retry automatically or capture new history on an unknown retry. Capture-disabled retries discard prior image use without renewing lease lifetime. Cancellation aborts work but holds the worker/file until the actual read/export settles. No Promise.race that starts replacement work while an old file reader still owns resources.
 
 Sidechannel: POST same relay URL + /replays, body {protocolVersion:1,submissionId,video:{mimeType:'video/mp4',byteSize,width,height,durationMs,startedBeforeEventMs,endedBeforeEventMs}} or omitted reason. Only pending+upload response permits binary multipart fields+file; storage has no key. Complete with POST /replays/{id}/complete body{}. Handle pending and terminal ready/omitted/failed/expired responses. No GET configuration or PNG fallback.
+
+Read-only currentFPS:number|undefined reads existing native selected-rate state, not measured/encoded/delivered throughput. Inactive/backgrounded/unavailable/destroyed or failed native reads yield undefined. Do not add a sampling timer/upload or bridge calls after destroy.
+
+## Offline local preview
+
+The concrete recorder exposes `preview(): Promise<ReplayPreview>`, with optional uri/omitted, byteSize/width/height/durationMs and idempotent release(). It never submits an event, invents a receipt or contacts the service. One pending/borrowed preview uses the existing worker, four lease slots, byte budgets and 60-second lifetime. Optional capture failures resolve omissions. Clear/destroy/runtime reload/expiry invalidate borrowed native URIs. Hosts copy before release with their existing file API; the SDK must not own player dependencies or delete the host copy. Preserve cleanup and stale-result handling when a preview is canceled/replaced. onCollected JSON remains binary-free; its separate optional PNG argument is absent for replay and never contains video.
 
 ## Native and packaging
 

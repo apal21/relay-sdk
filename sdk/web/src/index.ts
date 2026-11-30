@@ -1,6 +1,6 @@
 import { captureViewport } from "./capture";
 import { cloneContext, isPlainObject, prepareData } from "./data";
-import { createTransport } from "./delivery";
+import { createTransport, describeScreenshot } from "./delivery";
 import { RelaySendError } from "./errors";
 import { snapshotDevice } from "./metadata";
 import { utf8ByteSize } from "./payload";
@@ -17,6 +17,16 @@ function uuid(): string {
   bytes[6] = (bytes[6]! & 15) | 64; bytes[8] = (bytes[8]! & 63) | 128;
   const hex = Array.from(bytes, value => value.toString(16).padStart(2, "0")).join("");
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+function collectedJSON(report: RelaySubmission, multipart?: FormData): string {
+  const { screenshot: image, ...metadata } = report;
+  const submission = { ...metadata, ...(image ? { screenshot: describeScreenshot(image, report.submissionId) } : {}) };
+  const json = JSON.stringify(submission);
+  if (utf8ByteSize(json) > 128 * 1024) throw new TypeError("Relay submission exceeds 128 KiB. Reduce data or context.");
+  const fields = multipart ? Array.from(multipart, ([name, value]) => typeof value === "string" ? { name, value }
+    : { name, file: { name: value.name, mimeType: value.type, byteSize: value.size } }) : undefined;
+  return `{"submission":${json}${fields ? `,"formData":${JSON.stringify(fields)}` : ""}}`;
 }
 
 export function createRelayClient(options: RelayOptions): RelayClient {
@@ -74,7 +84,7 @@ export function createRelayClient(options: RelayOptions): RelayClient {
     try {
       if (arguments.length > 2) throw new TypeError("send accepts data and optional send options only.");
       if (!sendOptions || typeof sendOptions !== "object" || Array.isArray(sendOptions)) throw new TypeError("Send options must be an object.");
-      if (!isPlainObject(sendOptions) || Reflect.ownKeys(sendOptions).some(key => !["submissionId", "signal", "context", "screenshot"].includes(key as string))) throw new TypeError("Send options must be a plain object containing only submissionId, signal, context or screenshot.");
+      if (!isPlainObject(sendOptions) || Reflect.ownKeys(sendOptions).some(key => !["submissionId", "signal", "context", "screenshot", "onCollected"].includes(key as string))) throw new TypeError("Send options must be a plain object containing only submissionId, signal, context, screenshot or onCollected.");
       const requestedId = sendOptions.submissionId;
       if (requestedId !== undefined) {
         if (typeof requestedId !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(requestedId)) throw new TypeError("submissionId must be a UUID.");
@@ -84,6 +94,8 @@ export function createRelayClient(options: RelayOptions): RelayClient {
       if (typeof window === "undefined" || typeof document === "undefined") throw new TypeError("Relay sends require a browser.");
       const screenshot = sendOptions.screenshot;
       if (screenshot !== undefined && typeof screenshot !== "boolean") throw new TypeError("screenshot must be boolean.");
+      const onCollected = sendOptions.onCollected;
+      if (onCollected !== undefined && typeof onCollected !== "function") throw new TypeError("onCollected must be a function.");
       const screenshotAllowed = screenshotsEnabled && screenshot !== false;
       external = sendOptions.signal;
       if (external !== undefined && (!external || typeof external.aborted !== "boolean" || typeof external.addEventListener !== "function" || typeof external.removeEventListener !== "function")) throw new TypeError("signal must be an AbortSignal.");
@@ -120,7 +132,13 @@ export function createRelayClient(options: RelayOptions): RelayClient {
         const screenshot = await capture(current); check();
         if (screenshot) report.screenshot = screenshot;
       }
-      check(); code = "delivery";
+      check();
+      if (onCollected) {
+        const json = collectedJSON(report, multipart);
+        try { void Promise.resolve(onCollected(json, report.screenshot?.blob)).catch(() => {}); } catch {}
+        check();
+      }
+      code = "delivery";
       const receipt = await transport.submit(report, current.controller.signal, multipart);
       check();
       try { replayLease?.accepted(receipt); } catch {}

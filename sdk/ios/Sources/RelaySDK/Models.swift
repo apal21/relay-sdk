@@ -5,9 +5,11 @@ public struct RelaySendOptions: Sendable {
     public var submissionID: String?
     public var context: [String: JSONValue]?
     public var screenshotEnabled: Bool?
+    public var onCollected: (@MainActor @Sendable (String, Data?) throws -> Void)?
 
-    public init(submissionID: String? = nil, context: [String: JSONValue]? = nil, screenshotEnabled: Bool? = nil) {
-        self.submissionID = submissionID; self.context = context; self.screenshotEnabled = screenshotEnabled
+    public init(submissionID: String? = nil, context: [String: JSONValue]? = nil, screenshotEnabled: Bool? = nil,
+                onCollected: (@MainActor @Sendable (String, Data?) throws -> Void)? = nil) {
+        self.submissionID = submissionID; self.context = context; self.screenshotEnabled = screenshotEnabled; self.onCollected = onCollected
     }
 }
 

@@ -1,6 +1,6 @@
 # Distributing Relay SDKs
 
-This guide is for maintainers. Package preparation builds files locally; it does not publish them. The first registry releases and the Swift distribution repository still need to be created.
+This guide is for maintainers. Web and React Native use npm; native Swift and Maven releases are separate and are not available yet. Package preparation builds files locally; it does not publish them.
 
 Keep `relay-sdk` as the source of truth. Edit Swift/Kotlin there, including the sources staged into the React Native packages. Publishing tools add no SDK runtime dependencies.
 
@@ -24,10 +24,10 @@ React Native needs only its npm packages, pods and a native rebuild. Its native 
 ### npm
 
 1. Sign in to npm and enable two-factor authentication.
-2. Create the `feedbackrelay` npm organization, or obtain publish access if someone on your team already owns it. Being logged in does not grant access to that scope.
+2. Obtain publish access to the `feedbackrelay` npm organization. When setting up a different scope, create that organization first. Being logged in does not grant access to a scope.
 3. Check your terminal login with `npm whoami`.
 
-The first release can be published interactively after the packages are reviewed. Later releases can use [npm trusted publishing](https://docs.npmjs.com/trusted-publishers) through GitHub Actions instead of a stored npm token.
+Manual publication requires npm's authentication challenge. [npm trusted publishing](https://docs.npmjs.com/trusted-publishers) lets GitHub Actions publish without a stored npm token after each package's trusted publisher is configured.
 
 ### Maven Central
 
@@ -117,11 +117,11 @@ Before using downloaded npm archives, open their `release.json` and confirm the 
 shasum -a 256 -c SHA256SUMS
 ```
 
-Run first publications from these reviewed files. Signed Android Central bundles still require the separate signing step above.
+Publish from these reviewed files. Signed Android Central bundles still require the separate signing step above.
 
-## 4. Publish the first npm release
+## 4. Publish npm packages
 
-Only run these commands when the organization exists, the intended release is reviewed, and you are ready to make it public. `npm publish` uploads immediately.
+Only run these commands when you have scope access, the intended release is reviewed, and its version is not already published. `npm publish` uploads immediately. For a new release, update every package/SDK version and use its matching archive filenames below; the example uses `0.1.0`.
 
 Use the exact prepared archives. Set `relayReleaseDir` to their parent folder if you downloaded them from the workflow rather than preparing locally:
 
@@ -134,11 +134,11 @@ npm publish "$relayReleaseDir/npm/feedbackrelay-react-native-replay-0.1.0.tgz" -
 
 Approve the requested npm two-factor challenges. Publish the React Native core before its addon, because the addon requires the core package.
 
-After publication, confirm the versions on npm and install them in an app outside this checkout. Then replace the platform guides' “not published yet” instructions with the released installation path. The local archive steps remain useful for contributors.
+After publication, confirm each version on npm and install it in an app outside this checkout. Verify that the lockfile resolves the SDK from `https://registry.npmjs.org/`, not a local archive or source link. The local archive steps remain useful for contributors.
 
-### Later npm releases through GitHub Actions
+### npm releases through GitHub Actions
 
-After the packages exist, add this trusted publisher in each package's npm settings:
+For each existing package, add this trusted publisher in its npm settings:
 
 | Setting | Value |
 | --- | --- |
@@ -158,7 +158,7 @@ For Android, upload the signed ZIP in Central Portal. Review Central's validatio
 
 ## Browser CDN use
 
-After the web npm package is public, [jsDelivr](https://www.jsdelivr.com/documentation) can serve its existing ES modules directly. For version `0.1.0`, the module URL will be:
+[jsDelivr](https://www.jsdelivr.com/documentation) can serve the web package's existing ES modules directly from npm. For version `0.1.0`, the module URL is:
 
 ```text
 https://cdn.jsdelivr.net/npm/@feedbackrelay/web@0.1.0/dist/index.js

@@ -4,13 +4,13 @@ Small SDKs for sending app data and diagnostics directly to a compatible Relay A
 
 Call `send` with JSON, errors, custom objects or multipart form data. JSON stays exact; errors and non-JSON objects become size-limited diagnostic summaries. Forms can include real files. Optional screenshots and inexpensive device details accompany SDK submissions.
 
-An optional replay module can attach up to the preceding ten seconds as a silent video. It adds no controls, gestures or audio recording. The core SDK works without this module.
+An optional replay module can attach up to the preceding ten seconds as a silent video. It can also prepare a local playable preview before sending, without contacting the service. Your app owns playback. The module adds no controls, gestures or audio recording; the core SDK works without it.
 
 A [plain HTML form](sdk/web/README.md#plain-html-without-javascript) can post directly without installing a package or adding a script.
 
 ## Start here
 
-Follow your platform's installation guide. Registry releases are being prepared; until a release is published, install from a local checkout:
+Follow your platform's installation guide. Web and React Native use npm. Native iOS and Android still use a source checkout until their separate releases are available. Clone the repository for native integration or SDK development:
 
 ```sh
 git clone https://github.com/apal21/relay-sdk.git
@@ -33,14 +33,14 @@ Choose your integration guide:
 | React Native | RN 0.86.3 New Architecture; iOS 15.1+/API 24+ | Same RN requirements; Android recording requires API 26+ | [React Native](sdk/react-native/README.md) |
 | Web | Chrome/Edge 93+, Firefox 92+, Safari/iOS Safari 15.4+ | Chrome/Edge 94+, desktop Firefox 130+, Safari/iOS Safari 16.4+ with H.264 support | [TypeScript / HTML](sdk/web/README.md) |
 
-See the [compatibility details](sdk/README.md#choose-a-platform) for host/build requirements and unsupported environments. These are source/API minimums; new replay runtime checks remain deferred. Firefox Android replay and Expo Go/React Native Legacy Architecture are unsupported. Plain HTML submission needs no SDK or JavaScript.
+See the [compatibility details](sdk/README.md#choose-a-platform) for host/build requirements and unsupported environments. These are source/API minimums; replay runtime coverage is still limited, as recorded in the verification guide. Firefox Android replay and Expo Go/React Native Legacy Architecture are unsupported. Plain HTML submission needs no SDK or JavaScript.
 
 Each integration follows the same steps:
 
 1. Install the package in your app.
 2. Create a client with your team ID, relay ID and publishable key. The default API address is `https://api.feedbackrelay.app`; set `baseUrl` for another compatible service.
 3. Call `send(data)` from your own action. Optional screenshot/file settings stay in your app; there is no settings request, diagnostic flag or converter. Each client sends to its configured relay; create separate clients for separate destinations.
-4. Await the receipt and show success or failure in your app. Retry a failed submission only when requested, using its original input and submission ID.
+4. Await the receipt and show success or failure in your app. An optional per-send `onCollected(json, screenshot)` callback lets your app inspect collected data and the captured PNG before delivery, even when the network later fails. A preview is not proof of acceptance. Retry only when requested, using the original input and submission ID.
 5. Destroy the client when retiring its owner.
 
 SDK options belong to your app. The service still validates credentials and enforces its own limits when accepting data. The SDK installs no UI, global error interception or persistent queue.
@@ -60,4 +60,4 @@ Use the [test-app guide](test-apps/README.md) to run one platform at a time. Its
 
 React Native packages the shared Swift and Kotlin sources. Edit those sources under `sdk/ios` and `sdk/android`, not generated package copies. Tests, examples and build tools do not ship as SDK runtime code.
 
-The packages are not published to registries yet. The iOS source package lives in `sdk/ios`; its planned distribution repository will expose that package at the repository root. The SDKs, examples and documentation in this repository are licensed under the [Apache License 2.0](LICENSE). Third-party components retain their own licenses.
+Web and React Native packages use npm. Native Swift and Maven releases are not available yet. The iOS source package lives in `sdk/ios`; its planned distribution repository will expose that package at the repository root. The SDKs, examples and documentation in this repository are licensed under the [Apache License 2.0](LICENSE). Third-party components retain their own licenses.

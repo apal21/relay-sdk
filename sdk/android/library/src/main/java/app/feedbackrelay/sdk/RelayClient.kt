@@ -11,6 +11,7 @@ import java.util.Locale
 import java.util.TimeZone
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
+import org.json.JSONObject
 
 /** Sends developer-supplied data. It never presents UI or installs automatic triggers. */
 class RelayClient(private val application: Application, configuration: RelayConfiguration) {
@@ -24,6 +25,7 @@ class RelayClient(private val application: Application, configuration: RelayConf
         var cancelNetwork: (() -> Unit)? = null
         var capture: RelayCapture? = null
         var replay: RelayReplayLease? = null
+        var onCollected: ((String, ByteArray?) -> Unit)? = null
     }
     private val configuration = configuration.copy(context = emptyMap())
     private val main = Handler(Looper.getMainLooper())
@@ -74,6 +76,7 @@ class RelayClient(private val application: Application, configuration: RelayConf
                         callback: (Result<RelayReceipt>) -> Unit, data: () -> Input): RelayOperation {
         val id = options.submissionId ?: UUID.randomUUID().toString()
         val current = Pending(id, activity, callback)
+        current.onCollected = options.onCollected
         current.operation = RelayOperation(id) { onMain { finish(current, failure(current, "cancelled", "Submission was cancelled.")) } }
         val invalidOptions = !UUID_PATTERN.matches(id)
         val error = synchronized(lock) {
@@ -156,7 +159,23 @@ class RelayClient(private val application: Application, configuration: RelayConf
         if ((envelope.screenshot?.byteSize ?: 0) > 8 * 1024 * 1024) {
             finish(current, failure(current, "screenshot-too-large", RelayDelivery.OVERSIZED_SCREENSHOT)); return
         }
-        val cancel = sender.submit(envelope) { result -> onMain {
+        val observer = current.onCollected; current.onCollected = null
+        var metadata: JSONObject? = null
+        if (observer != null) {
+            val preview = try {
+                envelope.toJson().also { metadata = it }.let { value ->
+                    require(JsonSnapshot.utf8(value.toString()).size <= 128 * 1024)
+                    envelope.collectedJson(value)
+                }
+            } catch (_: Exception) {
+                finish(current, failure(current, "invalid-data", "Submission exceeds its limits or contains invalid data.")); return
+            }
+            val png = try { envelope.screenshot?.data } catch (_: Exception) { null } catch (_: OutOfMemoryError) { null }
+            runCatching { observer(preview, png) }
+            if (current.terminal.get()) return
+            if (destroyed) { finish(current, failure(current, "cancelled", "Submission was cancelled because RelayClient was destroyed.")); return }
+        }
+        val cancel = sender.submit(envelope, metadata) { result -> onMain {
             if (current.terminal.get()) return@onMain
             current.cancelNetwork = null
             finish(current, if (destroyed) failure(current, "cancelled", "Submission was cancelled because RelayClient was destroyed.")
@@ -174,6 +193,7 @@ class RelayClient(private val application: Application, configuration: RelayConf
         current.capture = null
         current.envelope?.screenshot?.clear(); current.envelope?.multipart?.clear(); current.envelope = null; current.source.clear()
         current.operation.release()
+        current.onCollected = null
         val callback = current.callback; current.callback = null
         val outcome = if (destroyed && wasActive) failure(current, "cancelled", "Submission was cancelled because RelayClient was destroyed.") else result
         val lease = current.replay; current.replay = null

@@ -19,6 +19,13 @@ export class TransportError extends Error {
   constructor(readonly code: 'delivery' | 'screenshot-too-large', message: string) { super(message); }
 }
 
+export function screenshotDescriptor(image: Screenshot | undefined): Omit<Screenshot, 'uri'> | undefined {
+  if (!image) return undefined;
+  if (!Number.isSafeInteger(image.byteSize) || image.byteSize <= 0 || image.mimeType !== 'image/png' || !Number.isSafeInteger(image.width) || image.width <= 0 || !Number.isSafeInteger(image.height) || image.height <= 0 || !image.uri.startsWith('file://')) throw new Error('Invalid native screenshot.');
+  if (image.byteSize > 8 * 1024 * 1024) throw new TransportError('screenshot-too-large', 'Screenshot exceeds 8 MiB. Retry with screenshot: false and the same submissionId.');
+  return { mimeType: image.mimeType, width: image.width, height: image.height, byteSize: image.byteSize };
+}
+
 export function httpURL(value: string, base = false): string {
   const url = new URL(value);
   if (!/^https?:\/\//i.test(value) || !/^https?:$/.test(url.protocol) || !url.hostname || url.username || url.password || url.href.includes('#') || (base && url.href.includes('?'))) {
@@ -70,11 +77,8 @@ export async function deliver(endpoint: string, key: string, envelope: Envelope,
   };
   try {
     let uploadId: string | undefined;
-    let screenshot: Omit<Screenshot, 'uri'> | undefined;
+    const screenshot = screenshotDescriptor(image);
     if (image) {
-      if (!Number.isSafeInteger(image.byteSize) || image.byteSize <= 0 || image.mimeType !== 'image/png' || !Number.isSafeInteger(image.width) || image.width <= 0 || !Number.isSafeInteger(image.height) || image.height <= 0 || !image.uri.startsWith('file://')) throw new Error('Invalid native screenshot.');
-      if (image.byteSize > 8 * 1024 * 1024) throw new TransportError('screenshot-too-large', 'Screenshot exceeds 8 MiB. Retry with screenshot: false and the same submissionId.');
-      screenshot = { mimeType: image.mimeType, width: image.width, height: image.height, byteSize: image.byteSize };
       const ticket = await json('uploads', { submissionId: envelope.submissionId, screenshot });
       const existing = receipt(ticket);
       if (existing) return existing;

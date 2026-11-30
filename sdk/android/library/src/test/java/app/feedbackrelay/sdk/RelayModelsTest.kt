@@ -11,6 +11,7 @@ class RelayModelsTest {
         val configuration = RelayConfiguration("team", "relay", "key")
         assertEquals(RelayUploadLimits(10, 3 * 1024 * 1024L, 3 * 1024 * 1024L), configuration.uploadLimits)
         assertNull(configuration.replay)
+        assertNull(RelaySendOptions().onCollected)
         for (limits in listOf(RelayUploadLimits(0, 0, 0), RelayUploadLimits(11, 8 * 1024 * 1024L, 16 * 1024 * 1024L),
             RelayUploadLimits(9_007_199_254_740_991L, 9_007_199_254_740_991L, 9_007_199_254_740_991L))) {
             assertEquals(limits, configuration.copy(uploadLimits = limits).uploadLimits)
@@ -222,6 +223,38 @@ class RelayModelsTest {
         val json = RelayEnvelope("id", "2026-01-01T00:00:00Z", "data", null, RelayApp("app.test", null, null), RelaySdk(), emptyMap(), emptyMap(), null).toJson()
         assertTrue(json.has("data"))
         assertTrue(json.isNull("data"))
+    }
+
+    @Test fun collectedPreviewPreservesUnicodeAndOrderedFieldsWithoutBinaryData() {
+        val text = "high:\uD800 low:\uDFFF pair:🙂"
+        val envelope = RelayEnvelope("id", "2026-01-01T00:00:00Z", "data", text,
+            RelayApp("app.test", null, null), RelaySdk(), mapOf("os" to "Android"), mapOf("screen" to "checkout"), RelayScreenshot(byteArrayOf(1, 2, 3), 2, 3))
+        val preview = envelope.collectedJson(envelope.toJson())
+        assertTrue(Charsets.UTF_8.newEncoder().canEncode(preview))
+        assertTrue(preview.contains("\\ud800")); assertTrue(preview.contains("🙂"))
+        val report = JSONObject(preview).getJSONObject("submission")
+        assertEquals(text, report.getString("data"))
+        assertEquals(3, report.getJSONObject("screenshot").getInt("byteSize"))
+        assertEquals(4, report.getJSONObject("screenshot").length())
+        assertFalse(JSONObject(preview).has("formData"))
+
+        val secretBytes = "attachment-bytes-not-json".toByteArray()
+        val form = envelope.copy(data = null, screenshot = null, multipart = RelayMultipart(listOf(
+            RelayPart.Text("tag", "one"), RelayPart.Text("tag", "two"),
+            RelayPart.Binary("attachment", "explicit\\name.txt", "text/plain", RelaySource.Bytes(secretBytes)),
+        ), prepared = true))
+        val formPreview = form.collectedJson(form.toJson())
+        val value = JSONObject(formPreview)
+        assertFalse(value.getJSONObject("submission").has("data"))
+        assertFalse(value.getJSONObject("submission").has("screenshot"))
+        val fields = value.getJSONArray("formData")
+        assertEquals(3, fields.length())
+        assertEquals("tag", fields.getJSONObject(0).getString("name")); assertEquals("one", fields.getJSONObject(0).getString("value"))
+        assertEquals("tag", fields.getJSONObject(1).getString("name")); assertEquals("two", fields.getJSONObject(1).getString("value"))
+        val file = fields.getJSONObject(2).getJSONObject("file")
+        assertEquals("explicit\\name.txt", file.getString("name"))
+        assertEquals("text/plain", file.getString("mimeType")); assertEquals(secretBytes.size, file.getInt("byteSize"))
+        assertEquals(3, file.length()); assertFalse(formPreview.contains(String(secretBytes)))
     }
 
     @Test fun screenshotDetachesInputAndGetterAndCanEraseBytes() {

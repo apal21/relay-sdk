@@ -10,6 +10,12 @@ RCT_EXPORT_MODULE(RelayReplay)
   if ([NSThread isMainThread]) work(); else dispatch_sync(dispatch_get_main_queue(), work);
   return value;
 }
+- (NSNumber *)getCurrentFPS:(NSString *)identifier {
+  __block double value = 0;
+  void (^work)(void) = ^{ value = [self->_bridge getCurrentFPS:identifier]; };
+  if ([NSThread isMainThread]) work(); else dispatch_sync(dispatch_get_main_queue(), work);
+  return @(value);
+}
 - (NSString *)attach:(NSString *)json {
   __block NSString *value = @"";
   void (^work)(void) = ^{ value = [self->_bridge attach:json]; };
@@ -19,6 +25,12 @@ RCT_EXPORT_MODULE(RelayReplay)
 - (NSString *)freeze:(NSString *)json {
   __block NSString *value = @"";
   void (^work)(void) = ^{ value = [self->_bridge freeze:json]; };
+  if ([NSThread isMainThread]) work(); else dispatch_sync(dispatch_get_main_queue(), work);
+  return value;
+}
+- (NSString *)preview:(NSString *)json {
+  __block NSString *value = @"";
+  void (^work)(void) = ^{ value = [self->_bridge preview:json]; };
   if ([NSThread isMainThread]) work(); else dispatch_sync(dispatch_get_main_queue(), work);
   return value;
 }

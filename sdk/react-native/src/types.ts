@@ -30,6 +30,8 @@ export interface RelaySendOptions {
   context?: RelayContext;
   /** False disables capture; true cannot override the client's prohibition. */
   screenshot?: boolean;
+  /** JSON excludes attachments and local file URIs. Copy screenshotUri synchronously before this callback returns. */
+  onCollected?: (json: string, screenshotUri?: string) => void | Promise<void>;
 }
 export interface RelayReceipt { id: string; submissionId: string; receivedAt: string }
 export type RelayErrorCode = 'invalid-data' | 'invalid-options' | 'busy' | 'cancelled' | 'destroyed' | 'delivery' | 'screenshot-too-large';

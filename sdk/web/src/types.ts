@@ -102,6 +102,8 @@ export interface SendOptions {
   /** Replaces the client context for this send. */
   context?: RelayContext;
   screenshot?: boolean;
+  /** Local metadata and optional captured PNG before delivery. JSON excludes binary contents. */
+  onCollected?: (json: string, screenshot?: Blob) => void | Promise<void>;
 }
 
 export interface RelayClient {

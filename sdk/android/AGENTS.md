@@ -28,7 +28,15 @@ Save original input/context/files and ID for manual retry on the same client. Ne
 
 Collect diagnostics best effort. Honor FLAG_SECURE before/after capture. Preserve the five-second capture budget and actual bitmap resource gate: cancelling a callback does not release a still-running PixelCopy/PNG allocation. Contain ordinary operational/callback failures in the existing result path; never fabricate a successful receipt. Invalid configuration/context remains explicit. Add no logs, error UI or automatic retries.
 
+## Local collection preview
+
+Use optional per-send `onCollected(json, png)` for local inspection before ticket/upload/event requests. Emit it once after collection/file preparation/PNG and validation. JSON remains `{submission, formData?}` with ordered text/file descriptors, no binary/SDK URI/key; explicit caller data/context remain. Supply the actual selected PNG separately, absent when no capture or replay is configured. Reuse capture, never recapture or change transport. Kotlin uses `(String, ByteArray?) -> Unit` on main. Detach/copy the PNG only when an observer is present; host mutation must not alter transport bytes.
+
+Contain observer errors and recheck cancellation afterward. No observer means no extra preview serialization/copy. Supply it again for retries. The host owns local data/image UI and cleanup; no server echo or receipt is needed for a preview. Optional video uses recorder.preview separately, not this callback.
+
 ## Optional replay
+
+Keep automatic-rate behavior and threshold changes aligned with the [automatic FPS rules](https://github.com/apal21/relay-sdk/blob/main/sdk/CONTRACT.md#automatic-fps-rules). Do not claim identical iOS/Android/web policies or equate the selected target with measured throughput.
 
 The separate `replay` module, package `app.feedbackrelay.replay`, depends on core. It installs on API 24 but records only on API 26+. `RelayReplayRecorder(application, fps = null)` implements the tiny core provider interface. Null or invalid fps uses automatic 1–5 FPS; valid fixed fps is 1–10. History is fixed at ten seconds. Public `clear()` erases owned history/media/jobs; `destroy()` also releases resources permanently.
 
@@ -41,6 +49,12 @@ Share recording only within the same Application/backend/team/app identity and F
 Context changes alone do not erase shared recording. At logout, the host cancels old-user work, calls `recorder.clear()`, clears identity context and discards saved retries.
 
 React Native stages `RelayReplayCapture.kt`, `ReplayEncoder.kt`, `ReplayBuffer.kt` and core `RelayReplayProvider.kt`; keep those independent of the native HTTP facade. `RelayReplayRecorder.kt` and `ReplayDelivery.kt` provide Kotlin-side media delivery.
+
+Read-only recorder.currentFps:Int? exposes the existing selected capture target, not measured/encoded/delivered FPS. Return null when inactive/backgrounded/unavailable/destroyed; add no sampling timer or uploaded field.
+
+## Offline local preview
+
+The optional recorder's `observe(activity)` binds a currently foreground Activity; call it from the host's onResume so preview does not require a first send. `preview(callback: (RelayReplayMedia) -> Unit): AutoCloseable` exports current history without event/receipt/HTTP. The main-thread callback receives file/omitted, byteSize, dimensions, duration/offsets/expiry and release()/close(). Read borrowed byteSize before release. The returned handle cancels only that preview; close it on replacement/onPause. One pending/held preview shares the existing worker, lease slots, byte limits and 60-second lifetime. Copy its borrowed file off main into host-owned cache before releasing in finally; then play the copy on main. The host deletes its own copies. Clear/destroy/expiry invalidate SDK clips; pending cancellation must complete once. Add no VideoView/player dependency to the SDK. Native batteryLevel remains a collected 0–1 fraction, with unavailable readings absent rather than 0.
 
 ## Verify changes
 

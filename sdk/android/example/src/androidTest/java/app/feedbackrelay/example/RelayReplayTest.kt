@@ -26,6 +26,7 @@ import java.io.File
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 @RunWith(AndroidJUnit4::class)
@@ -33,25 +34,34 @@ class RelayReplayTest {
     private val instrumentation get() = InstrumentationRegistry.getInstrumentation()
     private val application get() = instrumentation.targetContext.applicationContext as Application
 
-    @Test fun foregroundSamplingProducesPrivateAvcMp4AndClearDeletesItsFile() = withHost { host ->
+    @Test fun offlinePreviewProducesPrivateAvcMp4AndReleasePermitsAnotherPreview() = withHost { host ->
         assumeTrue(Build.VERSION.SDK_INT >= 26)
         val capture = RelayReplayCapture(application, fps = 5)
         val attachment = attachWhenAvailable(capture)
         var file: File? = null
+        var firstPreview: RelayReplayMedia? = null
+        var secondPreview: RelayReplayMedia? = null
         try {
             main { capture.observe(host) }
             instrumentation.waitForIdleSync(); SystemClock.sleep(2_200)
-            lateinit var lease: RelayReplayLease
-            main { lease = attachment.freeze(UUID.randomUUID().toString(), host, true, false) }
-            val media = materialize(capture, lease)
+            assertEquals(5, capture.currentFps)
+            val media = preview(capture).also { firstPreview = it }
             assertNull("Foreground replay was omitted: ${media.omitted}", media.omitted)
             val output = requireNotNull(media.file); file = output
             assertEquals(File(application.cacheDir, "relay-replay").canonicalFile, output.parentFile?.canonicalFile)
             assertTrue(output.exists()); assertTrue(output.length() > 0)
+            assertEquals(output.length(), media.byteSize)
             assertTrue(media.width in 2..720 && media.width % 2 == 0)
             assertTrue(media.height in 2..720 && media.height % 2 == 0)
             assertTrue(media.durationMs > 0 && media.durationMs <= 10_000)
+            assertEquals(5, capture.currentFps)
             assertTrue(media.startedBeforeEventMs >= 0 && media.endedBeforeEventMs >= 0)
+            val busy = preview(capture)
+            assertEquals("busy", busy.omitted); assertNull(busy.file)
+            busy.release(); busy.close()
+            val stillBusy = preview(capture)
+            assertEquals("busy", stillBusy.omitted); assertNull(stillBusy.file); stillBusy.release()
+            assertTrue("An omitted preview must not release the borrowed file", output.isFile)
 
             val extractor = MediaExtractor()
             try {
@@ -87,12 +97,56 @@ class RelayReplayTest {
                 assertTrue("Another scope must leave the original replay intact", output.isFile)
             } finally { otherAttachment.detach(); otherCapture.destroy() }
 
+            media.release(); media.release(); media.close()
+            awaitDeleted(output)
+            val replacement = previewWhenAvailable(capture).also { secondPreview = it }
+            assertNull("Releasing a borrowed preview must permit a new preview", replacement.omitted)
+            val replacementFile = requireNotNull(replacement.file); file = replacementFile
+            assertTrue(replacementFile.isFile); assertTrue(replacementFile.length() > 0)
+            assertNotEquals(output.absolutePath, replacementFile.absolutePath)
             main { capture.clear() }
-            val deadline = SystemClock.uptimeMillis() + 2_000
-            while (output.exists() && SystemClock.uptimeMillis() < deadline) SystemClock.sleep(20)
-            assertFalse("Clearing replay must delete its private materialized file", output.exists())
+            awaitDeleted(replacementFile)
+            replacement.release(); replacement.close()
         } finally {
+            firstPreview?.release(); secondPreview?.release()
             attachment.detach(); capture.destroy(); file?.delete()
+        }
+    }
+
+    @Test fun clearDestroyAndHandleCloseCancelPendingPreviewOnceWithoutReturningAMediaFile() = withHost { host ->
+        assumeTrue(Build.VERSION.SDK_INT >= 26)
+        for (cancellation in listOf("clear", "destroy", "handle")) {
+            val capture = RelayReplayCapture(application, fps = 5)
+            val attachment = attachWhenAvailable(capture)
+            val result = AtomicReference<RelayReplayMedia>(); val callbackThread = AtomicReference<Looper>()
+            val calls = AtomicInteger(); val done = CountDownLatch(1)
+            try {
+                main {
+                    capture.observe(host)
+                    val handle = capture.preview { media ->
+                        result.set(media); callbackThread.set(Looper.myLooper()); calls.incrementAndGet(); done.countDown()
+                    }
+                    when (cancellation) {
+                        "clear" -> capture.clear()
+                        "destroy" -> capture.destroy()
+                        else -> handle.close()
+                    }
+                }
+                assertTrue("Cancelled preview did not call back", done.await(12, TimeUnit.SECONDS))
+                instrumentation.waitForIdleSync()
+                assertEquals(Looper.getMainLooper(), callbackThread.get()); assertEquals(1, calls.get())
+                val media = requireNotNull(result.get())
+                assertEquals("cancelled", media.omitted); assertNull(media.file)
+                if (cancellation == "destroy") assertNull(capture.currentFps)
+                media.release(); media.release(); media.close()
+                if (cancellation != "destroy") {
+                    val next = previewWhenAvailable(capture)
+                    assertNotEquals("busy", next.omitted)
+                    val nextFile = next.file
+                    next.release()
+                    if (nextFile != null) awaitDeleted(nextFile)
+                }
+            } finally { attachment.detach(); capture.destroy() }
         }
     }
 
@@ -104,6 +158,7 @@ class RelayReplayTest {
         try {
             main { capture.observe(host) }
             instrumentation.waitForIdleSync(); SystemClock.sleep(2_000)
+            assertEquals(1, capture.currentFps)
             val observeUntil = SystemClock.uptimeMillis() + 1_500
             while (SystemClock.uptimeMillis() < observeUntil) {
                 main { capture.observe(host) }
@@ -114,6 +169,7 @@ class RelayReplayTest {
             main { lease = attachment.freeze(UUID.randomUUID().toString(), host, true, false) }
             val media = materialize(capture, lease)
             assertNull("Fixed-rate replay was omitted: ${media.omitted}", media.omitted)
+            assertEquals(1, capture.currentFps)
             val output = requireNotNull(media.file); file = output
             val extractor = MediaExtractor()
             try {
@@ -141,6 +197,7 @@ class RelayReplayTest {
             main { lease = attachment.freeze(UUID.randomUUID().toString(), host, true, false) }
             val media = materialize(capture, lease)
             assertEquals("protected-content", media.omitted); assertNull(media.file)
+            assertNull(capture.currentFps)
             assertEquals(0, media.width); assertEquals(0, media.height); assertEquals(0L, media.durationMs)
         } finally {
             main { host.window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE) }
@@ -158,6 +215,7 @@ class RelayReplayTest {
             main { lease = attachment.freeze(UUID.randomUUID().toString(), host, true, false) }
             val media = materialize(capture, lease)
             assertEquals("capture-disabled", media.omitted); assertNull(media.file)
+            assertNull(capture.currentFps)
             assertEquals(0, media.width); assertEquals(0, media.height); assertEquals(0L, media.durationMs)
         } finally { attachment.detach(); capture.destroy() }
     }
@@ -222,6 +280,30 @@ class RelayReplayTest {
         capture.materialize(lease) { assertEquals(Looper.getMainLooper(), Looper.myLooper()); result.set(it); done.countDown() }
         assertTrue("Replay materialization did not finish", done.await(12, TimeUnit.SECONDS))
         return result.get()
+    }
+    private fun preview(capture: RelayReplayCapture): RelayReplayMedia {
+        val result = AtomicReference<RelayReplayMedia>(); val callbackThread = AtomicReference<Looper>()
+        val calls = AtomicInteger(); val done = CountDownLatch(1)
+        capture.preview { media -> result.set(media); callbackThread.set(Looper.myLooper()); calls.incrementAndGet(); done.countDown() }
+        assertTrue("Offline preview did not finish", done.await(12, TimeUnit.SECONDS))
+        instrumentation.waitForIdleSync()
+        assertEquals(Looper.getMainLooper(), callbackThread.get()); assertEquals(1, calls.get())
+        return requireNotNull(result.get())
+    }
+    private fun previewWhenAvailable(capture: RelayReplayCapture): RelayReplayMedia {
+        val deadline = SystemClock.uptimeMillis() + 2_000
+        while (true) {
+            val media = preview(capture)
+            if (media.omitted != "busy") return media
+            media.release()
+            assertTrue("Previous preview cleanup did not release its slot", SystemClock.uptimeMillis() < deadline)
+            SystemClock.sleep(20)
+        }
+    }
+    private fun awaitDeleted(file: File) {
+        val deadline = SystemClock.uptimeMillis() + 2_000
+        while (file.exists() && SystemClock.uptimeMillis() < deadline) SystemClock.sleep(20)
+        assertFalse("Releasing or clearing preview must delete its borrowed file", file.exists())
     }
     private fun withHost(action: (MainActivity) -> Unit) {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->

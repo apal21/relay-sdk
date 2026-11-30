@@ -14,13 +14,15 @@ A client always sends to its configured team/relay. Reuse it for repeated sends;
 
 Use Node.js 26/npm for this checkout's build tools. Core API floors are Chrome/Edge 93+, Firefox 92+, and Safari/iOS Safari 15.4+; these follow [Object.hasOwn support](https://github.com/mdn/browser-compat-data/blob/main/javascript/builtins/Object.json). The browser also needs ES modules, fetch, FormData, Blob, AbortController and Web Crypto. No polyfills or UI framework are bundled. These are source/API floors, not old-browser runtime certification; plain HTML needs no SDK or JavaScript.
 
-Once the first npm release is published, install it in your app with:
+From your app folder, install the SDK:
 
 ```sh
-npm install @feedbackrelay/web
+npm install @feedbackrelay/web@0.1.0
 ```
 
-The package is not published yet. Until then, build a local archive from this repository:
+### Local archive for contributors
+
+To test SDK source changes before publishing another version, build a local archive from this repository:
 
 ```sh
 cd "/path/to/relay-sdk/sdk/web"
@@ -149,6 +151,36 @@ relay.destroy(); // Terminal; cancel sends and release this client.
 
 Retry only on the same client/relay with the saved input/files and ID; a new occurrence gets a new ID. Clear saved retries when replacing the client. A server may have accepted a request before cancellation or a lost response, so it must return the original receipt for that ID.
 
+## Inspect collected data
+
+The optional observer supplies collected JSON and the actual captured PNG Blob before delivery. Your app can display that Blob without recapturing or reading a server response:
+
+```ts
+let collectedJSON: string | undefined;
+let screenshotURL: string | undefined;
+function clearScreenshot(image: HTMLImageElement): void {
+  image.removeAttribute('src');
+  if (screenshotURL) URL.revokeObjectURL(screenshotURL);
+  screenshotURL = undefined;
+}
+async function sendWithPreview(input: unknown, image: HTMLImageElement): Promise<void> {
+  try {
+    const receipt = await relay.send(input, {
+      onCollected: (json, png) => {
+        collectedJSON = json;
+        clearScreenshot(image);
+        if (png) image.src = screenshotURL = URL.createObjectURL(png);
+      },
+    });
+    // Show acceptance separately from the local preview.
+  } catch (error) { /* Keep the preview; delivery may have failed. */ }
+}
+```
+
+Pass your own `<img alt="Captured app screen" data-relay-private>` element, and clear its URL when replacing/closing it or leaving the page. The Blob is immutable and remains usable after the callback. It is absent when capture is disabled/failed or replay replaces PNG. Video uses the recorder's preview API instead.
+
+The first argument is JSON `{ submission, formData? }` with normalized data/metadata and PNG/file descriptors, not binary bytes, SDK keys or internal URIs. Explicit input/context remain. The callback runs once after collection/validation and before delivery; throws/rejected Promises are contained and not awaited. No observer means no preview serialization or UI. A local preview is not a receipt. See the [snapshot reference](https://github.com/apal21/relay-sdk/blob/main/sdk/CONTRACT.md#local-collection-observer).
+
 ## Failure behavior
 
 For quiet background reporting, use `void relay.send(error)`. The SDK observes an ignored send promise internally without showing UI or logging a failure. The original promise still rejects: use try/catch when awaiting it, and catch failures in any promise chain you create. Invalid client configuration or context updates still throw synchronously; handle those in your setup/action code. Plain HTML actions still navigate to the HTTP response; use the enhanced form for an in-page result.
@@ -193,9 +225,13 @@ await relay.send({ message: 'Checkout failed' });
 
 The recorder keeps up to the last ten seconds in memory while the page is visible. `fps` defaults to `auto` (1–5 requested captures/second); a whole number from 1–10 requests a fixed rate. Invalid values fall back to auto. Busy pages can capture fewer frames. Only one recorder can run per page; share it between clients using the same backend URL, team and app. Different relay IDs are allowed.
 
+Read `const selectedFPS = replay.currentFPS` for the current adaptive/fixed capture target. It is undefined while inactive, hidden, unavailable or destroyed, and does not measure rendered/encoded/delivered FPS. The getter adds no SDK timer or uploaded data; your app controls label refreshes.
+
+**Automatic FPS:** Auto uses smoothed elapsed capture work and a 50 ms-per-second target, without CPU/RAM/battery reads. A cost over 25 ms cannot qualify for 2 FPS; three qualifying checks are needed per increase. Slow rendering can postpone checks. See the [complete web rules](https://github.com/apal21/relay-sdk/blob/main/sdk/CONTRACT.md#automatic-fps-rules).
+
 Replay replaces the per-event PNG, including when video is unavailable. `screenshot: false` at initialization or on a send also prohibits that client's replay attachment. Password, private-selector and iframe exclusions apply to replay frames. Attached clients' private selectors are combined; stricter selectors clear previous frame history.
 
-The main event returns its normal receipt first. One background worker then creates a silent H.264 MP4 and uses `/replays`, a binary upload ticket, and `/replays/{id}/complete`. Replay failure never turns an accepted event into failure. Capture/encoder omissions are reported best effort; failed media delivery can remain pending or unknown without an extra omission request. No callback or receipt field is added. Plain HTML posts never record.
+The main event returns its normal receipt first. One background worker then creates a silent H.264 MP4 and uses `/replays`, a binary upload ticket, and `/replays/{id}/complete`. Replay failure never turns an accepted event into failure. Capture/encoder omissions are reported best effort; failed media delivery can remain pending or unknown without an extra omission request. No media-completion callback or receipt field is added. Plain HTML posts never record.
 
 The recorder uses WebCodecs when available: Chrome/Edge 94+, desktop Firefox 130+, and Safari/iOS Safari 16.4+ are API floors. HTTPS (or localhost), a working H.264 encoder and valid output are required. Firefox Android lacks the required encoder; codec availability also varies by device. Unsupported or failed recording leaves ordinary sends working. These version floors are not a guarantee that every device can encode. Cross-origin assets, video, canvas and unsupported CSS have the same limits as screenshots.
 
@@ -205,6 +241,33 @@ An ordinary event or media-delivery failure retains the same clip until its orig
 
 At an account change, cancel old-user sends, call `replay.clear()` and update context. Context changes alone do not clear shared history. `replay.destroy()` stops recording and cancels retained/background replay work permanently. Neither operation retracts data already accepted by the service. Call these methods from your app's existing lifecycle; the SDK adds no error handlers or UI.
 
+### Play a local preview
+
+After attaching an enabled recorder and allowing a few seconds of foreground history, call `preview()` from your own Preview action. It does not send an event or contact the Relay service:
+
+```ts
+let previewURL: string | undefined;
+async function showReplayPreview(player: HTMLVideoElement): Promise<void> {
+  clearReplayPreview(player);
+  const clip = await replay.preview();
+  try {
+    if ('omitted' in clip) return; // Show clip.omitted in your UI.
+    previewURL = URL.createObjectURL(clip.video);
+    player.src = previewURL;
+    player.controls = true;
+  } finally { clip.release(); }
+}
+function clearReplayPreview(player: HTMLVideoElement): void {
+  player.pause();
+  player.removeAttribute('src');
+  player.load();
+  if (previewURL) URL.revokeObjectURL(previewURL);
+  previewURL = undefined;
+}
+```
+
+Here `replay` is the recorder above; `player` is your own `<video muted playsinline data-relay-private>` element. Handle `showReplayPreview` errors in your action. A successful result has `video` (Blob; byte size is `video.size`), `width`, `height`, `durationMs`, `startedBeforeEventMs`, `endedBeforeEventMs` and `release()`; an unavailable result has `omitted` and `release()`. Keep only one preview. It shares the existing worker/budgets and expires after 60 seconds. Releasing SDK retention does not revoke an object URL you created; clear it when replacing/closing playback or leaving the page. `clear`/`destroy` discard SDK history, not your handed-out Blob references, which remain outside SDK retention budgets. This is local playback, not an upload result. Existing page-asset rendering limitations still apply.
+
 ## Screenshot privacy
 
 Web lazily loads html2canvas only when local capture is enabled. It approximates the visible viewport and may miss unsupported CSS, cross-origin assets, video or canvas. It never requests screen sharing.
@@ -213,7 +276,7 @@ Mark sensitive regions with `data-relay-private`, or configure `privateSelectors
 
 Capture failure or an expired capture budget sends without an image. Drawing cannot always be interrupted; late images are ignored. A PNG upload failure fails the send. For `screenshot-too-large`, your UI can offer a retry with capture disabled and the same submission ID.
 
-Browser details include viewport, language, screen/input preferences and coarse hardware/network hints where exposed. Native OS/model, battery and available RAM are not collected by the web SDK. No persistent device ID, location, clipboard, logs or disk scan is collected. See the [field reference](https://github.com/apal21/relay-sdk/blob/main/sdk/CONTRACT.md#device-information-and-units) for exact readings and units.
+Browser details include viewport, language, screen/input preferences and coarse hardware/network hints where exposed. Native OS/model, battery and available RAM are not collected by the web SDK. Display battery as Unavailable on web; the SDK does not request a separate battery API. No persistent device ID, location, clipboard, logs or disk scan is collected. See the [field reference](https://github.com/apal21/relay-sdk/blob/main/sdk/CONTRACT.md#device-information-and-units) for exact readings and units.
 
 ## Service configuration
 

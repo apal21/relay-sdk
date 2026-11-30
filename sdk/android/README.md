@@ -137,6 +137,26 @@ Do not immediately run this after failure; connect it to your Retry action. New 
 
 Retry only on the same client/relay with the saved input/files and ID; a new occurrence gets a new ID. Clear saved retries when replacing the client. A server may have accepted a request before cancellation or a lost response, so it must return the original receipt for that ID.
 
+## Inspect collected data
+
+Use the optional per-send observer for collected JSON and the actual captured PNG:
+
+```kotlin
+var collectedPNG: ByteArray? = null
+relay.send(
+    data = mapOf("message" to "Example"),
+    activity = this,
+    options = RelaySendOptions(onCollected = { json, png ->
+        collectedPNG = png
+        // Save/display json separately from delivery status.
+    }),
+) { result -> /* Show the delivery result. */ }
+```
+
+The callback runs once on main after collection/validation and before delivery. `png` is a detached ByteArray copy your app can retain; changing it cannot change SDK delivery. Decode it off main with BitmapFactory and show the result in your own ImageView. No second capture is taken. It is null when capture is absent or replay replaces PNG.
+
+The JSON contains `{ submission, formData? }`: normalized data/metadata and PNG/file descriptors, not binary bytes, SDK keys or internal URIs. Explicit input/context remain. Video uses the recorder's local preview API. Keep the callback short; ordinary exceptions are contained. Clean up host-held images when replacing/closing them. A preview can survive delivery failure, but only a receipt confirms acceptance. Omitting the observer adds no preview serialization/copy or UI. See the [snapshot reference](https://github.com/apal21/relay-sdk/blob/main/sdk/CONTRACT.md#local-collection-observer).
+
 ## Failure behavior
 
 For quiet background reporting, keep the required result callback empty: `relay.send(error) { }`. The SDK presents no UI and contains ordinary callback exceptions after releasing the operation. Use the callback result when your app needs to handle failure. Configuration/context validation can still throw; handle invalid setup in your host. Process termination, exhausted memory and fatal host errors cannot be recovered by the SDK.
@@ -151,9 +171,9 @@ Pass the intended foreground Activity for a screenshot. Client/per-send `screens
 
 Device details are collected once per send without a runtime permission prompt. Optional replay also samples local app resource signals while recording to control FPS; its CPU overhead has not been benchmarked.
 
-Capture failure, no foreground host or an expired capture budget sends without an image. Drawing cannot always be interrupted; late images are ignored. An image upload failure fails the send. For `screenshot-too-large`, your UI can offer a retry with capture disabled and the same submission ID.
+Capture failure, no foreground host or an expired capture budget sends without an image. Drawing cannot always be interrupted; late images are ignored. A PNG upload failure fails the send. For `screenshot-too-large`, your UI can offer a retry with capture disabled and the same submission ID.
 
-Device details are one-time snapshots such as OS/model, viewport, language, RAM and network hints. No persistent device ID, location, clipboard, logs or disk scan is collected. See the [field reference](https://github.com/apal21/relay-sdk/blob/main/sdk/CONTRACT.md#device-information-and-units) for exact readings and units.
+Device details are one-time snapshots such as OS/model, viewport, language, RAM and network hints. Native `batteryLevel` is a fraction from 0 to 1: multiply by 100 for a percentage, or display Unavailable when absent (including on some simulators/emulators). No persistent device ID, location, clipboard, logs or disk scan is collected. See the [field reference](https://github.com/apal21/relay-sdk/blob/main/sdk/CONTRACT.md#device-information-and-units) for exact readings and units.
 
 ## Service configuration
 
@@ -207,15 +227,48 @@ relay = RelayClient(this, RelayConfiguration(
 
 For a fixed rate, use `RelayReplayRecorder(this, fps = 5)`. Fixed rates are 1–10 FPS; null or an invalid value selects automatic mode. Rates are targets: busy devices drop work instead of queuing captures.
 
+Read `val selectedFps = recorder.currentFps` for the selected adaptive/fixed target. This Int? is null while inactive, unavailable, backgrounded or destroyed. It is not measured encoded/delivered FPS. The getter adds no SDK timer or uploaded data; your app controls label updates.
+
+**Automatic FPS:** Auto uses smoothed capture cost, app CPU/heap, power saver, known battery from 0–14%, thermal state and missed capture opportunities. Resource pressure forces 1 FPS, and an increase needs three healthy checks. Its thresholds differ from iOS. See the [complete Android rules](https://github.com/apal21/relay-sdk/blob/main/sdk/CONTRACT.md#automatic-fps-rules).
+
 Replay records only the foreground app window, with no audio, gestures, screen-sharing prompt or new permissions. It requires Android 8/API 26 at runtime; the library still installs on API 24–25 and submits without video there. Camera/video/OpenGL surfaces and separate windows can be absent. Protected content is never bypassed. Rotation/backgrounding clear rolling history; already-frozen submissions can finish.
 
 Each send freezes up to ten seconds of preceding history. H.264 clips start at an available keyframe, so they can be shorter. There is a 2 MiB encoded ring and an 8 MiB SDK-controlled retained-data budget, including snapshots, file reservations and the capture bitmap. Platform encoder/GPU allocations are additional. Up to four frozen media leases and one upload job are retained per recorder scope. Leases expire 60 seconds after invocation; muxing/upload/completion share a 30-second job budget. Expired SDK clips left by process termination are removed from the private replay cache on the next recorder start. There are no automatic replay retries.
 
-Video replaces the ordinary PNG path. The event submits first, and its receipt does not wait for replay. A later best-effort request either attaches the MP4 or records an omission reason. Replay failure never changes an accepted event receipt. The service must implement the [replay endpoints](https://github.com/apal21/relay-sdk/blob/main/sdk/CONTRACT.md).
+Video replaces the ordinary PNG path. The event submits first, and its receipt does not wait for replay. A later best-effort request attempts to attach the MP4 or report an omission; a failed request can leave media pending or unknown. Replay failure never changes an accepted event receipt. The service must implement the [replay endpoints](https://github.com/apal21/relay-sdk/blob/main/sdk/CONTRACT.md).
 
 An ordinary event failure retains its original frozen media for a manual retry within the lease. An explicit retry without a live lease omits replay; it never records a newer screen as old evidence. `screenshotEnabled = false` also prohibits replay for that client/send.
 
 Use `recorder.clear()` at a user/account boundary after cancelling old-user operations; then clear identity context and your saved retries. Context changes alone do not clear shared recording. `recorder.destroy()` cancels its work and releases resources permanently; `relay.destroy()` detaches that client. Retain Application-owned objects across rotation. Only one capture pipeline can run per app process. Clients with the same Application/backend/team/app identity and FPS policy share it; conflicting or still-retiring recorders can omit video.
+
+### Play a local preview before sending
+
+Call `recorder.observe(this)` from your Activity's `onResume` so an already-foreground Activity can supply recording history. After a few seconds, your own Preview action can request a local clip without Send or a running Relay service:
+
+```kotlin
+fun copyLocalPreview(onReady: (java.io.File?) -> Unit): AutoCloseable {
+    return recorder.preview { clip ->
+        val source = clip.file
+        if (source == null) {
+            clip.release()
+            onReady(null) // Show clip.omitted if needed.
+            return@preview
+        }
+        Thread {
+            val owned = java.io.File(cacheDir, "relay-preview-${java.util.UUID.randomUUID()}.mp4")
+            var result: java.io.File? = null
+            try { source.copyTo(owned); result = owned }
+            catch (error: Exception) { owned.delete() }
+            finally { clip.release() }
+            runOnUiThread { onReady(result) }
+        }.start()
+    }
+}
+```
+
+Put this helper in your Activity; `recorder` is the retained recorder above. `onReady` runs on main with a host-owned copy or null. Play that copy with your VideoView/existing player, and ignore late results if the screen has closed. The SDK callback runs on main, so the helper copies off main before releasing. RelayReplayMedia has optional `file`/`omitted`, `byteSize`, `width`, `height`, `durationMs`, pre-event offsets and `expiresAt` (Unix milliseconds), plus idempotent `release()`/`close()`. Read byteSize before release. Keep the returned AutoCloseable handle and close it when canceling/replacing preview or onPause; it cancels only that preview, not shared recording. The borrowed file can disappear on release, clear, destroy or its 60-second expiry. Delete your host-owned copy when replacing/closing playback; it is outside SDK retention budgets. The SDK adds no player library.
+
+One preview can be pending/held at a time, using the existing worker, four lease slots and byte limits. Unavailable/prohibited capture or busy resources return an omission. Preview creates no receipt or upload, and a later send freezes its own event history.
 
 ## Limits and data handling
 
