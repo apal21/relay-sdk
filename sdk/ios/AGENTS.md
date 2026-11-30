@@ -4,7 +4,9 @@ Read the host instructions and [README.md](README.md). Reuse its existing owner/
 
 ## Integrate
 
-Core and RelayReplay declare iOS 15+/Swift 5.9+. Link the complete local package, including each selected product's PrivacyInfo.xcprivacy. Encoder availability is checked at runtime; unsupported replay must not block core events. Keep a main-actor `RelayClient`. Create `RelayConfiguration` with required teamID, relayID and publishableKey.
+Core and RelayReplay declare iOS 15+/Swift 5.9+. Install `https://github.com/apal21/relay-sdk.git` through Swift Package Manager using branch `main` until a versioned release exists; keep the host's Package.resolved. Private repositories require a GitHub account with access. Select RelaySDK and add RelayReplay only for recording. For a host Swift package, use `.package(url: "https://github.com/apal21/relay-sdk.git", branch: "main")` and `.product(name: "RelaySDK", package: "relay-sdk")` in its target dependencies.
+
+Local development can use either the repository root or standalone `sdk/ios` package; do not add both to one host. Preserve each selected product's PrivacyInfo.xcprivacy. The root manifest points to the canonical Sources/Tests under `sdk/ios`; keep its products, minimum versions, resources and dependencies aligned with `sdk/ios/Package.swift`. Do not duplicate Swift source files. Encoder availability is checked at runtime; unsupported replay must not block core events. Keep a main-actor `RelayClient`. Create `RelayConfiguration` with required teamID, relayID and publishableKey.
 
 `send(data: Any?, from: UIWindow?, options:)` is async throws and returns RelayReceipt. The same-label JSONValue overload supports .object literals. nil becomes JSON null. Errors/cycles/stored objects normalize automatically. No presenter, diagnostic flag or converter is needed. Omitting `from` skips PNG capture and window-specific readings; replay selects its recording window independently.
 

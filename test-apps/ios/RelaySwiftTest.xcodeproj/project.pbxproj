@@ -106,7 +106,7 @@
 			);
 			mainGroup = A00000000000000000000002;
 			packageReferences = (
-				A00000000000000000000020 /* XCLocalSwiftPackageReference "../../sdk/ios" */,
+				A00000000000000000000020 /* XCLocalSwiftPackageReference "../.." */,
 			);
 			productRefGroup = A00000000000000000000005 /* Products */;
 			projectDirPath = "";
@@ -211,9 +211,9 @@
 /* End XCConfigurationList section */
 
 /* Begin XCLocalSwiftPackageReference section */
-		A00000000000000000000020 /* XCLocalSwiftPackageReference "../../sdk/ios" */ = {
+		A00000000000000000000020 /* XCLocalSwiftPackageReference "../.." */ = {
 			isa = XCLocalSwiftPackageReference;
-			relativePath = ../../sdk/ios;
+			relativePath = ../..;
 		};
 /* End XCLocalSwiftPackageReference section */
 
@@ -221,7 +221,7 @@
 		A00000000000000000000022 /* RelayReplay */ = {isa = XCSwiftPackageProductDependency; package = A00000000000000000000020; productName = RelayReplay; };
 		A00000000000000000000021 /* RelaySDK */ = {
 			isa = XCSwiftPackageProductDependency;
-			package = A00000000000000000000020 /* XCLocalSwiftPackageReference "../../sdk/ios" */;
+			package = A00000000000000000000020 /* XCLocalSwiftPackageReference "../.." */;
 			productName = RelaySDK;
 		};
 /* End XCSwiftPackageProductDependency section */

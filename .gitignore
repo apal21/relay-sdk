@@ -1,7 +1,8 @@
-# Version only the SDKs, test apps and root documentation.
+# Version only the SDKs, test apps, root Swift package and documentation.
 /*
 !/.gitignore
 !/README.md
+!/Package.swift
 !/sdk/
 !/test-apps/
 

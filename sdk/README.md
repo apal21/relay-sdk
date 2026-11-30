@@ -16,7 +16,7 @@ These are declared source/API baselines, not certification that every listed ver
 
 RN packages declare `>=0.86.3 <0.87` and React `^19.2.3`. A host may require newer OS versions: the Expo 57.0.34 host used for builds requires iOS 16.4. Native builds use Xcode or JDK 17/Android SDK 36; this checkout's JavaScript build tools use Node.js 26/npm. Build-tool versions are separate from the device minimums above.
 
-Native SDKs use system frameworks; RN reuses the Swift/Kotlin collectors, and web loads its DOM renderer only for capture. Each guide covers installation, JSON/errors/files, retries, cancellation and checks. Packages are source-visible and unpublished, with `UNLICENSED` status; no open-source reuse license has been selected.
+Native SDKs use system frameworks; RN reuses the Swift/Kotlin collectors, and web loads its DOM renderer only for capture. Each guide covers installation, JSON/errors/files, retries, cancellation and checks. iOS can use the repository's root Swift package directly from GitHub; select branch `main` until a versioned release exists. Registry packages remain unpublished. Packages are source-visible with `UNLICENSED` status; no open-source reuse license has been selected.
 
 ## One send method
 

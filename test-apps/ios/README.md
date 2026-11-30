@@ -10,7 +10,7 @@ From the repository root:
 open test-apps/ios/RelaySwiftTest.xcodeproj
 ```
 
-Select the **RelaySwiftTest** scheme and an installed iOS simulator, then Run. The project resolves `../../sdk/ios` and links **RelaySDK** and the optional **RelayReplay** product automatically. Install a runtime through Xcode Settings if no destination exists. Physical devices require their own signing/network setup.
+Select the **RelaySwiftTest** scheme and an installed iOS simulator, then Run. The project uses `Package.swift` at the repository root (`../..`) and links **RelaySDK** and the optional **RelayReplay** product automatically. Install a runtime through Xcode Settings if no destination exists. Physical devices require their own signing/network setup.
 
 ## 2. Run from Terminal
 
