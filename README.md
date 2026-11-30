@@ -10,19 +10,15 @@ A [plain HTML form](sdk/web/README.md#plain-html-without-javascript) can post di
 
 ## Start here
 
-Follow your platform's installation guide. Web and React Native use npm. Native iOS and Android still use a source checkout until their separate releases are available. Clone the repository for native integration or SDK development:
+Install the package for your app:
 
-```sh
-git clone https://github.com/apal21/relay-sdk.git
-cd relay-sdk
-```
-
-The checkout contains:
-
-| Path | Contents |
+| App | Install |
 | --- | --- |
-| `sdk/` | SDK source, tests and independent integration guides |
-| `test-apps/` | Minimal consumer apps and a separate local test endpoint |
+| Browser | `npm install @feedbackrelay/web@0.1.0` |
+| React Native | `npm install @feedbackrelay/react-native@0.1.0` |
+| Optional React Native replay | `npm install @feedbackrelay/react-native-replay@0.1.0` |
+
+Native Swift and Android registry releases are not available yet. Their guides describe the APIs and optional local development setup; the planned package URLs and Maven coordinates are not working installers.
 
 Choose your integration guide:
 
@@ -51,6 +47,15 @@ Operational failures stay in the send result. Web/RN also handle ignored send pr
 
 ## Develop and test
 
+Contributors can clone the repository:
+
+```sh
+git clone https://github.com/apal21/relay-sdk.git
+cd relay-sdk
+```
+
+`sdk/` contains SDK source and independent integration guides. `test-apps/` contains consumer apps and a separate local test endpoint.
+
 Use the [test-app guide](test-apps/README.md) to run one platform at a time. Its loopback endpoint needs no production account, database or AWS. The production backend is separate and excluded from this repository.
 
 - [SDK overview](sdk/README.md): shared behavior and choosing an API.
@@ -60,4 +65,4 @@ Use the [test-app guide](test-apps/README.md) to run one platform at a time. Its
 
 React Native packages the shared Swift and Kotlin sources. Edit those sources under `sdk/ios` and `sdk/android`, not generated package copies. Tests, examples and build tools do not ship as SDK runtime code.
 
-Web and React Native packages use npm. Native Swift and Maven releases are not available yet. The iOS source package lives in `sdk/ios`; its planned distribution repository will expose that package at the repository root. The SDKs, examples and documentation in this repository are licensed under the [Apache License 2.0](LICENSE). Third-party components retain their own licenses.
+The SDKs, examples and documentation in this repository are licensed under the [Apache License 2.0](LICENSE). Third-party components retain their own licenses.

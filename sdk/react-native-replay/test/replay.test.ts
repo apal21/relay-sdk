@@ -4,10 +4,17 @@ import { registerHooks } from 'node:module';
 import { createRecorder, type NativeBridge } from '../src/client';
 import { sendReplay, type ReplayVideo } from '../src/delivery';
 const transport = Symbol.for('relay.replay.test.transport');
-const runtime = globalThis as typeof globalThis & { [transport]?: typeof fetch };
+const platform = Symbol.for('relay.replay.test.platform');
+const runtime = globalThis as typeof globalThis & { [transport]?: typeof fetch; [platform]?: string };
 registerHooks({
-  resolve(specifier, context, next) { return specifier === 'react-native/Libraries/Network/fetch' ? { url: 'relay-replay:test-transport', shortCircuit: true } : next(specifier, context); },
-  load(url, context, next) { return url === 'relay-replay:test-transport' ? { format: 'commonjs', shortCircuit: true, source: 'exports.fetch=(...args)=>globalThis[Symbol.for("relay.replay.test.transport")](...args)' } : next(url, context); },
+  resolve(specifier, context, next) {
+    if (specifier === 'react-native') return { url: 'relay-replay:test-platform', shortCircuit: true };
+    return specifier === 'react-native/Libraries/Network/fetch' ? { url: 'relay-replay:test-transport', shortCircuit: true } : next(specifier, context);
+  },
+  load(url, context, next) {
+    if (url === 'relay-replay:test-platform') return { format: 'commonjs', shortCircuit: true, source: 'exports.Platform={get OS(){return globalThis[Symbol.for("relay.replay.test.platform")]??"android"}}' };
+    return url === 'relay-replay:test-transport' ? { format: 'commonjs', shortCircuit: true, source: 'exports.fetch=(...args)=>globalThis[Symbol.for("relay.replay.test.transport")](...args)' } : next(url, context);
+  },
 });
 class URIFormData { parts: [string, unknown][] = []; append(name: string, value: unknown) { this.parts.push([name, value]); } }
 const scope = { baseUrl: 'https://api.example.test', teamId: 'team', relayId: 'contact', appId: 'app', publishableKey: 'pk_test', enabled: true };
@@ -70,7 +77,7 @@ test('freeze is synchronous and export/upload begin only after the event receipt
   assert.deepEqual(calls.map(call => call.url), [`${scope.baseUrl}/v1/sdk/teams/team/relays/contact/replays`, ticket.upload.url, `${scope.baseUrl}/v1/sdk/teams/team/relays/contact/replays/media/complete`]);
   assert.deepEqual(JSON.parse(calls[0].init.body as string), { protocolVersion: 1, submissionId: 'one', video: { mimeType: 'video/mp4', byteSize: 100, width: 720, height: 400, durationMs: 1000, startedBeforeEventMs: 1100, endedBeforeEventMs: 100 } });
   assert.deepEqual(calls[0].init.headers, { 'Content-Type': 'application/json', 'X-Relay-Key': 'pk_test' });
-  assert.equal(calls[1].init.headers, undefined);
+  assert.deepEqual(calls[1].init.headers, { Expect: '100-continue' });
   assert.deepEqual((calls[1].init.body as unknown as URIFormData).parts.at(-1), ['file', { uri: video.uri, type: 'video/mp4', name: 'one.mp4' }]);
   assert.equal(calls[2].init.body, '{}'); assert.equal(m.calls.filter(call => call.method === 'release').length, 1);
 });
@@ -81,6 +88,13 @@ test('failed sidechannel work keeps the original artifact for explicit retry wit
   await flush(); assert.equal(calls.length, 2); assert.equal(owner.freeze('same', true, true), lease);
   lease.accepted(receipt('same')); await flush();
   assert.equal(calls.length, 5); assert.equal(m.calls.filter(call => call.method === 'materialize').length, 1); assert.equal(m.calls.filter(call => call.method === 'release').length, 1);
+});
+test('iOS uploads keep the existing native transport without an Expect header', async t => {
+  runtime[platform] = 'ios'; t.after(() => { delete runtime[platform]; });
+  const calls = network(t, [ticket, {}, { id: 'media', status: 'ready' }]);
+  await sendReplay(scope, 'ios', video, new AbortController().signal);
+  assert.equal(calls.length, 3); assert.equal(calls[1].init.headers, undefined);
+  assert.deepEqual(calls[0].init.headers, { 'Content-Type': 'application/json', 'X-Relay-Key': 'pk_test' });
 });
 test('cancelled uploads retain worker/file ownership until the underlying request settles', async t => {
   let finish!: (value: Response) => void;

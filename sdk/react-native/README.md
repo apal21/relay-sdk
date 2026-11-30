@@ -22,28 +22,11 @@ For bare iOS, install pods using your app's normal CocoaPods command, then rebui
 
 The package includes shared Swift/Kotlin sources, resources and manifests. Do not also install the standalone native SDKs or link sibling source folders.
 
-### Local archive for contributors
-
-To test source changes before publishing another version, use Node.js 26/npm and a complete repository checkout to pack the SDK:
-
-```sh
-cd "/path/to/relay-sdk/sdk/react-native"
-npm ci
-npm pack
-```
-
-Install the archive in your app:
-
-```sh
-cd "/path/to/your-react-native-app"
-npm install "/path/to/relay-sdk/sdk/react-native/feedbackrelay-react-native-0.1.0.tgz"
-```
-
-Repack/reinstall after SDK changes and rebuild for native changes.
+The Android `Stream Closed` upload fix in this checkout is not included in npm `0.1.0`. Published versions are immutable; that fix needs a new release.
 
 ### Expo Web
 
-For Expo Web, install the matching web SDK too: `npm install @feedbackrelay/web@0.1.0`. When testing local source changes, use the web guide's local archive steps instead. Keep native bindings out of the browser by adding two host files:
+For Expo Web, install the matching web SDK too: `npm install @feedbackrelay/web@0.1.0`. Keep native bindings out of the browser by adding two host files:
 
 ```ts
 // relay.ts — used by native targets
@@ -218,6 +201,8 @@ Each event uses `POST /v1/sdk/teams/{teamId}/relays/{relayId}` with `X-Relay-Key
 
 Strings, JSON and automatic diagnostics use a JSON envelope with `Content-Type: application/json`. FormData uses multipart with a generated boundary, preserves file MIME types and adds `_relay_metadata`. Do not set the multipart header yourself. The result is `{ id, submissionId, receivedAt }`; see the [service contract](https://github.com/apal21/relay-sdk/blob/main/sdk/CONTRACT.md).
 
+The current source sends `Expect: 100-continue` for Android multipart uploads. This checks the connection before reading a native file stream. The system HTTP client may reconnect before sending the body; Relay adds no retry loop. Your API/upload server and proxies must handle this handshake; [S3 POST supports it](https://docs.aws.amazon.com/AmazonS3/latest/developerguide/RESTObjectPOST.html). JSON, iOS and web requests are unchanged.
+
 ## Optional video replay
 
 The core package only captures a PNG. Install [@feedbackrelay/react-native-replay](https://github.com/apal21/relay-sdk/tree/main/sdk/react-native-replay) to record up to the preceding ten seconds as an optional MP4:
@@ -258,7 +243,26 @@ Publishable keys identify submission scope, not app authenticity. The service mu
 
 After a receipt, cancelling the completed send does not stop its separate media job. Destroy that client to cancel its media, or clear the recorder to discard all retained history and media.
 
-## Development checks
+## Contributor development
+
+To test unpublished source changes, including the Android upload fix, use Node.js 26/npm and a complete repository checkout:
+
+```sh
+cd "/path/to/relay-sdk/sdk/react-native"
+npm ci
+npm pack
+```
+
+Install the generated archive in a separate app:
+
+```sh
+cd "/path/to/your-react-native-app"
+npm install "/path/to/relay-sdk/sdk/react-native/feedbackrelay-react-native-0.1.0.tgz"
+```
+
+Repack/reinstall after source changes and restart the bundler. Rebuild when native code changes. These steps are optional for contributors; normal app integration uses npm above.
+
+### Checks
 
 From this SDK folder:
 

@@ -18,6 +18,7 @@
         <label class="check"><input id="enable-replay" type="checkbox"> Record a local replay (last 10 seconds)</label>
         <label for="replay-fps">Replay frames per second</label>
         <select id="replay-fps"><option value="auto">Auto (1–5)</option><option>1</option><option>2</option><option>3</option><option>4</option><option>5</option><option>6</option><option>7</option><option>8</option><option>9</option><option>10</option></select>
+        <p id="current-fps" data-relay-private>Replay FPS: Unavailable</p>
         <button id="clear-replay" type="button">Clear replay history</button>
         <button id="destroy-replay" type="button">Destroy replay recorder</button>
         <button id="apply" type="button">Apply connection</button>
@@ -96,9 +97,23 @@
         <button id="destroy" type="button">Destroy client</button>
         <button id="set-context" type="button">Set demo context</button>
         <button id="clear-context" type="button">Clear context</button>
-        <button id="server-results" type="button">Read server records</button>
-        <p class="hint">Use fail-once for retry and wait for cancellation. Replay video uploads after the event receipt; use replay-upload-fail or replay-complete-fail and Read server records to inspect its state. Without replay, upload-fail exercises PNG failure. With media off, small-files/uploads-disabled test server file rejection. Start five waiting sends to check the four-send limit, then cancel them.</p>
+        <p class="hint">Use fail-once for retry and wait for cancellation. Replay video uploads separately after the event receipt; replay-upload-fail and replay-complete-fail do not fail the main send. Without replay, upload-fail exercises PNG failure. With media off, small-files/uploads-disabled test server file rejection. Start five waiting sends to check the four-send limit, then cancel them.</p>
         <p id="status" role="status" aria-live="polite">JavaScript is disabled or loading. The plain HTML forms still work.</p>
+      </section>
+      <section aria-labelledby="collected-title" data-relay-private>
+        <h2 id="collected-title">Collected data</h2>
+        <p>The last five SDK collections, before delivery. Files and images include descriptions, never their bytes. Collected data stays visible if delivery fails. Apply connection clears it.</p>
+        <pre id="collected">No data collected yet.</pre>
+      </section>
+      <section aria-labelledby="preview-title" data-relay-private>
+        <h2 id="preview-title">Local media preview</h2>
+        <p>Each new send shows its captured screenshot or local replay automatically, even if delivery fails. Retry keeps the existing preview. Enable replay and Apply connection to use video; move or scroll before sending.</p>
+        <p>Preview video also works without sending an event or uploading video.</p>
+        <p>Battery: Unavailable</p>
+        <button id="preview-video" type="button">Preview video</button>
+        <p id="preview-status" role="status">No preview yet.</p>
+        <img id="screenshot-preview" alt="Captured screenshot for the latest new send" hidden style="max-width: 100%; height: auto">
+        <video id="replay-video" controls muted playsinline hidden style="max-width: 100%; width: 100%"></video>
       </section>
       <section aria-labelledby="capture-title">
         <h2 id="capture-title">Screenshot privacy</h2>
@@ -111,8 +126,8 @@
         <input id="password" type="password" value="only-a-local-test" autocomplete="off">
       </section>
       <section aria-labelledby="results-title" data-relay-private>
-        <h2 id="results-title">Results</h2>
-        <p>Shows receipts, errors and local server records. Screenshot bytes are not printed.</p>
+        <h2 id="results-title">Delivery result</h2>
+        <p>Receipts and delivery errors appear here. Collected data stays in the separate local viewer.</p>
         <pre id="results">No sends yet.</pre>
       </section>
     </main>

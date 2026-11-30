@@ -16,8 +16,12 @@ export function validateVideo(video: ReplayVideo): void {
 }
 async function request(url: string, init: RequestInit, signal: AbortSignal, json = true, deadline = Infinity): Promise<Record<string, unknown>> {
   check(signal, deadline);
-  const transport: typeof fetch = init.body instanceof FormData ? require('react-native/Libraries/Network/fetch').fetch : fetch;
-  const response = await transport(url, { ...init, signal, credentials: 'omit', redirect: 'error' });
+  const multipart = init.body instanceof FormData;
+  const transport: typeof fetch = multipart ? require('react-native/Libraries/Network/fetch').fetch : fetch;
+  // Check stale Android connections before consuming a one-shot file stream.
+  const headers = multipart && require('react-native').Platform.OS === 'android'
+    ? { ...init.headers, Expect: '100-continue' } : init.headers;
+  const response = await transport(url, { ...init, headers, signal, credentials: 'omit', redirect: 'error' });
   check(signal, deadline);
   if (!response.ok) throw new Error('Replay request failed.');
   if (!json) return {};

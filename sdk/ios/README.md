@@ -10,24 +10,9 @@ A client always sends to its configured team/relay. Reuse it for repeated sends;
 
 ## 1. Install
 
-The planned Swift distribution repository is `https://github.com/apal21/relay-sdk-swift`. After its first release, add that URL through Xcode's **File → Add Package Dependencies…**, select the released version, and add **RelaySDK** to your target. Add **RelayReplay** only for video recording. The distribution repository is generated from this source package; do not edit its copies directly.
+The standalone Swift package has not been published yet. A remote package URL cannot be installed today: the `relay-sdk` repository keeps `Package.swift` inside `sdk/ios`, while Swift Package Manager requires it at the installed repository's root.
 
-That release is not available yet. Install the source package locally from a checkout:
-
-```sh
-git clone https://github.com/apal21/relay-sdk.git
-```
-
-Private repositories require a GitHub account with access.
-
-1. In your app's Xcode project, choose **File → Add Package Dependencies… → Add Local…**.
-2. Select the checkout's `sdk/ios` folder, which contains `Package.swift`.
-3. Add **RelaySDK** to your app target. Add **RelayReplay** too only for video recording.
-4. Build your app. Its Swift files can now `import RelaySDK`.
-
-For a host Swift package, add `.package(path: "../relay-sdk/sdk/ios")` to its package dependencies and `.product(name: "RelaySDK", package: "ios")` to its target dependencies. Adjust the relative path for your folders; add the `RelayReplay` product to the target only if needed.
-
-Keep the complete source/resource folders, including each selected product's `PrivacyInfo.xcprivacy`, and rebuild after editing source. The `relay-sdk` source repository root is not a Swift package and cannot be added directly by URL. Only the selected library products and required privacy resources ship in your app; tests and examples are excluded.
+For local SDK development, use the [complete local package](#contributor-development). The examples below describe that package's API. Do not copy individual Swift files into an app.
 
 ## 2. Create a client
 
@@ -249,7 +234,26 @@ Publishable keys identify submission scope, not app authenticity. The service mu
 
 After a receipt, cancelling the completed send does not stop its separate media job. Destroy that client to cancel its media, or clear the recorder to discard all retained history and media.
 
-## Development checks
+## Contributor development
+
+For local native development, clone the repository and add its complete Swift package:
+
+```sh
+git clone https://github.com/apal21/relay-sdk.git
+```
+
+Private repositories require a GitHub account with access.
+
+1. In your app's Xcode project, choose **File → Add Package Dependencies… → Add Local…**.
+2. Select the checkout's `sdk/ios` folder, which contains `Package.swift`.
+3. Add **RelaySDK** to your app target. Add **RelayReplay** too only for video recording.
+4. Build your app. Its Swift files can now `import RelaySDK`.
+
+For a host Swift package, add `.package(path: "../relay-sdk/sdk/ios")` and the target dependency `.product(name: "RelaySDK", package: "ios")`. Adjust the relative path for your folders; add `RelayReplay` only if needed.
+
+Keep the full package, including its privacy resources. Only selected library products and required resources ship in your app; tests and examples are excluded.
+
+### Checks
 
 From the canonical `relay-sdk` source checkout, compile the iOS package and its test sources without starting a simulator. The generated Swift distribution repository excludes examples and release scripts:
 

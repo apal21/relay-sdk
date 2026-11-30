@@ -6,16 +6,16 @@ Keep `relay-sdk` as the source of truth. Edit Swift/Kotlin there, including the 
 
 ## Packages
 
-| Platform | Distribution | Name |
-| --- | --- | --- |
-| Web | npm | `@feedbackrelay/web` |
-| React Native | npm | `@feedbackrelay/react-native` |
-| React Native replay | npm | `@feedbackrelay/react-native-replay` |
-| Native Android | Maven Central | `app.feedbackrelay:relay-sdk` |
-| Native Android replay | Maven Central | `app.feedbackrelay:relay-replay` |
-| Native iOS | Swift Package Manager | `RelaySDK` and `RelayReplay` from `apal21/relay-sdk-swift` |
+| Platform | Distribution | Name | Status |
+| --- | --- | --- | --- |
+| Web | npm | `@feedbackrelay/web` | Published `0.1.0` |
+| React Native | npm | `@feedbackrelay/react-native` | Published `0.1.0` |
+| React Native replay | npm | `@feedbackrelay/react-native-replay` | Published `0.1.0` |
+| Native Android | Planned Maven Central | `app.feedbackrelay:relay-sdk` | Not published |
+| Native Android replay | Planned Maven Central | `app.feedbackrelay:relay-replay` | Not published |
+| Native iOS | Planned Swift Package Manager | `RelaySDK` and `RelayReplay` from `apal21/relay-sdk-swift` | Not published |
 
-The initial version is `0.1.0`. Published versions are immutable: fix a released package by publishing a new version. Keep package versions and the SDK-reported version aligned.
+The npm packages are published at `0.1.0`. Published versions are immutable: fix a released package by publishing a new version. Keep package versions and the SDK-reported version aligned. The Android upload fix currently in source is not part of npm `0.1.0`.
 
 React Native needs only its npm packages, pods and a native rebuild. Its native sources, resources and Codegen configuration are included; do not also install the standalone native SDKs.
 

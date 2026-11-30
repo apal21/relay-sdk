@@ -1,8 +1,12 @@
 # Relay test checklist
 
-This is an expected-behavior checklist, not a record of completed tests. The current local-options/replay revision was checked by compilation/package/syntax checks only; runtime checks below are deferred.
+This is an expected-behavior checklist, not a record that every case passed. Targeted native iOS offline checks and Chrome/Expo iOS checks using the npm release have run; full coverage remains incomplete. See the verification record for exact results.
 
-When running those checks, keep the [local endpoint](server/README.md) running. Test web, Kotlin Android, Swift iOS, Expo Android, Expo iOS and Expo Web **one at a time**. Use synthetic data. App controls vary; API-only cases belong in SDK tests rather than adding SDK UI to expose them.
+Keep the [local endpoint](server/README.md) running for delivery checks; the offline-preview case deliberately stops it. Test web, Kotlin Android, Swift iOS, Expo Android, Expo iOS and Expo Web **one at a time**. Use synthetic data. App controls vary; API-only cases belong in SDK tests rather than adding SDK UI to expose them.
+
+Web and Expo normally use the published `0.1.0` packages: run `npm ci` in the app folder before testing. The SDK lockfile entries resolve to `https://registry.npmjs.org/`. Contributors can use `npm run setup:local` for unpublished edits; it temporarily installs local packages without changing registry manifest/lockfile pins. Run `npm ci` or `npm run setup` to restore the installed registry packages, and rebuild Expo if native code changed. Native Swift/Kotlin apps use the source SDKs because their standalone distributions are not published yet.
+
+The Android connection-reuse fix is unpublished. npm `0.1.0` does not include it, and no `0.1.1` release exists yet. Its final checks used locally packed SDK overrides at version `0.1.0`, without changing registry manifests/lockfiles. To repeat the fix checks, use setup:local and restart Metro. A version number alone does not distinguish this local patch from the published package.
 
 ## Core send cases
 
@@ -10,7 +14,7 @@ When running those checks, keep the [local endpoint](server/README.md) running. 
 
 | Case | Action | Expected result |
 | --- | --- | --- |
-| JSON | `contact`; send message/count/boolean/array data | Receipt; stored `kind` is `data`, values retain JSON types |
+| JSON | `contact`; send message/count/boolean/array data | Local `submission.kind` is `data`, values retain JSON types; receipt confirms acceptance separately |
 | String/null/array | Send valid JSON values | Preserved as data; no assumed message/field schema |
 | Error | Diagnostic error control; relay `diagnostic` | `kind: diagnostic`, available error message/cause/stack details |
 | Circular object | Diagnostic object control | Valid bounded JSON using `$ref`; no serialization crash |
@@ -18,12 +22,33 @@ When running those checks, keep the [local endpoint](server/README.md) running. 
 | Automatic input handling | Send Error/circular/custom input through the ordinary `send` control | Bounded diagnostic envelope; no flag or conversion step |
 | Getter | Web throwing-getter sample | Diagnostic summary; the ordinary getter is not invoked |
 | Size bound | Oversized/deep valid JSON | `invalid-data`; no silent truncation or fallback to diagnostics |
-| No SDK UI | Observe every send | Host screen remains; no modal, preview, gesture or generated fields |
+| No SDK UI | Observe every send | Host screen and its own local preview remain; no SDK modal, gesture or generated fields |
 | Quiet background failure | Web/RN SDK regression: ignore a send while the service fails | No unhandled rejection, SDK error UI or false receipt; a later caught await still reports failure |
 | Optional-read failure | SDK regressions: device getters or capture geometry fail | Unavailable details/image omitted; valid data can still be sent |
+| Battery | Collect data on native/web | Native fraction ×100 displays a percentage; missing simulator/device readings show Unavailable. Web always shows Unavailable without a battery API |
 | Callback/runtime fault | Android/RN native regressions throw from callbacks or cleanup | Ordinary exceptions stay contained; cleanup continues and later sends work |
 
 Swift errors expose NSError details, not an original throw-site stack. Kotlin getters/private platform internals are skipped. App-defined stored fields are best effort; map important fields explicitly because R8 may rename/strip them. Exact normalizer limits, hostile objects and cancellation races are also covered by SDK tests.
+
+## Local collected-data preview
+
+Every SDK sender path, including errors, files, independent clients and retries, supplies `onCollected`. Check the app's local records before consulting any server data.
+
+| Case | Action | Expected result |
+| --- | --- | --- |
+| Local snapshot | Send valid JSON, an error and multipart data | One collected JSON string per completed attempt; metadata and normalized data match the chosen input |
+| Actual PNG | Allow capture with replay off; Send | JSON contains the descriptor; the separate callback media displays the same actual PNG before delivery, without another capture or server read |
+| File descriptors | Send repeated text/file parts | Ordered text values and file name/MIME/byte size; no file bytes or local URI |
+| Delivery failure | Stop the endpoint or use `fail-once` | Collected preview remains; delivery status shows failure and no false receipt |
+| Retry | Retry the original failed input/ID | Another local attempt snapshot; same submission ID, independently updated delivery status |
+| Invalid/early cancel | Fail validation or cancel before collection finishes | No fabricated snapshot or receipt |
+| Bounded app history | Complete more than five collected attempts | Only the latest five local records remain |
+| Observer fault | SDK tests throw/reject from onCollected | Delivery still proceeds unless canceled; no observer rejection escapes |
+| Native PNG ownership | Retain/change a Kotlin detached PNG copy or retain Swift Data | Host preview remains usable; SDK delivery bytes are unchanged |
+| RN PNG borrow | Copy the callback URI synchronously into host cache | Owned image remains visible after callback/failure; no async copy, retained SDK URI or SDK-file deletion |
+| Replay | Enable replay, build history and Send | JSON has no PNG/video; a separate local player shows existing history independently of acceptance, while upload status remains separate |
+
+The callback runs before HTTP delivery. Its JSON is binary/URI-free; the optional second argument carries actual PNG media using platform ownership rules. Native RN copies its borrowed URI synchronously before return. No read-server action or server echo supplies local records/images/video. Use synthetic data. A receipt alone confirms acceptance.
 
 ## Configuration and destinations
 
@@ -38,7 +63,7 @@ Swift errors expose NSError details, not an original throw-site stack. Kotlin ge
 | Concurrency | Web/Expo five waiting sends | Four active per client at most; fifth on that client fails as busy. Cancel remaining work |
 | Replace client | Connect/Apply while a wait is active | Old work canceled; late results do not update the new owner |
 
-Ready only confirms client construction. Server inspection shows request order and acceptance. A valid receipt confirms event acceptance; it does not confirm replay upload or completion.
+Ready only confirms client construction. The local preview confirms collection, not acceptance. A valid receipt confirms event acceptance; it does not confirm replay upload or completion. Manual server inspection is optional debugging.
 
 ## Context and capture
 
@@ -105,20 +130,30 @@ Replay is off by default. Enable its app switch, select auto (1–5 FPS) or fixe
 
 | Case | Action | Expected result |
 | --- | --- | --- |
+| Automatic Send preview | Enable replay, interact, then start a new Send | Local player prepares history before acceptance, even on delivery failure; no extra capture or server-returned video |
+| Retry preview | Retry the same failed occurrence | Original video stays; no fresh history presented as the old occurrence |
+| Local preview | Enable replay, interact, then Preview recording / Preview video without sending | Playable local MP4 or an omission; no receipt or Relay request |
+| Offline preview | Stop only the local endpoint, then preview again | Local playback still works when supported; app/Metro/Vite must remain running |
+| Preview ownership | Replace/clear preview, clear/destroy recorder or background/leave the app | At most one host clip/object URL retained; borrowed SDK lease released after native copy; no stale playback URI |
+| Preview resource sharing | Request a second preview while one is pending/held | No extra recorder/worker; busy/omission or first-preview release is handled safely |
 | Opt-in | Enable replay and send after interacting | Event receipt first; no PNG; inspect replay separately for readiness or an omission reason |
 | Video | Read a ready entry in the server replays array | video/mp4 descriptor, duration at most 10 seconds, byte size and SHA-256; no raw bytes printed |
 | Fixed/auto FPS | Reconnect with auto, 1 and 10 | Valid recorder; achieved rate can be lower under load |
+| Live selected FPS | Read Auto/Fixed · N FPS while active, then background/disable/destroy | Label follows the selected target (auto 1–5/fixed 1–10), becomes unavailable when inactive, and adds no SDK telemetry; it is not measured throughput |
 | Clear | Clear replay history, then send immediately | No old frames; a short/empty history can be omitted |
-| Destroy recorder | Destroy replay recorder, then send | Event still accepted; video omitted; no PNG fallback |
+| Destroy recorder | Destroy replay recorder, then send | Event still accepted without PNG or video; the stopped recorder does not register a new replay record |
 | Media prohibition | Disable media for the client or send | No screenshot or video |
 | Background/protection | Background app, or Android Secure window | No protected/background capture; event sending remains usable |
 | Async failure | `replay-upload-fail` or `replay-complete-fail` | Event remains accepted; media can stay pending or unknown if a best-effort request fails |
 | Replay retry | SDK/API check: retry the same accepted submission ID after media/completion failure | Reuse the original frozen clip within its 60-second lease; no newer history or automatic retry. After expiry, omit video |
+| Reused upload connection | With the local Android patch, run the focused replay UI checks against `upload-disconnect-once` | Each video sees one disconnect before `100 Continue`, one complete binary POST and matching MP4 bytes/hash; both attachments reach ready |
 | Plain HTML | Submit without SDK enhancement | No recorder, diagnostics, screenshot or replay |
+
+Local video playback uses the recorder's preview API, not a server download or receipt. `onCollected` separately supplies JSON and an optional actual PNG; it never supplies video. A preview does not send or reserve a submission ID. Native players use host-owned cached copies; browser players use one revocable object URL.
 
 Replay protocol states are `pending`, `ready`, `omitted`, `failed` and `expired`. Ready means the service completed the media association; a local file or successful binary upload alone is not enough. A completion request can fail after the service committed it, so a failed response is not proof that replay failed.
 
-Inspect `/_test/submissions`: this local fixture currently creates `pending`, `ready` and `omitted` records. Its five-minute pending expiry is represented as `omitted` with reason `expired`; its upload/completion failure fixtures leave the record pending. Ready entries include video metadata/hash, and omitted entries include a reason. SDKs also accept a compatible service's terminal `failed` and `expired` states.
+For optional remote inspection, open `/_test/submissions` directly: this local fixture currently creates `pending`, `ready` and `omitted` records. Its five-minute pending expiry is represented as `omitted` with reason `expired`; its upload/completion failure fixtures leave the record pending. Ready entries include video metadata/hash, and omitted entries include a reason. SDKs also accept a compatible service's terminal `failed` and `expired` states.
 
 Capture/encoder omission reporting is best effort. A failed network request or process exit can leave a pending record or no replay record at all; absence means unknown/unattached, not confirmed omission. A media/completion failure retains the original frozen clip for explicit retry until its original 60-second expiry. Client destruction or clear releases retained media; retry never attaches newer history to an old ID. Cancelling an already completed send does not stop its separate media job. These local leases are separate from the server's pending-record deadline. Manual controls and finite test polling inspect states; the SDK does not poll. Missing codec/platform support does not fail event delivery.
 
@@ -131,7 +166,7 @@ Capture/encoder omission reporting is best effort. A failed network request or p
 
 ## Automated checks
 
-The following commands are for a later runtime-verification pass; they were not executed for the current revision. Run endpoint tests with:
+Run remaining verification serially and record its exact scope. Run endpoint tests with:
 
 ```sh
 node --test --test-concurrency=1 test-apps/server/server.test.mjs
@@ -141,4 +176,4 @@ Use each SDK guide for unit/package/native/browser checks and the platform consu
 
 ## Recorded results
 
-The [consumer verification matrix](README.md#verification) and [SDK record](../sdk/VALIDATION.md) separate current compilation/package checks from historical executed tests. Firefox could not launch on the recorded host before SDK assertions ran. The runner reports unavailable engines and exits nonzero instead of treating them as passed.
+The [consumer verification matrix](README.md#verification) and [SDK record](../sdk/VALIDATION.md) separate npm-release results, local-patch checks and historical coverage. The final browser pass completed 243 web SDK unit tests, the standalone TypeScript/Vite build, Expo Web production export and eleven scenario groups each in Chromium/WebKit with the unchanged npm web package. The original Android npm run exposed a closed-stream connection-retry failure; the unreleased local fix then passed all seven Android UI groups in one clean run, including real replay uploads under deliberate reused-connection faults. Both replay/lifecycle groups passed again in a focused rerun. Current local packages also passed eleven iOS Simulator UI cases across a full run and a focused replay rerun, with a real MP4 accepted. A focused native Swift test confirmed original capture restrictions remain in force on retry. Android/iOS patch checks do not apply to the unchanged npm `0.1.0` packages. Firefox was not rerun after its earlier host launch failure. The runner reports unavailable engines and exits nonzero instead of treating them as passed.

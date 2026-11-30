@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import { deliver, type Envelope, type Screenshot } from '../src/delivery';
 import { createClient } from '../src/client';
-import { runtime, uriTransport, URIFormData } from './form-data';
+import { platform, runtime, uriTransport, URIFormData } from './form-data';
 const endpoint = 'https://api.example.test/v1/sdk/teams/team/relays/contact';
 const envelope: Envelope = { schemaVersion: 2, submissionId: '00000000-0000-4000-8000-000000000001', invokedAt: '2026-11-30T00:00:00Z', kind: 'data', data: { count: 0, checked: false },
   app: { id: 'app.example' }, sdk: { name: 'relay-react-native', version: '0.1.0', platform: 'react-native' }, device: {}, context: {} };
@@ -27,6 +27,7 @@ const signal = () => new AbortController().signal;
 test('text-only sends raw envelope in one request', async t => {
   const calls = network(t, [accepted]); assert.deepEqual(await deliver(endpoint, 'pk_test', envelope, undefined, signal()), accepted.receipt);
   assert.equal(calls.length, 1); assert.equal(calls[0].url, endpoint); assert.deepEqual(JSON.parse(calls[0].init.body as string), envelope);
+  assert.deepEqual(calls[0].init.headers, { 'Content-Type': 'application/json', 'X-Relay-Key': 'pk_test' });
   assert.equal(calls[0].init.credentials, 'omit'); assert.equal(calls[0].init.redirect, 'error');
 });
 test('PNG uses native URI multipart with no key on the storage request', async t => {
@@ -35,7 +36,7 @@ test('PNG uses native URI multipart with no key on the storage request', async t
   assert.deepEqual(calls.map(call => call.url), [`${endpoint}/uploads`, ticket.url, endpoint]);
   const parts = calls[1].init.body as unknown as URIFormData;
   assert.deepEqual(parts.parts.at(-1), ['file', { uri: image.uri, type: 'image/png', name: `${envelope.submissionId}.png` }]);
-  assert.equal(calls[1].init.headers, undefined);
+  assert.deepEqual(calls[1].init.headers, { Expect: '100-continue' });
   const finalized = JSON.parse(calls[2].init.body as string); assert.equal(finalized.uploadId, ticket.uploadId); assert.equal(finalized.screenshot.byteSize, image.byteSize);
   assert.deepEqual(calls[0].init.headers, { 'Content-Type': 'application/json', 'X-Relay-Key': 'pk_test' });
   assert.deepEqual(calls[2].init.headers, { 'Content-Type': 'application/json', 'X-Relay-Key': 'pk_test' });
@@ -57,9 +58,18 @@ test('caller multipart fields/files stay separate from SDK metadata and screensh
   const metadata = JSON.parse(body.parts.at(-1)![1] as string);
   assert.equal(body.parts.at(-1)![0], '_relay_metadata'); assert.equal(Object.hasOwn(metadata, 'data'), false);
   assert.equal(metadata.uploadId, ticket.uploadId); assert.equal(metadata.screenshot.byteSize, image.byteSize);
-  assert.deepEqual(calls[2].init.headers, { 'X-Relay-Key': 'pk_test' });
+  assert.deepEqual(calls[2].init.headers, { 'X-Relay-Key': 'pk_test', Expect: '100-continue' });
   assert.equal(Object.hasOwn(calls[2].init.headers!, 'Content-Type'), false);
   assert.equal(parts.length, 3); assert.equal(file.uri, 'file:///cache/user.txt');
+});
+test('iOS multipart keeps its existing headers and inferred boundary', async t => {
+  const calls = network(t, [ticket, {}, accepted]);
+  platform.OS = 'ios'; t.after(() => { platform.OS = 'android'; });
+  await deliver(endpoint, 'pk_test', envelope, image, signal(), [['message', 'Keep multipart']]);
+  assert.deepEqual(calls[0].init.headers, { 'Content-Type': 'application/json', 'X-Relay-Key': 'pk_test' });
+  assert.equal(calls[1].init.headers, undefined);
+  assert.deepEqual(calls[2].init.headers, { 'X-Relay-Key': 'pk_test' });
+  assert.equal(Object.hasOwn(calls[2].init.headers!, 'Content-Type'), false);
 });
 test('a failed caller multipart upload does not silently retry or turn files into JSON', async t => {
   const calls = network(t, [new Error('Interrupted multipart')]);

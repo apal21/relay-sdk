@@ -6,13 +6,14 @@
   "license": "Apache-2.0",
   "scripts": {
     "setup": "node ../prepare-sdk.mjs web",
+    "setup:local": "node ../prepare-sdk.mjs web --local",
     "dev": "vite --host 127.0.0.1 --port 4174 --strictPort",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview --host 127.0.0.1 --port 4174 --strictPort",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@feedbackrelay/web": "file:../../sdk/web/feedbackrelay-web-0.1.0.tgz"
+    "@feedbackrelay/web": "0.1.0"
   },
   "devDependencies": {
     "typescript": "5.9.3",

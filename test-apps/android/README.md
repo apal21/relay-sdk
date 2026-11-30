@@ -1,6 +1,8 @@
 # Native Android test app
 
-A Kotlin/Views host for the local SDK source. All controls belong to this app; Relay adds no Activity or screen. Requires API 24+ (Android 7) on the target, JDK 17, Android Studio, Platform 36 and Build-Tools 36.0.0. Start the [local endpoint](../server/README.md) first and use synthetic data.
+A Kotlin/Views host for the local SDK source. All controls belong to this app; Relay adds no Activity or screen. Requires API 24+ (Android 7) on the target, JDK 17, Android Studio, Platform 36 and Build-Tools 36.0.0. Use synthetic data. Start the [local endpoint](../server/README.md) for delivery tests; local video preview does not require it.
+
+This contributor host uses source modules because the standalone Android packages are not published yet. To test the published React Native package on Android, use the [Expo app](../expo/README.md).
 
 ## 1. Configure tools
 
@@ -31,15 +33,21 @@ The app links `../../sdk/android/library` and the optional `../../sdk/android/re
 
 ## 3. Exercise the SDK
 
-Keep the local URL and relay `contact`. Apply connection binds the selected relay; choose JSON data and Send. Switching relay replaces the client and clears retry state. Try the error, circular-object and string samples, then read accepted records at [/_test/submissions](http://127.0.0.1:8787/_test/submissions). One `send` call automatically detects exact JSON, errors/circular objects and multipart input.
+Keep the local URL and relay `contact`. Apply connection binds the selected relay; choose JSON data and Send. Switching relay replaces the client and clears retry state. Try the error, circular-object and string samples. One `send` call automatically detects exact JSON, errors/circular objects and multipart input.
 
-Try the multipart sample and inspect its attachment metadata/hash. Test `fail-once`, `wait` and, with replay off, `upload-fail`. SDK options are local; there are no settings requests. Retry preserves original input, destination, options and submission ID. Cancel ends pending work. A fresh send gets a fresh ID; Connect replaces the client.
+The screen retains the latest five collected JSON records and delivery status/receipt separately. Send displays the actual captured PNG in an ImageView from the observer's detached ByteArray. A new replay Send starts local video preparation independently of acceptance; same-ID retries keep the original video preview. No second capture or server echo is used. JSON contains descriptors rather than binary/SDK URIs. Media survives delivery failure; absent/prohibited capture shows unavailable. Every sender, including Retry, supplies the observer.
+
+Try the multipart sample and inspect its local file descriptors (name, MIME type and byte size). Test `fail-once`, `wait` and, with replay off, `upload-fail`. SDK options are local; there are no settings requests. Retry preserves original input, destination, options and submission ID. Cancel ends pending work. A fresh send gets a fresh ID; Connect replaces the client.
 
 Enable Record local replay, enter auto or fixed 1–10 FPS, then Apply connection. Move or scroll before Send. Replay keeps at most 10 seconds and replaces PNG capture; API 26+ (Android 8) and an available H.264 encoder are required for video; ordinary sends still support API 24+. Clear history and Destroy recorder are separate controls. Inspect replay separately from the event receipt. The fixture reports pending/ready/omitted states; a failed media request can leave pending or no record. See the [state checklist](../TESTING.md#optional-local-replay). Use replay-upload-fail or replay-complete-fail to exercise background media failure.
 
+The Auto/Fixed · N FPS readout refreshes about once per foreground second and shows unavailable when recording is inactive. It reports the selected capture target, not measured encoded/delivered FPS, and is not uploaded.
+
+Use Preview recording after a few seconds of activity to play a local clip without Send; a new replay Send also starts this local preview automatically. It works without the Relay endpoint: no event, receipt or media download is involved. Missing history/unsupported encoding/busy resources show an omission. The app copies the borrowed SDK clip into its own cache before releasing it, and stops/removes the previous copy when playback is replaced, cleared or backgrounded. Battery displays the percentage from the latest collected snapshot, or Unavailable on devices/simulators without a reading.
+
 With replay off, omit Activity to test data-only sending. Secure window prevents new screenshot/replay capture; restore it afterward. Set/Clear/non-finite context controls test strict context replacement; invalid input must retain the previous valid value.
 
-Follow [TESTING.md](../TESTING.md) for expected outcomes and lifecycle checks. The SDK should not open a screen; this app owns the form.
+Follow [TESTING.md](../TESTING.md) for expected outcomes and lifecycle checks. The SDK should not open a screen; this app owns the form and preview. For optional remote debugging, open [accepted records](http://127.0.0.1:8787/_test/submissions) manually; the app does not fetch them.
 
 ## Troubleshooting
 
@@ -47,11 +55,11 @@ Follow [TESTING.md](../TESTING.md) for expected outcomes and lifecycle checks. T
 | --- | --- |
 | Java/SDK not found | Check exports, Studio's Gradle JDK and SDK Manager's actual paths. |
 | Several/offline devices | Select one serial and wait for its home screen. |
-| Local server unreachable | Start it and repeat adb reverse for the selected device. |
-| Emulator stalls | Run one runtime, allow about 3 GB guest RAM and use automatic graphics on this Mac. |
+| Delivery failed / local server unreachable | Start the fixture on 8787, open its health page and repeat adb reverse. The separate port-8000 backend uses a different contract; a local preview does not confirm acceptance. |
+| Emulator stalls | Run one emulator and update Android Emulator/Platform-Tools. Try software graphics if automatic graphics stalls; the recorded Expo run used software graphics. |
 | No image | Check local restrictions, Secure window, API level and replay omission reason. |
 | Send stays pending | The wait fixture delays acceptance for 30 seconds; cancel to test cleanup. |
 
-The current replay revision has compilation checks only; its runtime cases are deferred. See [verification](../../sdk/VALIDATION.md).
+This Kotlin host has passed compilation checks; its full current UI/replay suite has not been rerun. The recorded Expo Android results belong to the separate React Native consumer. See [verification](../../sdk/VALIDATION.md) for exact coverage.
 
 For integration into your own Views/Compose app, use the [Kotlin SDK guide](../../sdk/android/README.md). Test-app total size is not the SDK's incremental Release size.

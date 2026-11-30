@@ -145,8 +145,18 @@ try {
       } else assert.ok(replay.reason);
       await tap('Clear replay history'); await status('Replay history cleared');
       await tap('Destroy replay recorder'); await status('Recorder destroyed');
-      await tap('Send form data'); body = await accepted(); replay = await replayFor(body.submissionId);
-      assert.equal(body.screenshot, undefined); assert.equal(replay.status, 'omitted'); assert.ok(replay.reason);
+      await tap('Send form data'); body = await accepted();
+      const afterDestroy = (await (await fetch(`${api}/_test/submissions`)).json()).replays.find(row => row.submissionId === body.submissionId);
+      assert.equal(body.screenshot, undefined); assert.equal(afterDestroy, undefined);
+      await tap('Send to two relays'); await status('Accepted:');
+      const peerReceipts = JSON.parse(await page.getByTestId('test.report').innerText());
+      assert.equal(peerReceipts.length, 2);
+      const afterPeers = await (await fetch(`${api}/_test/submissions`)).json();
+      for (const receipt of peerReceipts) {
+        const peer = afterPeers.submissions.find(row => row.submission.submissionId === receipt.submissionId);
+        assert.ok(peer); assert.equal(peer.submission.screenshot, undefined);
+        assert.equal(afterPeers.replays.find(row => row.submissionId === receipt.submissionId), undefined);
+      }
       await page.getByRole('switch', { name: 'Record local replay' }).uncheck(); await tap('Apply connection'); await status('Ready');
       await tap('Send form data'); assert.ok((await accepted()).screenshot);
       console.log(`${name}: replay opt-in, video/omission, clear, destroy and off passed`);

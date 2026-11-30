@@ -26,12 +26,14 @@ final class RelayExpoUITests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [condition], timeout: timeout), .completed, status.label)
     }
     private func relay(_ id: String) { tap(app.buttons[id]) }
-    private func accepted() throws -> [String: Any] {
+    private func accepted(_ submissionId: String? = nil) throws -> [String: Any] {
         wait("Accepted:")
-        let id = try XCTUnwrap(status.label.split(separator: " ").last.map(String.init))
+        let id: String
+        if let submissionId { id = submissionId }
+        else { id = try XCTUnwrap(status.label.split(separator: " ").last.map(String.init)) }
         let done = expectation(description: "Read accepted submission")
         var payload: [String: Any]?; var failure: Error?
-        URLSession.shared.dataTask(with: URL(string: "http://localhost:8787/_test/submissions")!) { data, _, error in
+        URLSession.shared.dataTask(with: URL(string: "http://127.0.0.1:8787/_test/submissions")!) { data, _, error in
             defer { done.fulfill() }; failure = error
             guard let data, let value = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any], let submissions = value["submissions"] as? [[String: Any]] else { return }
             payload = submissions.compactMap { $0["submission"] as? [String: Any] }.last { $0["submissionId"] as? String == id }
@@ -120,32 +122,52 @@ final class RelayExpoUITests: XCTestCase {
     func testReplayOptInClearAndDestroyKeepEventDeliveryUsable() throws {
         tap(app.switches["test.replay"]); tap(app.buttons["Apply connection"]); wait("Ready")
         Thread.sleep(forTimeInterval: 2.1)
+        tap(app.buttons["test.previewReplay"]); waitForPreview()
         tap(app.buttons["test.send"]); let first = try accepted(); XCTAssertNil(first["screenshot"])
-        let video = try replayState(try XCTUnwrap(first["submissionId"] as? String))
+        waitForPreview()
+        let video = try XCTUnwrap(replayState(try XCTUnwrap(first["submissionId"] as? String)))
         XCTAssertTrue(["ready", "omitted"].contains(video["status"] as? String ?? ""))
         if video["status"] as? String == "ready" {
             let descriptor = try XCTUnwrap(video["video"] as? [String: Any]); XCTAssertEqual(descriptor["mimeType"] as? String, "video/mp4")
             XCTAssertLessThanOrEqual(descriptor["durationMs"] as? Double ?? .infinity, 10_000)
             XCTAssertEqual((video["sha256"] as? String)?.count, 64)
         } else { XCTAssertFalse((video["reason"] as? String ?? "").isEmpty) }
+        tap(app.buttons["test.clearPreview"])
+        let cleared = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "No local video preview yet."),
+            object: app.staticTexts["test.previewStatus"])
+        XCTAssertEqual(XCTWaiter.wait(for: [cleared], timeout: 10), .completed)
         tap(app.buttons["test.clearReplay"]); wait("Replay history cleared")
         tap(app.buttons["test.destroyReplay"]); wait("Recorder destroyed")
         tap(app.buttons["test.send"]); let second = try accepted(); XCTAssertNil(second["screenshot"])
-        XCTAssertEqual(try replayState(try XCTUnwrap(second["submissionId"] as? String))["status"] as? String, "omitted")
+        XCTAssertNil(try replayState(try XCTUnwrap(second["submissionId"] as? String), waitForRecord: false))
+        tap(app.buttons["Send to two relays"]); wait("Accepted:")
+        let receipts = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(app.staticTexts["test.report"].label.utf8)) as? [[String: Any]])
+        XCTAssertEqual(receipts.count, 2)
+        for receipt in receipts {
+            let id = try XCTUnwrap(receipt["submissionId"] as? String)
+            XCTAssertNil(try accepted(id)["screenshot"])
+            XCTAssertNil(try replayState(id, waitForRecord: false))
+        }
     }
-    private func replayState(_ id: String) throws -> [String: Any] {
+    private func waitForPreview() {
+        let condition = XCTNSPredicateExpectation(predicate: NSPredicate(format:
+            "label CONTAINS %@ OR label CONTAINS %@", "local only", "Video unavailable:"), object: app.staticTexts["test.previewStatus"])
+        XCTAssertEqual(XCTWaiter.wait(for: [condition], timeout: 30), .completed)
+    }
+    private func replayState(_ id: String, waitForRecord: Bool = true) throws -> [String: Any]? {
         let deadline = Date().addingTimeInterval(15)
         while Date() < deadline {
             let done = expectation(description: "Read replay state"); var row: [String: Any]?
-            URLSession.shared.dataTask(with: URL(string: "http://localhost:8787/_test/submissions")!) { data, _, _ in
+            URLSession.shared.dataTask(with: URL(string: "http://127.0.0.1:8787/_test/submissions")!) { data, _, _ in
                 defer { done.fulfill() }
                 guard let data, let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return }
                 row = (root["replays"] as? [[String: Any]])?.first { $0["submissionId"] as? String == id }
             }.resume()
             wait(for: [done], timeout: 5)
+            if !waitForRecord { return row }
             if let row, row["status"] as? String != "pending" { return row }
             Thread.sleep(forTimeInterval: 0.1)
         }
-        XCTFail("Replay did not reach ready or omitted state"); return [:]
+        XCTFail("Replay did not reach ready or omitted state"); return nil
     }
 }

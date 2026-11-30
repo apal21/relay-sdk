@@ -10,32 +10,11 @@ A client always sends to its configured team/relay. Reuse it for repeated sends;
 
 ## 1. Install
 
-After the first Maven Central release, add `mavenCentral()` to your host's dependency repositories and use:
+The standalone Android library has not been published to Maven Central yet. The planned Maven coordinates are not installable dependencies today.
 
-```kotlin
-dependencies {
-    implementation("app.feedbackrelay:relay-sdk:0.1.0")
-    // Add only for video recording:
-    // implementation("app.feedbackrelay:relay-replay:0.1.0")
-}
-```
+For local SDK development, use the [complete library module](#contributor-development). The examples below describe that module's API. Do not copy individual Kotlin files into an app. The npm packages are for React Native hosts, not standalone Kotlin apps.
 
-The artifacts are not published yet. Until then, keep the complete `sdk/android/library` folder, including its manifest, and include it in your host's `settings.gradle.kts`:
-
-```kotlin
-include(":relay-sdk")
-project(":relay-sdk").projectDir = file("/absolute/path/to/relay-sdk/sdk/android/library")
-```
-
-Add this dependency to the app module:
-
-```kotlin
-dependencies {
-    implementation(project(":relay-sdk"))
-}
-```
-
-Replace the absolute path. Use your host's compatible Android/Kotlin plugins; this checkout uses AGP 8.13.2 and Kotlin 2.2.0. The library manifest supplies normal INTERNET and ACCESS_NETWORK_STATE permissions; no runtime permission dialog is added. No UI resource, media asset or third-party runtime library is required.
+The library manifest supplies normal INTERNET and ACCESS_NETWORK_STATE permissions; no runtime permission dialog is added. No UI resource, media asset or third-party runtime library is required.
 
 ## 2. Create a client
 
@@ -289,7 +268,26 @@ Publishable keys identify submission scope, not app authenticity. The service mu
 
 After a receipt, cancelling the completed send does not stop its separate media job. Destroy that client to cancel its media, or clear the recorder to discard all retained history and media.
 
-## Development checks
+## Contributor development
+
+For local native development, keep the complete `sdk/android/library` folder, including its manifest, and include it in your host's `settings.gradle.kts`:
+
+```kotlin
+include(":relay-sdk")
+project(":relay-sdk").projectDir = file("/absolute/path/to/relay-sdk/sdk/android/library")
+```
+
+Add this dependency to the app module:
+
+```kotlin
+dependencies {
+    implementation(project(":relay-sdk"))
+}
+```
+
+Replace the absolute path. Use compatible host plugins; this checkout uses AGP 8.13.2 and Kotlin 2.2.0. This is a local contributor setup, not a Maven release.
+
+### Checks
 
 From this SDK folder, with JDK 17 and the Android SDK configured:
 

@@ -484,7 +484,7 @@ test('native FormData validates URI sizes and preserves repeated fields/files in
   const metadata = JSON.parse(body.parts.at(-1)![1] as string);
   assert.equal(body.parts.at(-1)![0], '_relay_metadata'); assert.equal(metadata.kind, 'data'); assert.equal(Object.hasOwn(metadata, 'data'), false);
   assert.equal(Object.hasOwn(metadata, 'attachments'), false); assert.equal(Object.hasOwn(metadata.device, 'attachments'), false);
-  assert.deepEqual(calls[0].init.headers, { 'X-Relay-Key': 'pk_example' });
+  assert.deepEqual(calls[0].init.headers, { 'X-Relay-Key': 'pk_example', Expect: '100-continue' });
   assert.equal(m.calls.at(-1)?.method, 'release');
 });
 

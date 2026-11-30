@@ -6,16 +6,29 @@ const input = (id: string) => document.querySelector<HTMLInputElement>(`#${id}`)
 const button = (id: string) => document.querySelector<HTMLButtonElement>(`#${id}`)!;
 const status = document.querySelector<HTMLParagraphElement>('#status')!;
 const output = document.querySelector<HTMLPreElement>('#results')!;
+const collectedOutput = document.querySelector<HTMLPreElement>('#collected')!;
+const screenshotImage = document.querySelector<HTMLImageElement>('#screenshot-preview')!;
+const previewVideo = document.querySelector<HTMLVideoElement>('#replay-video')!;
+const previewStatus = document.querySelector<HTMLParagraphElement>('#preview-status')!;
+const fpsOutput = document.querySelector<HTMLParagraphElement>('#current-fps')!;
 const pending = new Set<AbortController>();
 const owners = new Set<ReturnType<typeof createRelayClient>>();
 const peers = new Map<string, ReturnType<typeof createRelayClient>>();
 const results: unknown[] = [];
+const collected: unknown[] = [];
 let client: ReturnType<typeof createRelayClient>;
 let formClient: ReturnType<typeof createRelayClient>;
 let serverURL = '';
 let currentRelayId = 'contact';
 let generation = 0;
+let sendSequence = 0;
 let replay: ReturnType<typeof createReplayRecorder> | undefined;
+let appliedFPS: number | 'auto' = 'auto';
+let fpsTimer: ReturnType<typeof setInterval> | undefined;
+let previewVersion = 0;
+let previewURL: string | undefined;
+let screenshotURL: string | undefined;
+let releasePreview: (() => void) | undefined;
 let retry: { data: unknown; submissionId: string; owner: ReturnType<typeof createRelayClient>; relayId: string } | undefined;
 
 function show(value: unknown): void {
@@ -24,12 +37,71 @@ function show(value: unknown): void {
   output.textContent = JSON.stringify(results, null, 2);
 }
 
+function showCollected(json: string): void {
+  try {
+    if (json.length > 1024 * 1024) return;
+    collected.unshift(JSON.parse(json));
+    collected.length = Math.min(collected.length, 5);
+    collectedOutput.textContent = JSON.stringify(collected, null, 2);
+  } catch { /* The local viewer must not interrupt SDK delivery. */ }
+}
+
 function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+function showFPS(): void {
+  const fps = document.hidden ? undefined : replay?.currentFPS;
+  fpsOutput.textContent = fps === undefined ? 'Replay FPS: Unavailable' : `${appliedFPS === 'auto' ? 'Auto' : 'Fixed'} · ${fps} FPS`;
+}
+
+function stopFPS(): void { clearInterval(fpsTimer); fpsTimer = undefined; }
+function refreshFPS(): void {
+  stopFPS(); showFPS();
+  if (!document.hidden && replay && owners.size) fpsTimer = setInterval(showFPS, 1_000);
+}
+
+function clearPreview(text = 'No preview yet.'): void {
+  previewVersion++;
+  button('preview-video').disabled = false;
+  try { previewVideo.pause(); previewVideo.removeAttribute('src'); previewVideo.load(); } catch {}
+  previewVideo.hidden = true;
+  if (previewURL) URL.revokeObjectURL(previewURL);
+  previewURL = undefined;
+  screenshotImage.removeAttribute('src'); screenshotImage.hidden = true;
+  if (screenshotURL) URL.revokeObjectURL(screenshotURL);
+  screenshotURL = undefined;
+  try { releasePreview?.(); } catch {}
+  releasePreview = undefined;
+  previewStatus.textContent = text;
+}
+
+async function preview(automatic = false): Promise<void> {
+  if (!automatic && button('preview-video').disabled) return;
+  const recorder = replay;
+  if (!recorder || !owners.size) { previewStatus.textContent = 'Replay is off.'; return; }
+  clearPreview();
+  const version = previewVersion;
+  button('preview-video').disabled = true;
+  previewStatus.textContent = 'Preparing local video…';
+  try {
+    const clip = await recorder.preview();
+    if (version !== previewVersion) { clip.release(); return; }
+    releasePreview = () => clip.release();
+    if ('omitted' in clip) { clearPreview(`Video unavailable: ${clip.omitted}.`); return; }
+    previewURL = URL.createObjectURL(clip.video);
+    clip.release(); releasePreview = undefined;
+    previewVideo.src = previewURL; previewVideo.hidden = false;
+    previewStatus.textContent = `${clip.width} × ${clip.height} · ${(clip.durationMs / 1000).toFixed(1)} seconds · local only`;
+  } catch (error) {
+    if (version === previewVersion) clearPreview(`Preview unavailable: ${message(error)}`);
+  } finally { if (version === previewVersion) button('preview-video').disabled = false; }
+}
+
 function apply(): void {
   generation++;
+  clearPreview();
+  collected.length = 0; collectedOutput.textContent = 'No data collected yet.';
   for (const owner of owners) owner.destroy();
   owners.clear(); peers.clear();
   replay?.destroy(); replay = undefined;
@@ -39,13 +111,15 @@ function apply(): void {
     serverURL = input('base-url').value.trim().replace(/\/+$/, '');
     currentRelayId = input('relay-id').value.trim();
     const fps = document.querySelector<HTMLSelectElement>('#replay-fps')!.value;
-    if (input('enable-replay').checked) replay = createReplayRecorder({ fps: fps === 'auto' ? 'auto' : Number(fps) });
+    appliedFPS = fps === 'auto' ? 'auto' : Number(fps);
+    if (input('enable-replay').checked) replay = createReplayRecorder({ fps: appliedFPS });
     client = makeClient(currentRelayId);
     formClient = currentRelayId === 'contact' ? client : makeClient('contact');
     const endpoint = `${serverURL}/v1/sdk/teams/local-team/relays/contact`;
     for (const form of document.querySelectorAll<HTMLFormElement>('form[data-relay-example]')) form.action = endpoint;
     status.textContent = replay ? 'Ready. Replay records up to the last 10 seconds. Move or scroll before sending.' : 'Ready. Replay is off.';
   } catch (error) { status.textContent = message(error); }
+  refreshFPS();
 }
 
 function makeClient(relayId: string): ReturnType<typeof createRelayClient> {
@@ -92,9 +166,30 @@ function sample(): unknown {
 
 async function send(data: unknown, submissionId?: string, current = client, relayId = currentRelayId): Promise<void> {
   const version = generation;
+  const sequence = ++sendSequence;
   const controller = new AbortController();
+  const screenshot = !input('skip-screenshot').checked && input('allow-screenshot').checked;
+  if (!submissionId) {
+    retry = undefined; button('retry').disabled = true;
+    if (replay && screenshot) void preview(true);
+    else clearPreview(screenshot ? 'No preview yet.' : 'Media disabled for this send.');
+  }
+  const mediaVersion = previewVersion;
   const options = {
-    ...(submissionId ? { submissionId } : {}), signal: controller.signal, screenshot: !input('skip-screenshot').checked,
+    ...(submissionId ? { submissionId } : {}), signal: controller.signal, screenshot,
+    onCollected: (json: string, image?: Blob) => {
+      if (generation !== version) return;
+      showCollected(json);
+      if (submissionId || mediaVersion !== previewVersion || !screenshot || replay) return;
+      try {
+        if (image) {
+          if (screenshotURL) URL.revokeObjectURL(screenshotURL);
+          screenshotURL = URL.createObjectURL(image);
+          screenshotImage.src = screenshotURL; screenshotImage.hidden = false;
+        }
+        previewStatus.textContent = image ? 'Captured screenshot · local only' : 'Screenshot unavailable.';
+      } catch { /* The local image viewer must not interrupt SDK delivery. */ }
+    },
     ...(input('override-context').checked ? { context: { source: 'web-test-app', scope: 'one-send' } } : {}),
   };
   pending.add(controller);
@@ -102,11 +197,11 @@ async function send(data: unknown, submissionId?: string, current = client, rela
   try {
     const receipt = await current.send(data, options);
     show({ relayId, receipt });
-    if (generation === version) status.textContent = `Accepted: ${receipt.submissionId}.`;
+    if (generation === version && sequence === sendSequence) status.textContent = `Accepted: ${receipt.submissionId}.`;
   } catch (error) {
     const failedId = error instanceof RelaySendError ? error.submissionId : submissionId;
     show({ relayId, submissionId: failedId, error: message(error), cancelled: controller.signal.aborted });
-    if (generation === version) {
+    if (generation === version && sequence === sendSequence) {
       if (failedId && (current === client || current === formClient) && owners.has(current)) {
         retry = { data, submissionId: failedId, owner: current, relayId };
         button('retry').disabled = false;
@@ -147,9 +242,13 @@ button('concurrency').addEventListener('click', () => {
   void Promise.allSettled(Array.from({ length: 5 }, (_, index) => send({ test: 'concurrency', index }, undefined, waiting, 'wait')))
     .finally(() => { waiting.destroy(); owners.delete(waiting); });
 });
-button('destroy').addEventListener('click', () => { generation++; for (const owner of owners) owner.destroy(); owners.clear(); peers.clear(); retry = undefined; button('retry').disabled = true; status.textContent = 'Client destroyed. Apply connection to create another.'; });
-button('clear-replay').addEventListener('click', () => { replay?.clear(); status.textContent = replay ? 'Replay history cleared.' : 'Replay is off.'; });
-button('destroy-replay').addEventListener('click', () => { replay?.destroy(); status.textContent = 'Recorder destroyed. Data sends still work. Apply connection to create another recorder.'; });
+button('destroy').addEventListener('click', () => { generation++; clearPreview(); for (const owner of owners) owner.destroy(); owners.clear(); peers.clear(); retry = undefined; button('retry').disabled = true; status.textContent = 'Client destroyed. Apply connection to create another.'; refreshFPS(); });
+button('clear-replay').addEventListener('click', () => { clearPreview(); replay?.clear(); status.textContent = replay ? 'Replay history cleared.' : 'Replay is off.'; refreshFPS(); });
+button('destroy-replay').addEventListener('click', () => { clearPreview(); replay?.destroy(); status.textContent = 'Recorder destroyed. Data sends still work. Apply connection to create another recorder.'; refreshFPS(); });
+button('preview-video').addEventListener('click', () => { void preview(); });
+for (const id of ['allow-screenshot', 'skip-screenshot']) input(id).addEventListener('change', () => {
+  if (!input('allow-screenshot').checked || input('skip-screenshot').checked) clearPreview('Media disabled.');
+});
 button('set-context').addEventListener('click', () => {
   try { client.setContext({ source: 'web-test-app', userId: 'synthetic-demo-user' }); status.textContent = 'Demo context set for future sends.'; }
   catch (error) { status.textContent = message(error); }
@@ -158,12 +257,6 @@ button('clear-context').addEventListener('click', () => {
   try { client.clearContext(); status.textContent = 'Context cleared for future sends.'; }
   catch (error) { status.textContent = message(error); }
 });
-button('server-results').addEventListener('click', () => {
-  void fetch(`${serverURL}/_test/submissions`).then(async response => {
-    if (!response.ok) throw new Error('Could not read the local server records.');
-    output.textContent = JSON.stringify(await response.json(), null, 2);
-  }).catch(error => { status.textContent = message(error); });
-});
 document.querySelector<HTMLFormElement>('#enhanced-form')!.addEventListener('submit', event => {
   event.preventDefault();
   const data = new FormData(event.currentTarget as HTMLFormElement);
@@ -171,5 +264,7 @@ document.querySelector<HTMLFormElement>('#enhanced-form')!.addEventListener('sub
   for (const name of new Set(Array.from(data.keys()))) if (name.startsWith('_relay_')) data.delete(name);
   void send(data, undefined, formClient, 'contact');
 });
-window.addEventListener('pagehide', event => { if (!event.persisted) { for (const owner of owners) owner.destroy(); replay?.destroy(); } });
+document.addEventListener('visibilitychange', refreshFPS);
+window.addEventListener('pageshow', refreshFPS);
+window.addEventListener('pagehide', event => { stopFPS(); clearPreview(); if (!event.persisted) { for (const owner of owners) owner.destroy(); replay?.destroy(); } });
 apply();

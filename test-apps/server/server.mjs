@@ -167,6 +167,7 @@ function validate(value, multipart = false) {
 export function createTestServer({ loadFixtures = async () => JSON.parse(await readFile(fixturesURL, 'utf8')), waitMs = 30_000, multipartBodyLimit = 4 * 1024 * 1024,
   replayTicketTtlMs = 120_000, replayPendingTtlMs = 300_000, now = Date.now } = {}) {
   const submissions = new Map(); const uploads = new Map(); const replays = new Map(); const attempts = new Map(); const requests = []; const waiting = new Map();
+  const completedSockets = new WeakSet();
   const remember = (map, key, value) => { map.set(key, value); if (map.size > maxRecords) map.delete(map.keys().next().value); };
   const cleanup = () => {
     const time = now();
@@ -178,12 +179,23 @@ export function createTestServer({ loadFixtures = async () => JSON.parse(await r
       }
     }
   };
+  const disconnectUpload = request => {
+    const path = request.url?.split('?')[0] ?? '';
+    const route = request.method === 'POST' && /^\/_test\/uploads\/([0-9a-f-]+)$/.exec(path);
+    const ticket = route && uploads.get(route[1]);
+    if (!ticket || ticket.expires <= now() || ticket.outcome !== 'upload-disconnect-once' || ticket.disconnected || !completedSockets.has(request.socket)) return false;
+    ticket.disconnected = true;
+    requests.push({ method: request.method, path, status: 'disconnected', expectContinue: request.headers.expect?.toLowerCase() === '100-continue' });
+    if (requests.length > maxRecords) requests.shift();
+    request.socket.destroy(); return true;
+  };
   const server = createServer(async (request, response) => {
+    if (disconnectUpload(request)) return;
     const path = request.url?.split('?')[0] ?? '/';
     const entry = { method: request.method, path, status: null };
     if (!['/_test/submissions', '/health'].includes(path)) { requests.push(entry); if (requests.length > maxRecords) requests.shift(); }
     const release = () => { clearTimeout(waiting.get(response)); waiting.delete(response); };
-    response.once('finish', () => { entry.status = response.statusCode; release(); });
+    response.once('finish', () => { completedSockets.add(request.socket); entry.status = response.statusCode; release(); });
     response.once('close', () => { if (!response.writableFinished) entry.status = 'cancelled'; release(); });
     const send = (status, value) => {
       if (response.destroyed) return;
@@ -333,8 +345,13 @@ export function createTestServer({ loadFixtures = async () => JSON.parse(await r
       } else accept();
     } catch (error) { send(error.status ?? 500, { error: error.status ? error.message : 'Could not read the test fixture.' }); }
   });
+  server.on('checkContinue', (request, response) => {
+    if (disconnectUpload(request)) return;
+    response.writeContinue(); server.emit('request', request, response);
+  });
   server.requestTimeout = 15_000;
   server.headersTimeout = 10_000;
+  server.keepAliveTimeout = 60_000;
   return server;
 }
 

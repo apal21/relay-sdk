@@ -4,7 +4,7 @@ Read the host instructions and [README.md](README.md). Reuse the app's Applicati
 
 ## Integrate
 
-Planned Maven Central coordinates are `app.feedbackrelay:relay-sdk:0.1.0` and optional `app.feedbackrelay:relay-replay:0.1.0`. They are not published yet; use the README's source-module integration until the release exists. The runtime namespace does not change.
+The standalone Android library is not published to Maven Central yet. Do not add the planned Maven coordinates to an app as if a release exists. For local SDK development only, follow README's complete module setup; do not copy individual Kotlin files. The npm packages serve React Native hosts, not standalone Kotlin apps. The runtime namespace does not change.
 
 The `library` module is the core SDK, namespace `app.feedbackrelay.sdk`, API 24+ (Android 7). Replay can install on API 24–25 but records only on API 26+; unsupported encoders produce omissions, not event failure. This checkout uses compile SDK 36, JDK 17, AGP 8.13.2 and Kotlin 2.2.0. Inspect host plugins before changing versions. Keep normal INTERNET/ACCESS_NETWORK_STATE declarations; add no runtime permissions or dependencies.
 

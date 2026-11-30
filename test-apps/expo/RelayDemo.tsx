@@ -1,11 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Platform, Pressable, ScrollView, StatusBar, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
-import { createRelayClient, createReplayRecorder, RelaySendError, type JSONValue, type RelayClient } from './relay';
+import { AppState, Platform, Pressable, ScrollView, StatusBar, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
+import { createRelayClient, createReplayRecorder, keepReplayPreview, keepScreenshot, RelaySendError, type JSONValue, type LocalReplayPreview, type LocalScreenshot, type RelayClient, type RelaySendOptions } from './relay';
 import { fileFormData } from './fixtures';
+import VideoPreview from './VideoPreview';
+import ScreenshotPreview from './ScreenshotPreview';
 
 type Retry = { data: unknown; submissionId: string; screenshot: boolean; context: Record<string, JSONValue> };
 const team = { appId: 'app.feedbackrelay.test.expo', teamId: 'local-team', publishableKey: 'pk_local_test' };
-const relays = ['contact', 'diagnostic', 'fail-once', 'wait', 'upload-fail', 'replay-upload-fail', 'replay-complete-fail', 'small-files', 'uploads-disabled', 'disabled'];
+const relays = ['contact', 'diagnostic', 'fail-once', 'wait', 'upload-fail', 'upload-disconnect-once', 'replay-upload-fail', 'replay-complete-fail', 'small-files', 'uploads-disabled', 'disabled'];
 function Button({ title, onPress, disabled = false, id }: { title: string; onPress: () => void; disabled?: boolean; id?: string }) {
   return <Pressable testID={id} accessibilityRole="button" accessibilityLabel={title} disabled={disabled}
     accessibilityState={{ disabled }} style={[styles.button, disabled && styles.disabled]} onPress={onPress}>
@@ -19,27 +21,67 @@ export default function App() {
   const temporaryClients = useRef(new Map<string, RelayClient>());
   const retry = useRef<Retry | null>(null);
   const recorder = useRef<ReturnType<typeof createReplayRecorder> | null>(null);
+  const previewGeneration = useRef(0);
+  const previewFile = useRef<LocalReplayPreview | null>(null);
+  const previewCleanup = useRef(Promise.resolve());
+  const screenshotFile = useRef<LocalScreenshot | null>(null);
+  const mediaGeneration = useRef(0);
   const context = useRef<Record<string, JSONValue>>({ source: 'expo-test-app', platform: Platform.OS });
   const [baseUrl, setBaseUrl] = useState('http://127.0.0.1:8787');
   const [connection, setConnection] = useState({ baseUrl, screenshot: true, replay: false, fps: 'auto' as number | 'auto', revision: 0 });
   const [hostCapture, setHostCapture] = useState(true);
   const [replayEnabled, setReplayEnabled] = useState(false);
   const [replayFPS, setReplayFPS] = useState('auto');
+  const [currentFPS, setCurrentFPS] = useState<number>();
   const [relayId, setRelayId] = useState('contact');
   const [message, setMessage] = useState('A message from my own form');
   const [email, setEmail] = useState('developer@example.test');
   const [skipScreenshot, setSkipScreenshot] = useState(false);
   const [overrideContext, setOverrideContext] = useState(false);
   const [status, setStatus] = useState('Ready');
-  const [last, setLast] = useState('Send a submission, then read the test server.');
+  const [last, setLast] = useState('No receipt yet.');
+  const [collected, setCollected] = useState<{ relayId: string; json: string }[]>([]);
+  const [battery, setBattery] = useState('Unavailable');
+  const [preview, setPreview] = useState<LocalReplayPreview | null>(null);
+  const [previewBusy, setPreviewBusy] = useState(false);
+  const [previewStatus, setPreviewStatus] = useState('No local video preview yet.');
+  const [screenshot, setScreenshot] = useState<LocalScreenshot | null>(null);
+  const [screenshotStatus, setScreenshotStatus] = useState('No screenshot yet.');
   const [canRetry, setCanRetry] = useState(false);
   const [ready, setReady] = useState(false);
+
+  const clearPreview = () => {
+    previewGeneration.current++;
+    const previous = previewFile.current; previewFile.current = null;
+    setPreview(null); setPreviewBusy(false); setPreviewStatus('No local video preview yet.');
+    previewCleanup.current = previous?.release() ?? previewCleanup.current;
+    return previewCleanup.current;
+  };
+  const clearScreenshot = () => {
+    screenshotFile.current?.release(); screenshotFile.current = null; setScreenshot(null); setScreenshotStatus('No screenshot yet.');
+  };
+  useEffect(() => () => {
+    previewGeneration.current++; const previous = previewFile.current; previewFile.current = null; void previous?.release();
+    mediaGeneration.current++; screenshotFile.current?.release(); screenshotFile.current = null;
+  }, []);
 
   useEffect(() => {
     let owner: ReturnType<typeof createReplayRecorder> | null = null;
     try { owner = connection.replay ? createReplayRecorder({ fps: connection.fps }) : null; recorder.current = owner; }
     catch (error) { recorder.current = null; setStatus(`Replay unavailable: ${String(error)}`); }
     return () => { owner?.destroy(); if (recorder.current === owner) recorder.current = null; };
+  }, [connection]);
+
+  useEffect(() => {
+    let timer: ReturnType<typeof setInterval> | undefined;
+    const update = () => setCurrentFPS(recorder.current?.currentFPS);
+    const foreground = () => {
+      clearInterval(timer); timer = undefined;
+      if (AppState.currentState === 'active') { update(); timer = setInterval(update, 1000); }
+      else setCurrentFPS(undefined);
+    };
+    foreground(); const listener = AppState.addEventListener('change', foreground);
+    return () => { clearInterval(timer); listener.remove(); };
   }, [connection]);
 
   useEffect(() => {
@@ -59,19 +101,65 @@ export default function App() {
     };
   }, [connection, relayId]);
 
+  const showCollected = (relayId: string, json: string) => {
+    setCollected(records => [{ relayId, json }, ...records].slice(0, 5));
+    try {
+      const level: unknown = JSON.parse(json).submission.device.batteryLevel;
+      setBattery(typeof level === 'number' && Number.isFinite(level) && level >= 0 && level <= 1 ? `${Math.round(level * 100)}%` : 'Unavailable');
+    } catch { setBattery('Unavailable'); }
+  };
+  const previewRecording = async (automatic = false) => {
+    const owner = recorder.current; if (!owner || !automatic && previewBusy) return;
+    const generation = ++previewGeneration.current;
+    const previous = previewFile.current; previewFile.current = null; setPreview(null); setPreviewBusy(true);
+    setPreviewStatus('Preparing a local video. No request is sent.');
+    try {
+      const borrowed = owner.preview();
+      previewCleanup.current = previous?.release() ?? previewCleanup.current;
+      await previewCleanup.current;
+      const clip = await borrowed;
+      if (generation !== previewGeneration.current || recorder.current !== owner) { clip.release(); return; }
+      const copied = await keepReplayPreview(clip);
+      if (generation !== previewGeneration.current || recorder.current !== owner) { await copied.release(); return; }
+      previewFile.current = copied; setPreview(copied);
+      setPreviewStatus(copied.omitted ? `Video unavailable: ${copied.omitted}` : `${copied.width} × ${copied.height} · ${(copied.durationMs / 1000).toFixed(1)} seconds · local only`);
+    } catch (error) { if (generation === previewGeneration.current) setPreviewStatus(`Preview unavailable: ${String(error)}`); }
+    finally { if (generation === previewGeneration.current) setPreviewBusy(false); }
+  };
+  const beginMedia = (allowed: boolean, isRetry = false) => {
+    const generation = ++mediaGeneration.current; clearScreenshot();
+    if (connection.replay && allowed) { if (!isRetry) void previewRecording(true); }
+    else { void clearPreview(); setPreviewStatus(allowed ? 'Replay is not enabled.' : 'Capture disabled for this send.'); }
+    setScreenshotStatus(connection.replay ? 'Replay replaces PNG capture.' : allowed ? 'Waiting for screenshot capture…' : 'Capture disabled for this send.');
+    return generation;
+  };
+  const collectedWithMedia = (relayId: string, json: string, image: Parameters<NonNullable<RelaySendOptions['onCollected']>>[1], generation: number) => {
+    showCollected(relayId, json);
+    if (generation !== mediaGeneration.current) return;
+    clearScreenshot();
+    try {
+      const copied = keepScreenshot(image);
+      screenshotFile.current = copied ?? null; setScreenshot(copied ?? null);
+      setScreenshotStatus(copied ? 'Captured app screen · local copy' : connection.replay ? 'Replay replaces PNG capture.' : 'Screenshot unavailable or disabled.');
+    } catch (error) { setScreenshotStatus(`Screenshot preview unavailable: ${String(error)}`); }
+  };
   const submit = async (data: unknown, saved?: Retry) => {
     const owner = client.current; if (!owner) return;
     const controller = new AbortController(); controllers.current.add(controller);
     retry.current = null; setCanRetry(false); setStatus(`Sending to ${relayId}…`);
     const screenshot = !skipScreenshot && (saved?.screenshot ?? true);
+    const generation = beginMedia(connection.screenshot && screenshot, !!saved);
     const snapshotContext = saved?.context ?? (overrideContext ? { scope: 'one-send' } : { ...context.current });
     try {
-      const options = { signal: controller.signal, screenshot, ...(saved || overrideContext ? { context: snapshotContext } : {}), ...(saved ? { submissionId: saved.submissionId } : {}) };
+      const options: RelaySendOptions = { signal: controller.signal, screenshot,
+        onCollected: (json, image) => { if (client.current === owner) collectedWithMedia(relayId, json, image, generation); },
+        ...(saved || overrideContext ? { context: snapshotContext } : {}), ...(saved ? { submissionId: saved.submissionId } : {}) };
       const receipt = await owner.send(data, options);
       if (client.current !== owner) return;
       setLast(JSON.stringify(receipt, null, 2)); setStatus(`Accepted: ${receipt.submissionId}`);
     } catch (error) {
       if (client.current !== owner) return;
+      if (generation === mediaGeneration.current && !screenshotFile.current && !connection.replay) setScreenshotStatus('Screenshot unavailable or disabled.');
       if (error instanceof RelaySendError) {
         setStatus(`Error [${error.code}]: ${error.message} Submission: ${error.submissionId}`);
         setLast(`Submission ID: ${error.submissionId}`);
@@ -96,10 +184,12 @@ export default function App() {
       return peer;
     });
     const controller = new AbortController(); controllers.current.add(controller);
+    const generation = beginMedia(connection.screenshot && !skipScreenshot);
     retry.current = null; setCanRetry(false); setStatus('Sending to contact and diagnostic…');
     try {
       const receipts = await Promise.all(peers.map((peer, index) => peer.send(index ? new Error('Second relay') : custom(), {
         signal: controller.signal, screenshot: !skipScreenshot, context: overrideContext ? { scope: 'one-send' } : context.current,
+        onCollected: (json, image) => { if (client.current === owner) collectedWithMedia(index ? 'diagnostic' : 'contact', json, image, generation); },
       })));
       if (client.current === owner) { setLast(JSON.stringify(receipts, null, 2)); setStatus(`Accepted: ${receipts[0].submissionId}`); }
     } catch (error) {
@@ -109,33 +199,38 @@ export default function App() {
       controllers.current.delete(controller);
     }
   };
-  const readSubmissions = async () => {
-    try {
-      const response = await fetch(`${connection.baseUrl}/_test/submissions`);
-      if (!response.ok) throw new Error(`Test server returned ${response.status}`);
-      setLast(JSON.stringify(await response.json(), null, 2)); setStatus('Read server submissions');
-    } catch (error) { setStatus(String(error)); }
-  };
-
   return <View style={styles.page}><ScrollView testID="test.scroll" contentInsetAdjustmentBehavior="automatic"
     contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
     <Text accessibilityRole="header" style={styles.title}>Relay · Expo</Text>
     <Text>{Platform.OS} · Developer-owned controls. The SDK displays nothing.</Text>
     <Text testID="test.status" selectable accessibilityLiveRegion="polite" style={styles.status}>{status}</Text>
+    <Text testID="test.battery">Battery from latest collected diagnostics: {battery}</Text>
     <Text>Test server URL</Text>
     <TextInput accessibilityLabel="Test server URL" style={styles.input} value={baseUrl} onChangeText={setBaseUrl} autoCapitalize="none" autoCorrect={false} />
     <View style={styles.row}><Text>Allow screenshot or replay media</Text><Switch testID="test.hostScreenshot" accessibilityLabel="Allow screenshot or replay media" value={hostCapture} onValueChange={setHostCapture} /></View>
     <View style={styles.row}><Text>Record local replay (last 10 seconds)</Text><Switch testID="test.replay" accessibilityLabel="Record local replay" value={replayEnabled} onValueChange={setReplayEnabled} /></View>
     <Text>Replay FPS: auto (1–5) or a fixed number from 1 to 10</Text>
+    <Text testID="test.currentFPS">{connection.fps === 'auto' ? 'Auto' : 'Fixed'} · {currentFPS === undefined ? 'Unavailable' : `${currentFPS} FPS`}</Text>
     <TextInput testID="test.replayFPS" accessibilityLabel="Replay FPS" style={styles.input} value={replayFPS} onChangeText={setReplayFPS} autoCapitalize="none" autoCorrect={false} />
     <Button title="Apply connection" onPress={() => {
       const fps = replayFPS.trim() === 'auto' ? 'auto' : Number(replayFPS);
       if (fps !== 'auto' && (!Number.isInteger(fps) || fps < 1 || fps > 10)) { setStatus('Use auto or a whole FPS from 1 to 10.'); return; }
+      try {
+        const validation = createRelayClient({ ...team, relayId, baseUrl: baseUrl.trim(), screenshot: false }); validation.destroy();
+      } catch (error) { setStatus(`Configuration error: ${String(error)}`); return; }
+      mediaGeneration.current++; clearScreenshot(); void clearPreview(); client.current?.destroy(); recorder.current?.destroy(); recorder.current = null; setCurrentFPS(undefined); setReady(false);
       setConnection({ baseUrl: baseUrl.trim(), screenshot: hostCapture, replay: replayEnabled, fps, revision: connection.revision + 1 });
     }} />
-    <Button id="test.clearReplay" title="Clear replay history" onPress={() => { recorder.current?.clear(); setStatus('Replay history cleared.'); }} />
-    <Button id="test.destroyReplay" title="Destroy replay recorder" onPress={() => { recorder.current?.destroy(); setStatus('Recorder destroyed. Data still sends; Apply connection creates a new recorder.'); }} />
-    <Text>Replay replaces PNG capture, has no audio or gestures, and stays local until Send. Replay video uploads after the event receipt; read server submissions for completion or omission.</Text>
+    <Button id="test.previewReplay" title="Preview recording" disabled={!ready || !connection.replay || previewBusy} onPress={() => { void previewRecording(); }} />
+    <Button id="test.clearPreview" title="Clear preview" onPress={() => { void clearPreview(); }} />
+    <Text testID="test.previewStatus">{previewStatus}</Text>
+    {preview?.uri && <VideoPreview key={preview.uri} clip={preview} />}
+    <Text testID="test.screenshotStatus">{screenshotStatus}</Text>
+    {screenshot && <ScreenshotPreview key={screenshot.uri} uri={screenshot.uri} />}
+    <Button title="Clear screenshot preview" onPress={() => { mediaGeneration.current++; clearScreenshot(); }} />
+    <Button id="test.clearReplay" title="Clear replay history" onPress={() => { void clearPreview(); recorder.current?.clear(); setStatus('Replay history cleared.'); }} />
+    <Button id="test.destroyReplay" title="Destroy replay recorder" onPress={() => { void clearPreview(); recorder.current?.destroy(); setCurrentFPS(undefined); setStatus('Recorder destroyed. Data still sends; Apply connection creates a new recorder.'); }} />
+    <Text>Replay replaces PNG capture, has no audio or gestures, and stays local until Send. Replay video uploads after the event receipt.</Text>
     <Text>Relay ID</Text>
     <TextInput testID="test.relay" accessibilityLabel="Relay ID" style={styles.input} value={relayId} onChangeText={setRelayId} autoCapitalize="none" autoCorrect={false} />
     <View style={styles.choices}>{relays.map(id => <Button key={id} title={id} onPress={() => setRelayId(id)} />)}</View>
@@ -161,8 +256,12 @@ export default function App() {
     <Button id="test.context" title="Replace context" disabled={!ready} onPress={() => { context.current = { userId: 'synthetic-user' }; client.current?.setContext(context.current); setStatus('Context replaced'); }} />
     <Button title="Reject invalid context" disabled={!ready} onPress={() => { try { client.current?.setContext({ invalid: NaN }); setStatus("Unexpected context acceptance"); } catch { setStatus("Invalid context rejected"); } }} />
     <Button title="Clear context" disabled={!ready} onPress={() => { context.current = {}; client.current?.clearContext(); setStatus('Context cleared'); }} />
-    <Button id="test.destroy" title="Destroy client" onPress={() => { client.current?.destroy(); for (const peer of temporaryClients.current.values()) peer.destroy(); temporaryClients.current.clear(); client.current = null; retry.current = null; setCanRetry(false); setReady(false); setStatus('Destroyed. Apply connection to create another client.'); }} />
-    <Button title="Read server submissions" onPress={() => { void readSubmissions(); }} />
+    <Button id="test.destroy" title="Destroy client" onPress={() => { mediaGeneration.current++; clearScreenshot(); void clearPreview(); client.current?.destroy(); for (const peer of temporaryClients.current.values()) peer.destroy(); temporaryClients.current.clear(); client.current = null; retry.current = null; setCanRetry(false); setReady(false); setStatus('Destroyed. Apply connection to create another client.'); }} />
+    <Text accessibilityRole="header" style={styles.heading}>Collected locally</Text>
+    <Text>The last five prepared submissions appear before upload, even when the server is unavailable. Attachment contents and local attachment locations are excluded.</Text>
+    <Button title="Clear local records" onPress={() => { setCollected([]); setBattery('Unavailable'); }} />
+    <Text testID="test.collected" selectable style={styles.report}>{collected.length ? collected.map(record => `${record.relayId}\n${record.json}`).join('\n\n') : 'No local records yet.'}</Text>
+    <Text accessibilityRole="header" style={styles.heading}>Delivery receipt</Text>
     <Text testID="test.report" selectable style={styles.report}>{last}</Text>
   </ScrollView></View>;
 }

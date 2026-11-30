@@ -1,6 +1,8 @@
 # Native iOS test app
 
-A small UIKit host for the local Swift package. The app owns its JSON/error controls and status; Relay displays no UI. Requires macOS, Xcode with Swift 5.9+ and an iOS 15+ simulator runtime. Replay also needs an available H.264 encoder. No npm or CocoaPods step is needed. Use synthetic data and start the [local endpoint](../server/README.md) first.
+A small UIKit host for the local Swift package. The app owns its JSON/error controls and status; Relay displays no UI. Requires macOS, Xcode with Swift 5.9+ and an iOS 15+ simulator runtime. Replay also needs an available H.264 encoder. No npm or CocoaPods step is needed. Use synthetic data. Start the [local endpoint](../server/README.md) for delivery tests; local video preview does not require it.
+
+This contributor host uses the source package because its standalone Swift distribution is not published yet. To test the published React Native package on iOS, use the [Expo app](../expo/README.md).
 
 ## 1. Run with Xcode
 
@@ -45,11 +47,17 @@ Open Xcode's Device Hub (Xcode 27) or Simulator to see the device. Keep Android 
 
 ## 3. Test sends
 
-The app defaults to `http://localhost:8787`, team `local-team` and key `pk_local_test`. Connect creates a client bound to the selected relay without a network request. Switching relay replaces it and clears old retries. Send JSON to `contact`; Error/circular-object controls use the same `send(data:)` call. Screenshot and sample-context switches affect sends, and accepted metadata is available at [/_test/submissions](http://localhost:8787/_test/submissions).
+The app defaults to `http://localhost:8787`, team `local-team` and key `pk_local_test`. Connect creates a client bound to the selected relay without a network request. Switching relay replaces it and clears old retries. Send JSON to `contact`; Error/circular-object controls use the same `send(data:)` call. Screenshot and sample-context switches affect sends.
 
-Send the multipart sample and inspect its attachment size/hash. Use `fail-once`, `wait` and, with replay off, `upload-fail`. SDK options are local; there are no settings requests. Retry retains original data/destination/ID; the screenshot switch allows an explicit retry without an image. Cancel stops the running Task. Destroy permanently retires that client; Connect replaces it.
+The screen shows the latest five collected JSON records and delivery status/receipt separately. Send also displays the actual captured PNG in the app's image view, from the observer's separate Data argument. With replay enabled, a new Send starts local video preparation from current history without waiting for acceptance; same-ID retries keep the original video preview. No extra capture or server echo is needed. JSON remains binary/URI-free. Media survives delivery failure, and capture failure/absence shows unavailable. All send paths, including Retry, use the observer.
+
+Send the multipart sample and inspect its local file descriptors (name, MIME type and byte size). Use `fail-once`, `wait` and, with replay off, `upload-fail`. SDK options are local; there are no settings requests. Retry retains original data/destination/ID; the screenshot switch allows an explicit retry without an image. Cancel stops the running Task. Destroy permanently retires that client; Connect replaces it.
 
 Enable Record local replay, choose auto or fixed 1–10 FPS, then Connect. Move or scroll before Send. The recorder keeps at most 10 seconds and replaces PNG capture. Video uploads after the event receipt. Inspect its state separately: the fixture reports pending/ready/omitted, and failed media requests can leave pending or no record. See the [state checklist](../TESTING.md#optional-local-replay). Clear history and Destroy recorder test separate cleanup paths. Data sends remain usable if replay is unavailable or destroyed.
+
+The Auto/Fixed · N FPS readout refreshes about once per foreground second and shows unavailable when recording is inactive. It reports the selected capture target, not measured encoded/delivered FPS, and is not uploaded.
+
+Use Preview recording after a few seconds of activity to play a local clip without Send; a new replay Send also starts this local preview automatically. It works without the Relay endpoint: no event, receipt or media download is involved. Missing history/unsupported encoding/busy resources show an omission. The app copies the borrowed SDK clip into its own cache before releasing it, and removes the previous copy when playback is replaced or cleared. Battery displays the percentage from the latest collected snapshot, or Unavailable on devices/simulators without a reading.
 
 All form fields on this screen belong to the app. Relay does not add a modal, image preview or motion forwarding. NSError diagnostics have no original throw-site stack. Follow [TESTING.md](../TESTING.md) for expected results.
 
@@ -64,10 +72,12 @@ xcodebuild -project RelaySwiftTest.xcodeproj -scheme RelaySwiftTest \
   -parallel-testing-enabled NO CODE_SIGN_IDENTITY=- test
 ```
 
-These checks use app-owned controls for JSON/PNG acceptance, errors/cycles, local capture restrictions, retry, upload failure, replay and cancellation/destruction. The current revision has compilation checks only; these UI/replay checks have not been executed. See [verification](../../sdk/VALIDATION.md).
+These checks use app-owned controls for JSON/PNG acceptance, errors/cycles, local restrictions, retry, upload failure, replay and lifecycle. Three targeted offline checks passed: actual PNG with delivery unavailable, automatic Send video during delivery failure with real playback progress, and manual video before sending. Full-suite coverage, performance and physical-device checks remain incomplete; see the exact current scope in [verification](../../sdk/VALIDATION.md).
 
 ## Update and troubleshoot
 
 Edit [App.swift](App.swift) for host changes and `../../sdk/ios` for SDK changes, then rebuild/reinstall. Do not copy SDK sources into the app.
 
-If Xcode cannot resolve the package, preserve the repository layout. If build tools point to Command Line Tools, select full Xcode under Settings → Locations. If an app cannot contact localhost, start the endpoint and confirm its port. Physical phones do not use your computer's localhost.
+If Xcode cannot resolve the package, preserve the repository layout. If build tools point to Command Line Tools, select full Xcode under Settings → Locations. For a generic delivery failure, start the fixture and open [its health check](http://localhost:8787/health), then confirm the app URL uses port 8787. The separate backend on port 8000 uses a different contract. The local preview can still show collected data when delivery fails. Physical phones do not use your computer's localhost.
+
+Optional remote debugging: open [accepted records](http://localhost:8787/_test/submissions) manually. The app does not fetch these records.

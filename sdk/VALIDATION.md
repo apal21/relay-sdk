@@ -1,12 +1,51 @@
 # Verification and size record
 
-Updated 30 November 2026. The current revision adds local collection/media previews and a read-only selected-FPS getter. SDK configuration remains local. The version-2 event envelope and receipt stay unchanged; replay uses a separate version-1 media protocol.
+Updated 1 December 2026. The current revision adds local collection/media previews and a read-only selected-FPS getter. SDK configuration remains local. The version-2 event envelope and receipt stay unchanged; replay uses a separate version-1 media protocol.
 
-## Current revision: verification scope
+## Unreleased Android multipart upload fix
+
+Checked locally on 1 December 2026. This patch is **not published**. The three npm `0.1.0` packages from source commit `4930ffe` remain unchanged. These Android results use locally packed patched sources, not the published release.
+
+The native failure was confirmed: a reused HTTP connection returned EOF after the first write, then the native HTTP client retried with an already closed file stream. The small fix adds `Expect: 100-continue` to React Native multipart requests on Android. JSON requests, iOS, web and the standalone Swift/Kotlin SDKs are unchanged. It adds no library, native code or SDK retry loop.
+
+Strict builds and package checks passed, along with 243 web, 82 React Native core, 23 replay-addon, 64 local-endpoint and five host-player lifecycle regressions. Clean Android app/test-APK compilation passed. All seven Android UI groups passed in one clean run, covering screenshots, errors/cycles, exact multipart file hashes, retry, cancellation, destruction and replay.
+
+The endpoint deliberately closed a reused connection before sending `100 Continue` for each video. Each upload recorded exactly one injected connection failure and one complete binary POST. Two MP4 assets reached ready state at 115,649 B and 172,102 B; their SHA-256 hashes and MP4 structure were verified. PNG capture after opting out of replay also recovered from the injected connection failure.
+
+The run used one Pixel 10/API 37 emulator with software graphics, after updating Android Emulator from 36.6.11 to 37.3.10 and platform tools from 37.0.0 to 37.0.3. No physical device was tested. These results resolve the locally reproduced upload failure for the patch; they do not retroactively change the npm `0.1.0` Android result below.
+
+A final review reran the 82 core, 23 addon and 64 endpoint tests successfully. The locally packed sources also passed a fresh Expo iOS Simulator build and all eleven UI scenarios across the full run (ten passes) and corrected replay rerun (one pass). The replay rerun checks that two clients created after recorder destruction still deliver data without PNG or replay. The iOS endpoint accepted a 283,775 B MP4 with SHA-256 `a670b1a34648a673e590c0ae0b555661ffc0b9cd0462e83f0ade1eded3817b17`.
+
+The focused native Swift UI check `testRetryCannotEnableCaptureDisabledForTheOriginalSend` also passed. These are Simulator checks; no physical device pass is implied.
+
+The two Android replay/destruction groups were then rerun with the updated assertions; both passed, including two new clients delivering without media after recorder destruction. Expo TypeScript checks and the five host-player lifecycle cases also passed again.
+
+The final web checks passed: all 243 SDK regressions, the standalone TypeScript/Vite production build, the Expo Web production export and all eleven UI groups in each of Chromium and WebKit. The browser rerun includes two new clients delivering without PNG or replay after recorder destruction. These consumers still use the unchanged npm `@feedbackrelay/web@0.1.0`; only host UI/tests changed. Firefox was not rerun; its earlier launch limitation still applies.
+
+## npm 0.1.0 release-consumer checks
+
+Checked on 1 December 2026. `@feedbackrelay/web`, `@feedbackrelay/react-native` and `@feedbackrelay/react-native-replay` version `0.1.0` were published from source commit `4930ffe`. The downloaded registry packages' SHA-512 integrity values matched the release archives. During those release checks, consumer lockfiles resolved npm registry packages, without local archives or source symlinks.
+
+The clean committed source passed 243 web, 81 React Native core, 22 replay-addon and 61 local-endpoint regression tests before publication.
+
+| Consumer | Completed release checks |
+| --- | --- |
+| Standalone web, Chrome 158 | JSON, circular diagnostics and multipart submissions passed against the separate local endpoint, including exact file bytes. Local PNG display, advancing MP4 preview and preservation of local media after delivery failure passed |
+| Expo iOS | A fresh npm installation, CocoaPods integration and arm64 Simulator build passed. Eleven UI scenarios passed across the initial run and targeted replay rerun. After terminal recorder destruction, the event remains accepted without PNG or a replay record; the corrected test checks this behavior |
+| Expo Android | Fresh npm installation, arm64 app/test-APK builds and five runtime groups passed: JSON, diagnostics/PNG, errors/cycles, exact multipart file hashes, capture restrictions/invalid input and retry. The published release's full seven-group suite did not pass; the local patch checks above cover the subsequent fix |
+| Expo Web | Fresh npm types and production export passed. All 11 UI groups passed in each of Chromium and WebKit, covering normal HTML actions after page rendering, enhanced FormData/PNG, JSON/errors/cycles, exact multipart file bytes, URI objects as JSON, capture restrictions/validation, retry/upload failure, replay, cancellation and destruction. No settings GET request was made |
+
+In the published Android release run, replay registration returned an upload ticket but the native upload failed with a closed-stream error. That result remains part of npm `0.1.0`'s record. The cause and local patch verification are documented above. API 37 emulator startup freezes also limited the initial reruns. A host-player lifecycle correction passed five React Strict Mode regression tests; it did not change SDK `0.1.0`.
+
+Firefox was unavailable before SDK assertions: browser startup reached a 20-second timeout with host framebuffer/sandbox failures. No Firefox pass is claimed.
+
+These checks use desktop browsers and Simulator/emulator hosts, not physical devices. They do not establish performance, battery cost or correctness on every supported device. The earlier measurements below remain tied to their stated source and toolchains.
+
+## 30 November local-source checks
 
 Builds and checks ran one platform at a time. The Swift consumer also ran three focused offline UI checks on one iPhone 17 Pro Simulator with iOS 26.5. These verified actual PNG display, playable local MP4 before Send, and automatic local video playback after a failed Send. Playback assertions require player readiness and advancing playback time, not just a visible player. The final run also checked the Auto FPS readout.
 
-Completed checks for this revision:
+Completed checks for that source snapshot:
 
 | Target | Completed checks |
 | --- | --- |
@@ -30,7 +69,7 @@ Current JavaScript measurements follow. Native final-app measurements below are 
 
 The distribution-only source snapshot was checked locally on 30 November 2026. All three npm packages passed their existing unit suites (216 web, 76 React Native core, 16 replay), builds, archive checks and independent installation without source links. Both React Native packages passed Codegen. Twelve release/export safety tests passed. The Swift package and test sources compiled; the exported manifest resolves both products and privacy resources. These checks supplement the earlier compilation-only milestone.
 
-Android passed 84 JVM tests, Release lint, local Maven publication and compilation in a separate consumer using the published replay/core coordinates. Artifact licenses, dependency metadata and stale-signature cleanup were verified. A Central bundle and all ten detached signatures were checked locally with a disposable signing key; the test ZIP and private key were removed. An unsigned bundle was correctly refused. The GitHub workflow passed static checks but has not run remotely; production-key/Central validation, registry publication and physical-device tests remain unverified. Distribution tooling adds no SDK runtime code or dependencies.
+Android passed 84 JVM tests, Release lint, local Maven publication and compilation in a separate consumer using the published replay/core coordinates. Artifact licenses, dependency metadata and stale-signature cleanup were verified. A Central bundle and all ten detached signatures were checked locally with a disposable signing key; the test ZIP and private key were removed. An unsigned bundle was correctly refused. The GitHub workflow passed static checks but has not run remotely; production-key/Central validation, Maven Central publication and physical-device tests remain unverified. Distribution tooling adds no SDK runtime code or dependencies.
 
 ## Current web runtime size
 
@@ -81,15 +120,17 @@ Three matched minimal hosts used AGP 8.13.2, Kotlin 2.2, JDK 17, compile API 36 
 
 DEX is compiled Android code; it is compressed inside the APK. Store processing, shared host code and optimizer choices can change the final increase. Keep the control and SDK builds from the same measurement set.
 
-## Current React Native JavaScript size
+## React Native JavaScript size: unreleased upload fix
 
-Packaged JavaScript before Metro/Hermes, counting the exact runtime file list. Measurements use Node.js 26.13.1 `gzipSync` at level 6 separately per file:
+Locally packed JavaScript before Metro/Hermes, counting the exact runtime file list. These measurements include the unreleased Android multipart fix. Measurements use Node.js 26.13.1 `gzipSync` at level 6 separately per file:
 
 | Package portion | Runtime files | Raw | gzip |
 | --- | ---: | ---: | ---: |
-| Core | 7 | 41,253 B | 12,045 B |
-| Optional replay addon | 4 | 18,646 B | 5,195 B |
-| Both | 11 | 59,899 B | 17,240 B |
+| Core | 7 | 41,544 B | 12,156 B |
+| Optional replay addon | 4 | 18,921 B | 5,316 B |
+| Both | 11 | 60,465 B | 17,472 B |
+
+The published `0.1.0` baseline was 41,253 B raw / 12,045 B gzip for core and 18,646 B raw / 5,195 B gzip for replay, totaling 59,899 B / 17,240 B. The local patch adds 566 B raw / 232 B gzip across both packages.
 
 These figures cover JavaScript only. They exclude RN's native adapters/recorders and are **not** a final APK/IPA increase. A paired RN app measurement is not available. Its native code is shared with the native SDKs, but shared-code elimination and the host build prevent an exact result by adding the standalone measurements together.
 

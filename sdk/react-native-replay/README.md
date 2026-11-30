@@ -16,26 +16,7 @@ npm install @feedbackrelay/react-native@0.1.0 @feedbackrelay/react-native-replay
 
 Install pods/rebuild using your host's normal native workflow. Expo can use `npx expo run:ios` or `npx expo run:android`. JavaScript reload alone cannot install the module. The package includes its canonical recorder sources and privacy resources; do not install separate Swift/Kotlin replay packages in the same app.
 
-### Local archives for contributors
-
-To test source changes before publishing another version, use Node.js 26/npm and a complete repository checkout to pack the core first, then this addon:
-
-```sh
-cd "/path/to/relay-sdk/sdk/react-native"
-npm ci
-npm pack
-cd "/path/to/relay-sdk/sdk/react-native-replay"
-npm ci
-npm pack
-```
-
-Install both archives in your app:
-
-```sh
-npm install "/path/to/feedbackrelay-react-native-0.1.0.tgz" "/path/to/feedbackrelay-react-native-replay-0.1.0.tgz"
-```
-
-Reinstall the archives after source changes and rebuild when native code changes.
+The Android `Stream Closed` upload fix in this checkout is not included in npm `0.1.0`. Published versions are immutable; that fix needs a new release.
 
 ## 2. Attach a recorder
 
@@ -115,11 +96,34 @@ Clips use H.264 in MP4, even dimensions up to 720 pixels per edge and at most 2 
 
 After the event receipt, the addon sends `POST /v1/sdk/teams/{teamId}/relays/{relayId}/replays` with `X-Relay-Key`, `protocolVersion:1`, the original `submissionId` and either video metadata or an omission reason. A pending response supplies a binary upload ticket. The addon uploads multipart `video/mp4` without the key on the storage request, then sends `{}` to `/replays/{id}/complete`.
 
+The current source uses `Expect: 100-continue` for Android multipart uploads, checking the connection before reading the MP4 stream. The system HTTP client may reconnect before sending the body; the addon adds no retry loop. Your upload server and proxies must handle this handshake; [S3 POST supports it](https://docs.aws.amazon.com/AmazonS3/latest/developerguide/RESTObjectPOST.html). JSON, iOS and web requests are unchanged.
+
 The backend validates file length, dimensions and timing. Video failures stay separate from event acceptance. See the shared [service contract](https://github.com/apal21/relay-sdk/blob/main/sdk/CONTRACT.md).
 
 After a receipt, cancelling the completed send does not stop its separate media job. Destroy that client to cancel its media, or clear the recorder to discard all retained history and media.
 
-## Development checks
+## Contributor development
+
+To test unpublished source changes, including the Android upload fix, use Node.js 26/npm and a complete repository checkout to pack the core first, then this addon:
+
+```sh
+cd "/path/to/relay-sdk/sdk/react-native"
+npm ci
+npm pack
+cd "/path/to/relay-sdk/sdk/react-native-replay"
+npm ci
+npm pack
+```
+
+Install both generated archives in a separate app:
+
+```sh
+npm install "/path/to/feedbackrelay-react-native-0.1.0.tgz" "/path/to/feedbackrelay-react-native-replay-0.1.0.tgz"
+```
+
+Reinstall the archives after source changes and restart the bundler. Rebuild when native code changes. Normal app integration uses npm above.
+
+### Checks
 
 ```sh
 npm run build

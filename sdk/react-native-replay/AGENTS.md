@@ -6,6 +6,8 @@ Read [README.md](README.md) and the host instructions. This optional package ext
 
 Install @feedbackrelay/react-native@0.1.0 and @feedbackrelay/react-native-replay@0.1.0 from npm. Contributors can build/install both archives as shown in README.md to test source changes. Native sources and resources are already included; do not add standalone Swift/Kotlin packages to the same host.
 
+The Android upload-handshake fix is source-only; npm `0.1.0` is unchanged. A published fix requires a new version. Contributor-only archive steps can test both patched packages locally.
+
 Use Node.js 26/npm for this checkout's build and packaging commands; Node is a development tool, not a device/browser requirement.
 
 `createReplayRecorder({fps?:'auto'|number})` returns a RelayReplayProvider. Default/invalid FPS is automatic, starting 1 and adapting 1–5; valid integer 1–10 is fixed. Duration is always 10 seconds. Pass `replay: recorder` at core client creation; reuse only across the same normalized backend/team/app. Different relays/keys may share that binding. The existing screenshot boolean ceilings both PNG/replay. A replay client never falls back to PNG.
@@ -23,6 +25,8 @@ Opaque core hooks attach/freeze/accepted/cancel/detach must stay synchronous and
 Keep one actual media worker, at most 4 leases, 60-second frozen lifetime and 30-second jobs. Ordinary main/sidechannel failure retains the original clip for explicit same-ID retry; never retry automatically or capture new history on an unknown retry. Capture-disabled retries discard prior image use without renewing lease lifetime. Cancellation aborts work but holds the worker/file until the actual read/export settles. No Promise.race that starts replacement work while an old file reader still owns resources.
 
 Sidechannel: POST same relay URL + /replays, body {protocolVersion:1,submissionId,video:{mimeType:'video/mp4',byteSize,width,height,durationMs,startedBeforeEventMs,endedBeforeEventMs}} or omitted reason. Only pending+upload response permits binary multipart fields+file; storage has no key. Complete with POST /replays/{id}/complete body{}. Handle pending and terminal ready/omitted/failed/expired responses. No GET configuration or PNG fallback.
+
+Android multipart uses `Expect: 100-continue` before consuming the native MP4 stream. The system HTTP client may reconnect before the body; add no SDK retry loop. Upload servers and proxies must handle this handshake. Keep JSON/iOS/web behavior, inferred boundaries and storage credential isolation unchanged.
 
 Read-only currentFPS:number|undefined reads existing native selected-rate state, not measured/encoded/delivered throughput. Inactive/backgrounded/unavailable/destroyed or failed native reads yield undefined. Do not add a sampling timer/upload or bridge calls after destroy.
 

@@ -20,25 +20,6 @@ From your app folder, install the SDK:
 npm install @feedbackrelay/web@0.1.0
 ```
 
-### Local archive for contributors
-
-To test SDK source changes before publishing another version, build a local archive from this repository:
-
-```sh
-cd "/path/to/relay-sdk/sdk/web"
-npm ci
-npm pack
-```
-
-This creates `feedbackrelay-web-0.1.0.tgz`. Install it in your app:
-
-```sh
-cd "/path/to/your-web-app"
-npm install "/path/to/relay-sdk/sdk/web/feedbackrelay-web-0.1.0.tgz"
-```
-
-Replace paths with your actual folders. Repack and reinstall after SDK changes, even if the version is unchanged. `npm pack` does not publish to a registry.
-
 ## 2. Create a client and send
 
 ```ts
@@ -317,7 +298,26 @@ Publishable keys identify submission scope, not app authenticity. The service mu
 
 After a receipt, cancelling the completed send does not stop its separate media job. Destroy that client to cancel its media, or clear the recorder to discard all retained history and media.
 
-## Development checks
+## Contributor development
+
+The npm installation above is all an app needs. To test SDK source changes locally, build an archive from a repository checkout:
+
+```sh
+cd "/path/to/relay-sdk/sdk/web"
+npm ci
+npm pack
+```
+
+Install the generated archive in a separate app:
+
+```sh
+cd "/path/to/your-web-app"
+npm install "/path/to/relay-sdk/sdk/web/feedbackrelay-web-0.1.0.tgz"
+```
+
+Replace the paths with your folders. Repack and reinstall after source changes. `npm pack` does not publish anything.
+
+### Checks
 
 From this SDK folder:
 

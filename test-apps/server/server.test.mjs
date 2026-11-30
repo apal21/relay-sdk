@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { readFile } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
+import { Agent, request as httpRequest } from 'node:http';
 import { createTestServer, teamId, publishableKey } from './server.mjs';
 
 async function fixture(t, options = {}) {
@@ -866,6 +867,75 @@ test('replay upload and completion failures preserve the accepted base receipt',
   }
   const inspected = await state(); assert.equal(inspected.submissions.length, 2); assert.equal(inspected.replays.length, 2);
   assert.ok(inspected.replays.every(replay => replay.status === 'pending'));
+});
+
+for (const expectContinue of [false, true]) test(`reused media connection disconnects once ${expectContinue ? 'before 100 Continue' : 'without Expect'} and accepts the original retry bytes`, async t => {
+  const { post, route, state } = await fixture(t);
+  const endpoint = route('upload-disconnect-once'); const value = submission(); const video = mp4();
+  assert.equal((await post(endpoint, value)).status, 200);
+  const pending = await (await post(endpoint + '/replays', replayBody(value, videoDescriptor(video)))).json();
+  const form = new FormData(); form.append('key', pending.upload.fields.key);
+  form.append('file', new Blob([video], { type: 'video/mp4' }), 'test.mp4');
+  const encoded = new Request(pending.upload.url, { method: 'POST', body: form });
+  const bytes = Buffer.from(await encoded.arrayBuffer());
+  const agent = new Agent({ keepAlive: true, maxSockets: 1 }); t.after(() => agent.destroy());
+  const warmed = await new Promise((resolve, reject) => {
+    const request = httpRequest(new URL('/health', pending.upload.url), { agent }, response => {
+      response.resume(); response.once('end', () => resolve(response.statusCode));
+    });
+    request.setTimeout(5_000, () => request.destroy(new Error('Connection warm-up timed out.')));
+    request.once('error', reject); request.end();
+  });
+  assert.equal(warmed, 200);
+  let continues = 0;
+  const send = () => new Promise((resolve, reject) => {
+    const request = httpRequest(pending.upload.url, { method: 'POST', agent, headers: {
+      'Content-Type': encoded.headers.get('content-type'), 'Content-Length': bytes.length,
+      ...(expectContinue ? { Expect: '100-continue' } : {}),
+    } }, response => { response.resume(); response.once('end', () => resolve(response.statusCode)); });
+    request.once('error', reject);
+    request.setTimeout(5_000, () => request.destroy(new Error('Upload test timed out.')));
+    if (expectContinue) {
+      request.once('continue', () => { continues++; request.end(bytes); });
+      request.flushHeaders();
+    } else request.end(bytes);
+  });
+  await assert.rejects(send(), error => ['ECONNRESET', 'EPIPE'].includes(error.code));
+  assert.equal(continues, 0, 'The first connection closes before permission to read the file');
+  assert.equal(await send(), 204); assert.equal(continues, expectContinue ? 1 : 0);
+  assert.equal((await post(endpoint + '/replays/' + pending.id + '/complete', replayComplete())).status, 200);
+  const inspected = await state();
+  assert.equal(inspected.submissions.length, 1); assert.equal(inspected.replays[0].status, 'ready');
+  assert.equal(inspected.replays[0].sha256, digest(video));
+  const attempts = inspected.requests.filter(entry => entry.path === new URL(pending.upload.url).pathname);
+  assert.deepEqual(attempts.map(entry => entry.status), ['disconnected', 204]);
+  assert.equal(attempts[0].expectContinue, expectContinue);
+});
+
+test('the disconnect fixture accepts a fresh media connection without injecting a fault', async t => {
+  const { post, route, state } = await fixture(t);
+  const endpoint = route('upload-disconnect-once'); const value = submission(); const video = mp4();
+  assert.equal((await post(endpoint, value)).status, 200);
+  const pending = await (await post(endpoint + '/replays', replayBody(value, videoDescriptor(video)))).json();
+  const form = new FormData(); form.append('key', pending.upload.fields.key);
+  form.append('file', new Blob([video], { type: 'video/mp4' }), 'test.mp4');
+  const encoded = new Request(pending.upload.url, { method: 'POST', body: form });
+  const bytes = Buffer.from(await encoded.arrayBuffer());
+  let continued = false;
+  const status = await new Promise((resolve, reject) => {
+    const request = httpRequest(pending.upload.url, { method: 'POST', agent: false, headers: {
+      'Content-Type': encoded.headers.get('content-type'), 'Content-Length': bytes.length, Expect: '100-continue',
+    } }, response => { response.resume(); response.once('end', () => resolve(response.statusCode)); });
+    request.once('error', reject);
+    request.setTimeout(5_000, () => request.destroy(new Error('Upload test timed out.')));
+    request.once('continue', () => { continued = true; request.end(bytes); });
+    request.flushHeaders();
+  });
+  assert.equal(status, 204); assert.equal(continued, true);
+  assert.equal((await post(endpoint + '/replays/' + pending.id + '/complete', replayComplete())).status, 200);
+  const inspected = await state();
+  assert.equal(inspected.replays[0].status, 'ready'); assert.equal(inspected.replays[0].sha256, digest(video));
+  assert.deepEqual(inspected.requests.filter(entry => entry.path === new URL(pending.upload.url).pathname).map(entry => entry.status), [204]);
 });
 
 test('reset clears replay records and invalidates their storage tickets', async t => {

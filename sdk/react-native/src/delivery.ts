@@ -44,9 +44,13 @@ async function request(url: string, init: RequestInit, signal: AbortSignal, json
     aborted(controller.signal);
     // Expo's replacement fetch rejects native file-URI parts. RN's installed
     // transport uploads them without reading PNG bytes into JavaScript.
-    const transport: typeof fetch = init.body instanceof FormData
+    const multipart = init.body instanceof FormData;
+    const transport: typeof fetch = multipart
       ? require('react-native/Libraries/Network/fetch').fetch : fetch;
-    const response = await transport(url, { ...init, signal: controller.signal, credentials: 'omit', redirect: 'error' });
+    // Check stale Android connections before consuming a one-shot file stream.
+    const headers = multipart && require('react-native').Platform.OS === 'android'
+      ? { ...init.headers, Expect: '100-continue' } : init.headers;
+    const response = await transport(url, { ...init, headers, signal: controller.signal, credentials: 'omit', redirect: 'error' });
     aborted(controller.signal);
     if (!response.ok) throw new Error('Relay request failed.');
     if (!json) return {};

@@ -2,6 +2,7 @@ package app.feedbackrelay.testapp.android
 
 import android.app.Activity
 import android.graphics.Typeface
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.text.InputType
@@ -16,11 +17,31 @@ import android.widget.ScrollView
 import android.widget.Spinner
 import android.widget.Switch
 import android.widget.TextView
+import android.widget.VideoView
+import android.widget.MediaController
+import android.widget.ImageView
 
 class MainActivity : Activity() {
     private val app get() = application as RelayTestApplication
     private lateinit var status: TextView
     private lateinit var result: TextView
+    private lateinit var collected: TextView
+    private lateinit var battery: TextView
+    private lateinit var previewStatus: TextView
+    private lateinit var previewButton: Button
+    private lateinit var video: VideoView
+    private var playingFile: String? = null
+    private lateinit var screenshot: ImageView
+    private lateinit var screenshotStatus: TextView
+    private lateinit var fpsStatus: TextView
+    private var fpsResumed = false
+    private val fpsRefresh = object : Runnable {
+        override fun run() {
+            if (!fpsResumed) return
+            renderFps()
+            fpsStatus.postDelayed(this, 1_000)
+        }
+    }
     private lateinit var send: Button
     private lateinit var retry: Button
     private lateinit var cancel: Button
@@ -47,9 +68,26 @@ class MainActivity : Activity() {
         val relayId = input("Relay ID", app.relayId)
         val replay = Switch(this).apply { text = "Record local replay (last 10 seconds)"; isChecked = app.replayEnabled }; content.addView(replay)
         val fps = input("Replay FPS: auto or 1–10", app.replayFps?.toString() ?: "auto")
+        fpsStatus = TextView(this); content.addView(fpsStatus)
         action("Apply connection") { app.connect(team.text.toString(), key.text.toString(), base.text.toString(), relayId.text.toString(), replay.isChecked, fps.text.toString()) }
         action("Clear replay history") { app.clearReplay() }
         action("Destroy replay recorder") { app.destroyReplay() }
+        label("Offline replay preview. Enable recording, move or scroll, then preview before sending.")
+        previewButton = action("Preview recording without sending") { app.previewRecording() }
+        action("Clear local video") { app.clearPreview() }
+        previewStatus = TextView(this); content.addView(previewStatus)
+        video = VideoView(this).apply {
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, (240 * resources.displayMetrics.density).toInt())
+            setMediaController(MediaController(this@MainActivity))
+            setOnErrorListener { _, _, _ -> previewStatus.text = "This device could not play the local video."; true }
+        }; content.addView(video)
+        screenshotStatus = TextView(this); content.addView(screenshotStatus)
+        screenshot = ImageView(this).apply {
+            contentDescription = "Actual collected screenshot"
+            adjustViewBounds = true; scaleType = ImageView.ScaleType.FIT_CENTER; visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, (240 * resources.displayMetrics.density).toInt())
+        }; content.addView(screenshot)
         label("Applying a connection or changing relay cancels work and resets the retry.")
         label("Test relay IDs: contact, diagnostic, fail-once, wait, upload-fail. Replay replaces PNG capture; there are no settings requests.")
         label("fail-once rejects the first attempt per submission ID; wait delays acceptance for cancellation.")
@@ -74,7 +112,6 @@ class MainActivity : Activity() {
         label("Retry keeps the failed ID, relay ID, data and context. You can turn off its screenshot before retrying.")
         cancel = action("Cancel pending send") { app.cancel() }
         action("Destroy client") { app.destroyClient() }
-        action("Read server submissions") { app.readServerSubmissions() }
         action("Set demo context") { app.contextAction("set") }
         action("Clear context") { app.contextAction("clear") }
         action("Test non-finite context") { app.contextAction("invalid") }
@@ -87,7 +124,10 @@ class MainActivity : Activity() {
             }
         })
         status = TextView(this).apply { accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE }; content.addView(status)
-        label("The receipt confirms the event. Replay video uploads later; read server submissions for completion or omission. Bytes are excluded.")
+        battery = TextView(this); content.addView(battery)
+        label("Collected locally: latest five sends. Includes data and device details; image/file bytes are excluded. Collection does not mean delivery succeeded.")
+        collected = TextView(this).apply { textSize = 12f; typeface = Typeface.MONOSPACE; setTextIsSelectable(true) }; content.addView(collected)
+        label("Delivery result. The receipt confirms the event; replay uploads later.")
         result = TextView(this).apply { textSize = 12f; typeface = Typeface.MONOSPACE; setTextIsSelectable(true) }; content.addView(result)
         val scroll = ScrollView(this).apply { isFillViewport = true; addView(content) }
         scroll.setOnApplyWindowInsetsListener { view, insets ->
@@ -103,10 +143,37 @@ class MainActivity : Activity() {
         setContentView(scroll)
     }
 
-    override fun onResume() { super.onResume(); app.observe(refresh); render() }
-    override fun onPause() { app.stopObserving(refresh); super.onPause() }
+    override fun onResume() {
+        super.onResume(); app.observe(refresh); app.foreground(this); render()
+        fpsResumed = true; fpsStatus.removeCallbacks(fpsRefresh); fpsRefresh.run()
+    }
+    override fun onPause() {
+        fpsResumed = false; fpsStatus.removeCallbacks(fpsRefresh)
+        renderFps()
+        video.stopPlayback(); playingFile = null
+        app.background(this); app.stopObserving(refresh); super.onPause()
+    }
     private fun render() {
-        status.text = app.status; result.text = app.lastResultJson
+        renderFps()
+        status.text = app.status; result.text = app.lastResultJson; collected.text = app.collectedJson
+        battery.text = "Battery (last collected report): ${app.batteryText}"
+        screenshotStatus.text = app.screenshotStatus
+        screenshot.setImageBitmap(app.screenshot)
+        screenshot.visibility = if (app.screenshot == null) View.GONE else View.VISIBLE
+        previewStatus.text = app.previewStatus; previewButton.isEnabled = app.replayEnabled && !app.previewPending
+        val file = app.previewFile
+        video.visibility = if (file == null) View.GONE else View.VISIBLE
+        if (playingFile != file?.absolutePath) {
+            video.stopPlayback(); playingFile = file?.absolutePath
+            if (file != null) { video.setVideoURI(Uri.fromFile(file)); video.start() }
+        }
         send.isEnabled = !app.pending; retry.isEnabled = app.canRetry; cancel.isEnabled = app.pending
+    }
+
+    private fun renderFps() {
+        val mode = if (app.replayFps == null) "Auto" else "Fixed"
+        val fps = if (fpsResumed) app.currentReplayFps else null
+        val text = if (!app.replayEnabled) "Replay FPS: off" else if (!fpsResumed) "$mode · paused" else if (fps == null) "$mode · unavailable" else "$mode · $fps FPS"
+        if (fpsStatus.text.toString() != text) fpsStatus.text = text
     }
 }

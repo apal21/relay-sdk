@@ -33,6 +33,10 @@ X-Relay-Key: your-publishable-key
 
 Let the SDK/transport generate the matching multipart boundary; do not set that header yourself. Each file part has its own MIME type, such as `text/plain` or `image/png`, which does not replace the request's multipart Content-Type.
 
+**Unreleased Android React Native change:** The current checkout adds `Expect: 100-continue` to multipart submissions and PNG/MP4 uploads. Published npm `0.1.0` is unchanged; use the platform guides' local archive steps for this fix.
+
+This handshake checks the connection before consuming native file streams. The system HTTP client may reconnect before sending the body; the SDK adds no retry loop. API/upload servers and proxies must handle HTTP `100 Continue`; [S3 POST supports it](https://docs.aws.amazon.com/AmazonS3/latest/developerguide/RESTObjectPOST.html). JSON, iOS and web requests are unchanged.
+
 For browser use, allow the intended origins through CORS with POST/OPTIONS and the Content-Type/X-Relay-Key headers. Browser requests omit cookies and reject redirects.
 
 ## SDK envelope

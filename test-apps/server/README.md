@@ -40,10 +40,13 @@ SDK sends do not fetch settings. There is no SDK configuration GET endpoint; `GE
 | `fail-once` | First final event attempt fails; explicit retry of the same ID succeeds |
 | `wait` | Delay event acceptance 30 seconds; Cancel can abort before acceptance |
 | `upload-fail` | Reject PNG storage upload with 503 |
+| `upload-disconnect-once` | Disconnect a reused storage connection once per ticket before reading its body; accept fresh connections normally |
 | `replay-upload-fail` | Accept the event, then reject replay storage upload with 503 |
 | `replay-complete-fail` | Accept the event/upload, then reject replay completion with 503 |
 
 Edit the file and save; the next request reads it. There is no refresh operation. Restore intentional changes after testing. Server enablement and limits do not authorize local recording.
+
+The disconnect relay tests file streaming over a reused connection. A previous request must have completed on that same socket; a fresh upload connection receives no injected fault. With `Expect: 100-continue`, the disconnect occurs before the server approves sending the body. The replacement connection can then deliver the unchanged binary data. Request history records the injected fault as `status: disconnected` with an `expectContinue` flag. The Expo Android replay runner warms the connection first and checks one fault plus one complete upload per video; see its [focused replay command](../expo/README.md#8-repeat-automated-checks).
 
 ## Event submission and PNG
 
@@ -112,9 +115,9 @@ Upload tickets expire after two minutes and can be renewed by repeating the same
 
 ## Inspect and reset
 
-Open [submissions and recent requests](http://127.0.0.1:8787/_test/submissions) or an app's read-server control. The response has `submissions`, `replays` and `requests` arrays. Accepted submissions include source (`sdk`/`html`), encoding, metadata, receipt and attempt count. Multipart attachment previews contain field/name/MIME/byte size/SHA-256. Replay entries show identity, state, descriptor, optional omission reason and verified SHA-256.
+For optional remote debugging, open [submissions and recent requests](http://127.0.0.1:8787/_test/submissions) directly. Test apps do not fetch this response; their latest-five collected-data views come from the SDK observer before HTTP delivery. The response has `submissions`, `replays` and `requests` arrays. Accepted submissions include source (`sdk`/`html`), encoding, metadata, receipt and attempt count. Multipart attachment previews contain field/name/MIME/byte size/SHA-256. Replay entries show identity, state, descriptor, optional omission reason and verified SHA-256.
 
-Each collection holds at most 100 records. History stores methods, paths and outcomes, never keys or binary bodies. Binary bytes are discarded after verification/hashing; the fixture provides no media download or video playback route. Restarting clears everything. Deduplication is temporary; this is not durable storage or production authorization/abuse protection.
+Each collection holds at most 100 records. History stores methods, paths and outcomes, never keys or binary bodies. Binary bytes are discarded after verification/hashing; the fixture provides no media download or video playback route. Test-app video playback uses the recorder's offline local preview API, not this endpoint. Restarting clears everything. Deduplication is temporary; this is not durable storage or production authorization/abuse protection.
 
 Reset state and cancel waiting requests:
 
@@ -133,6 +136,6 @@ Follow [TESTING.md](../TESTING.md) for app cases. When no other verification is 
 node --test --test-concurrency=1 test-apps/server/server.test.mjs
 ```
 
-Only Node syntax checks were run for this revision; the server and tests were not executed. Historical endpoint passes do not verify replay. See [the verification record](../../sdk/VALIDATION.md).
+All 64 HTTP cases passed, including reused-connection faults with and without `100 Continue`, byte-preserving recovery and the fresh-connection guard. The locally patched Expo Android SDK also completed two real MP4 uploads through this fault path. The SDK patch is not in npm `0.1.0`; see [the verification record](../../sdk/VALIDATION.md) for source and platform scope.
 
 Tests start temporary loopback listeners and need no running endpoint, AWS credentials or database. A restricted tool environment may require permission to open a local listener.

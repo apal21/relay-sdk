@@ -8,6 +8,7 @@
   "fail-once": { "outcome": "fail-once" },
   "wait": { "outcome": "wait" },
   "upload-fail": { "outcome": "upload-fail" },
+  "upload-disconnect-once": { "outcome": "upload-disconnect-once" },
   "replay-upload-fail": { "outcome": "replay-upload-fail" },
   "replay-complete-fail": { "outcome": "replay-complete-fail" }
 }
