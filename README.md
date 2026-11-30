@@ -10,7 +10,7 @@ A [plain HTML form](sdk/web/README.md#plain-html-without-javascript) can post di
 
 ## Start here
 
-For iOS, use the [Swift installation guide](sdk/ios/README.md#1-install) to add this repository directly in Xcode. Choose the `main` branch until a versioned release is available. A local checkout is useful for SDK development and the other platforms' current local installation steps:
+Clone the repository, then follow your platform's installation guide. For iOS, add the local `sdk/ios` package in Xcode:
 
 ```sh
 git clone https://github.com/apal21/relay-sdk.git
@@ -21,7 +21,6 @@ The checkout contains:
 
 | Path | Contents |
 | --- | --- |
-| `Package.swift` | GitHub Swift Package Manager entry for core iOS and optional replay |
 | `sdk/` | SDK source, tests and independent integration guides |
 | `test-apps/` | Minimal consumer apps and a separate local test endpoint |
 
@@ -60,4 +59,4 @@ Use the [test-app guide](test-apps/README.md) to run one platform at a time. Its
 
 React Native packages the shared Swift and Kotlin sources. Edit those sources under `sdk/ios` and `sdk/android`, not generated package copies. Tests, examples and build tools do not ship as SDK runtime code.
 
-The packages are not published to registries; iOS uses Swift Package Manager directly from GitHub. The source is visible, but packages remain `UNLICENSED`; no open-source reuse license has been selected.
+The packages are not published to registries. The iOS Swift package lives in `sdk/ios` and is installed locally from a checkout. The source is visible, but packages remain `UNLICENSED`; no open-source reuse license has been selected.

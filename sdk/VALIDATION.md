@@ -20,7 +20,7 @@ Completed checks for this revision:
 
 Source review tightened recorder ownership, late callback cleanup, foreground frame scheduling and URL validation. Compilation confirms the code builds; these behaviors still need runtime tests.
 
-The repository-root Swift package also passed manifest comparison against the standalone `sdk/ios` package, iOS Simulator `build-for-testing` on arm64/x86_64, and the native consumer's Release arm64 build. Both products preserve their privacy manifests. An isolated consumer fetched the root package through Git and compiled both products for iOS Simulator. These are installation/compilation checks only; no app or tests were run. The root manifest uses the existing sources and adds no runtime implementation or dependency.
+The iOS manifest is `sdk/ios/Package.swift`; there is no repository-root Swift package. The native consumer resolves `../../sdk/ios`. The local package and consumer passed iOS Simulator compilation after this path change; no runtime test is implied.
 
 Current measurements follow. A paired final APK/IPA measurement for React Native is still unavailable. Older measurements and executed runtime checks are labeled historical below; none validate the new replay runtime. Tests, examples and development tools are excluded from app contents in these measurements.
 
