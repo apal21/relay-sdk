@@ -36,7 +36,7 @@
     "react-native": ">=0.86.3 <0.87"
   },
   "devDependencies": {
-    "@feedbackrelay/react-native": "file:../react-native/feedbackrelay-react-native-0.1.0.tgz",
+    "@feedbackrelay/react-native": "file:../react-native",
     "@react-native/codegen": "0.86.3",
     "@types/node": "^24.0.0",
     "@types/react": "^19.2.0",
@@ -61,5 +61,15 @@
     }
   },
   "license": "Apache-2.0",
-  "private": true
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/apal21/relay-sdk.git",
+    "directory": "sdk/react-native-replay"
+  },
+  "homepage": "https://github.com/apal21/relay-sdk/tree/main/sdk/react-native-replay#readme",
+  "bugs": { "url": "https://github.com/apal21/relay-sdk/issues" },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  }
 }

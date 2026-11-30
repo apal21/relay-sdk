@@ -10,7 +10,7 @@ A [plain HTML form](sdk/web/README.md#plain-html-without-javascript) can post di
 
 ## Start here
 
-Clone the repository, then follow your platform's installation guide. For iOS, add the local `sdk/ios` package in Xcode:
+Follow your platform's installation guide. Registry releases are being prepared; until a release is published, install from a local checkout:
 
 ```sh
 git clone https://github.com/apal21/relay-sdk.git
@@ -56,7 +56,8 @@ Use the [test-app guide](test-apps/README.md) to run one platform at a time. Its
 - [SDK overview](sdk/README.md): shared behavior and choosing an API.
 - [API reference](sdk/CONTRACT.md): endpoints, payloads, limits, diagnostics and HTML submissions.
 - [Verification record](sdk/VALIDATION.md): completed checks, checks still required for replay, and historical size measurements.
+- [Distribution guide](sdk/DISTRIBUTION.md): accounts, package preparation and release steps for maintainers.
 
 React Native packages the shared Swift and Kotlin sources. Edit those sources under `sdk/ios` and `sdk/android`, not generated package copies. Tests, examples and build tools do not ship as SDK runtime code.
 
-The packages are not published to registries. The iOS Swift package lives in `sdk/ios` and is installed locally from a checkout. The SDKs, examples and documentation in this repository are licensed under the [Apache License 2.0](LICENSE). Third-party components retain their own licenses.
+The packages are not published to registries yet. The iOS source package lives in `sdk/ios`; its planned distribution repository will expose that package at the repository root. The SDKs, examples and documentation in this repository are licensed under the [Apache License 2.0](LICENSE). Third-party components retain their own licenses.

@@ -8,7 +8,13 @@ The core SDK works without this package. It does not include the recorder or vid
 
 Use React Native `>=0.86.3 <0.87`, New Architecture and compatible React `^19.2.3`. Minimums are iOS 15.1 and Android API 24. Android recording needs API 26; older versions omit video while event delivery continues. RN 0.86.3 iOS tooling requires Xcode 16.1+. Hosts can require higher OS versions. Expo requires a native development/production build; Expo Go and Legacy Architecture are unsupported. Native bindings support only iOS/Android; React Native Windows/macOS are unsupported. Browser targets use the independent web SDK replay entry.
 
-Use Node.js 26/npm for this checkout's build tools. From a complete repository checkout, pack the core first, then this addon:
+Once the first npm releases are published, install both packages in your app with:
+
+```sh
+npm install @feedbackrelay/react-native @feedbackrelay/react-native-replay
+```
+
+The packages are not published yet. Until then, use Node.js 26/npm and a complete repository checkout to pack the core first, then this addon:
 
 ```sh
 cd "/path/to/relay-sdk/sdk/react-native"

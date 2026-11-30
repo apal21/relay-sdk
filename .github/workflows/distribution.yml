@@ -1,0 +1,189 @@
+name: Prepare distribution
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag, such as v0.1.0
+        required: true
+        type: string
+      publish_npm:
+        description: Publish the verified npm archives using trusted publishing
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: relay-distribution
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    runs-on: macos-15
+    timeout-minutes: 45
+    outputs:
+      commit: ${{ steps.release.outputs.commit }}
+      version: ${{ steps.release.outputs.version }}
+    env:
+      CMAKE_BUILD_PARALLEL_LEVEL: 2
+    steps:
+      - name: Validate release tag
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          if [[ ! "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "Use an existing stable version tag, such as v0.1.0."
+            exit 1
+          fi
+          if [[ "$GITHUB_REF" != "refs/tags/$RELEASE_TAG" ]]; then
+            echo "Run this workflow from the same version tag, not from a branch."
+            exit 1
+          fi
+
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+          persist-credentials: false
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 26
+          package-manager-cache: false
+
+      - name: Check tagged version
+        id: release
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          node --input-type=module <<'NODE'
+          import { appendFileSync } from 'node:fs';
+          import { execFileSync } from 'node:child_process';
+          import { checkRelease } from './sdk/scripts/release-config.mjs';
+          const { version } = checkRelease();
+          if (`v${version}` !== process.env.RELEASE_TAG) throw new Error('The tag must match the package version.');
+          if (execFileSync('git', ['status', '--porcelain'], { encoding: 'utf8' }).trim()) throw new Error('The checkout must be clean.');
+          const commit = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+          if (commit !== process.env.GITHUB_SHA) throw new Error('The workflow and package source commits must match.');
+          appendFileSync(process.env.GITHUB_OUTPUT, `version=${version}\ncommit=${commit}\n`);
+          NODE
+
+      - name: Check release tooling
+        run: node --test sdk/scripts/release-config.test.mjs
+
+      - name: Compile native iOS package and test sources
+        working-directory: sdk/ios
+        run: >-
+          xcodebuild -scheme RelaySDK -destination 'generic/platform=iOS Simulator'
+          -derivedDataPath "$RUNNER_TEMP/relay-ios-build" -jobs 2
+          CODE_SIGNING_ALLOWED=NO build-for-testing
+
+      - name: Check and export Swift package
+        run: |
+          node --test sdk/ios/scripts/export-package.test.mjs
+          node sdk/ios/scripts/export-package.mjs "$RUNNER_TEMP/relay-distribution/swift"
+
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Install Android build SDK
+        run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0"'
+
+      - name: Check and prepare native Android packages
+        working-directory: sdk/android
+        run: >-
+          ./gradlew :library:testReleaseUnitTest :replay:testReleaseUnitTest
+          :library:lintRelease :replay:lintRelease
+          :library:publishReleasePublicationToStagingRepository
+          :replay:publishReleasePublicationToStagingRepository
+          --max-workers=2 --no-daemon
+
+      - name: Collect local Android Maven repository
+        env:
+          RELEASE_VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          for artifact in relay-sdk relay-replay; do
+            destination="$RUNNER_TEMP/relay-distribution/android/app/feedbackrelay/$artifact"
+            mkdir -p "$destination"
+            cp -R "sdk/android/build/maven/app/feedbackrelay/$artifact/$RELEASE_VERSION" "$destination/"
+          done
+
+      - name: Check and pack npm packages sequentially
+        run: node sdk/scripts/prepare-npm.mjs "$RUNNER_TEMP/relay-distribution/npm"
+
+      - name: Verify build did not modify tracked files
+        run: git diff --exit-code
+
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: relay-distribution-${{ inputs.tag }}
+          path: ${{ runner.temp }}/relay-distribution
+          if-no-files-found: error
+          retention-days: 14
+
+  npm_publish:
+    if: ${{ inputs.publish_npm }}
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: npm-release
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: relay-distribution-${{ inputs.tag }}
+          path: distribution
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 26
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+
+      - name: Verify and publish the tested archives
+        working-directory: distribution/npm
+        env:
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+          RELEASE_COMMIT: ${{ needs.prepare.outputs.commit }}
+        run: |
+          node --input-type=module <<'NODE'
+          import { createHash } from 'node:crypto';
+          import { readFileSync } from 'node:fs';
+          import { execFileSync, spawnSync } from 'node:child_process';
+          const version = process.env.RELEASE_VERSION;
+          const metadata = JSON.parse(readFileSync('release.json', 'utf8'));
+          if (metadata.version !== version || metadata.commit !== process.env.RELEASE_COMMIT || metadata.dirty !== false) {
+            throw new Error('Archive metadata does not match the tested release commit.');
+          }
+          const names = ['web', 'react-native', 'react-native-replay'];
+          if (metadata.packages.length !== names.length) throw new Error('Expected exactly three packages.');
+          const packages = names.map((name, index) => {
+            const entry = metadata.packages[index];
+            const filename = `feedbackrelay-${name}-${version}.tgz`;
+            const data = readFileSync(filename);
+            if (entry.name !== `@feedbackrelay/${name}` || entry.filename !== filename || entry.sha256 !== createHash('sha256').update(data).digest('hex')) {
+              throw new Error(`Archive verification failed for ${name}.`);
+            }
+            return { ...entry, integrity: `sha512-${createHash('sha512').update(data).digest('base64')}` };
+          });
+          const sums = packages.map(entry => `${entry.sha256}  ${entry.filename}`).join('\n') + '\n';
+          if (readFileSync('SHA256SUMS', 'utf8') !== sums) throw new Error('Checksum file does not match the archives.');
+          for (const entry of packages) {
+            const existing = spawnSync('npm', ['view', `${entry.name}@${version}`, 'dist.integrity', '--json'], { encoding: 'utf8' });
+            if (existing.error) throw existing.error;
+            if (existing.status === 0) {
+              if (JSON.parse(existing.stdout) !== entry.integrity) throw new Error(`${entry.name}@${version} already exists with different contents.`);
+              process.stdout.write(`${entry.name}@${version} is already published with identical contents.\n`);
+              continue;
+            }
+            let error;
+            try { error = JSON.parse(existing.stdout).error; } catch {}
+            if (error?.code !== 'E404') throw new Error(`Could not check existing publication of ${entry.name}.`);
+            execFileSync('npm', ['publish', entry.filename, '--access', 'public', '--ignore-scripts'], { stdio: 'inherit' });
+          }
+          NODE

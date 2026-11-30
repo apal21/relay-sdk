@@ -8,9 +8,19 @@ You need a compatible API URL, team ID, relay ID and publishable key. The defaul
 
 A client always sends to its configured team/relay. Reuse it for repeated sends; create another client for another destination. Up to four sends can run at once per client.
 
-## 1. Include the library
+## 1. Install
 
-The SDK is not published to Maven. Keep the complete `sdk/android/library` folder, including its manifest, and include it in your host's `settings.gradle.kts`:
+After the first Maven Central release, add `mavenCentral()` to your host's dependency repositories and use:
+
+```kotlin
+dependencies {
+    implementation("app.feedbackrelay:relay-sdk:0.1.0")
+    // Add only for video recording:
+    // implementation("app.feedbackrelay:relay-replay:0.1.0")
+}
+```
+
+The artifacts are not published yet. Until then, keep the complete `sdk/android/library` folder, including its manifest, and include it in your host's `settings.gradle.kts`:
 
 ```kotlin
 include(":relay-sdk")

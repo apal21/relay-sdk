@@ -46,5 +46,16 @@
   "engines": {
     "node": ">=20.19"
   },
-  "license": "Apache-2.0"
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/apal21/relay-sdk.git",
+    "directory": "sdk/web"
+  },
+  "homepage": "https://github.com/apal21/relay-sdk/tree/main/sdk/web#readme",
+  "bugs": { "url": "https://github.com/apal21/relay-sdk/issues" },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  }
 }

@@ -1,10 +1,15 @@
-# Version only the SDKs, test apps and documentation.
+# Version only the SDKs, test apps, documentation and distribution workflow.
 /*
 !/.gitignore
 !/README.md
 !/LICENSE
 !/sdk/
 !/test-apps/
+!/.github/
+/.github/*
+!/.github/workflows/
+/.github/workflows/*
+!/.github/workflows/distribution.yml
 
 node_modules/
 dist/

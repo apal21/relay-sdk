@@ -448,7 +448,9 @@ test('local file limits permit overrides and reject excess before capture or upl
   const form = nativeFormData(t); form.append('file', { uri: 'file:///cache/large.bin' });
   const larger = 4 * 1024 * 1024; const calls = network(t);
   const limits = { maxFiles: 1, maxFileBytes: larger, maxTotalFileBytes: larger };
-  const m = mock(); m.native.inspectFiles = async () => JSON.stringify({ attachments: [larger] });
+  const m = mock(); m.native.inspectFiles = async value => {
+    m.calls.push({ method: 'inspectFiles', value }); return JSON.stringify({ attachments: [larger] });
+  };
   const relay = createClient(m.native, { ...configuration, uploadLimits: limits });
   limits.maxFileBytes = 0;
   await relay.send(form); assert.equal(calls.length, 1);

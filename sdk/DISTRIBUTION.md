@@ -1,0 +1,167 @@
+# Distributing Relay SDKs
+
+This guide is for maintainers. Package preparation builds files locally; it does not publish them. The first registry releases and the Swift distribution repository still need to be created.
+
+Keep `relay-sdk` as the source of truth. Edit Swift/Kotlin there, including the sources staged into the React Native packages. Publishing tools add no SDK runtime dependencies.
+
+## Packages
+
+| Platform | Distribution | Name |
+| --- | --- | --- |
+| Web | npm | `@feedbackrelay/web` |
+| React Native | npm | `@feedbackrelay/react-native` |
+| React Native replay | npm | `@feedbackrelay/react-native-replay` |
+| Native Android | Maven Central | `app.feedbackrelay:relay-sdk` |
+| Native Android replay | Maven Central | `app.feedbackrelay:relay-replay` |
+| Native iOS | Swift Package Manager | `RelaySDK` and `RelayReplay` from `apal21/relay-sdk-swift` |
+
+The initial version is `0.1.0`. Published versions are immutable: fix a released package by publishing a new version. Keep package versions and the SDK-reported version aligned.
+
+React Native needs only its npm packages, pods and a native rebuild. Its native sources, resources and Codegen configuration are included; do not also install the standalone native SDKs.
+
+## 1. Set up publishing accounts
+
+### npm
+
+1. Sign in to npm and enable two-factor authentication.
+2. Create the `feedbackrelay` npm organization, or obtain publish access if someone on your team already owns it. Being logged in does not grant access to that scope.
+3. Check your terminal login with `npm whoami`.
+
+The first release can be published interactively after the packages are reviewed. Later releases can use [npm trusted publishing](https://docs.npmjs.com/trusted-publishers) through GitHub Actions instead of a stored npm token.
+
+### Maven Central
+
+1. Sign in to [Central Portal](https://central.sonatype.com/) with GitHub.
+2. Register `app.feedbackrelay` and prove control of `feedbackrelay.app` using the DNS TXT record shown by Central.
+3. Create a PGP signing key for release artifacts. Keep its private key and password in your password manager or GitHub Actions secrets, never in this repository.
+4. Before a Central release, distribute the public key through a supported key server so Central can verify the signatures. Follow [Central's signing-key guide](https://central.sonatype.org/publish/requirements/gpg/); only the public key goes to the key server.
+
+Central requires a verified namespace and signed artifacts. See its [namespace guide](https://central.sonatype.org/register/namespace/) and [publication requirements](https://central.sonatype.org/publish/requirements/).
+
+### Swift and GitHub
+
+Create a public, empty repository named `apal21/relay-sdk-swift`. Only generated copies go there; development stays in `relay-sdk`.
+
+Swift Package Manager requires `Package.swift` at the root of the repository being installed. The source repository keeps its manifest in `sdk/ios`, so developers cannot add the source repository URL directly in Xcode. The generated distribution repository provides the required layout without adding another manifest to the source repository. No Apple Developer account is required for this Git-based distribution. See [Swift package publishing](https://docs.swift.org/latest/documentation/packagemanagerdocs/releasingpublishingapackage).
+
+Public users must be able to read both release repositories without a GitHub login. Review their contents before changing repository visibility.
+
+## 2. Prepare files locally
+
+Use Node.js 26/npm. Android preparation also needs JDK 17 and Android SDK 36. Swift compilation needs Xcode. Run commands from the `relay-sdk` repository root unless a step says otherwise.
+
+Use a clean checkout of the commit you intend to release. Finish and commit pending source changes before creating its version tag. Do not publish old archives left in SDK folders.
+
+Create an output folder outside the checkout:
+
+```sh
+relayReleaseDir="$(mktemp -d)/relay-distribution"
+node sdk/scripts/prepare-npm.mjs "$relayReleaseDir/npm"
+node sdk/ios/scripts/export-package.mjs "$relayReleaseDir/swift"
+```
+
+Both commands require an empty or nonexistent destination. The npm command installs build dependencies, checks the packages and creates the three `.tgz` archives one at a time. It also writes `SHA256SUMS` and `release.json`, recording the package hashes, source commit and whether the checkout has uncommitted changes. Local preparation allows an uncommitted checkout for inspection; release from a clean commit. The Swift command copies only its manifest, sources, tests, independent guides and license. It excludes examples, build output and release scripts.
+
+Preparation does not upload files. Review the package contents before publishing. Run consumer/native checks separately as described in the platform guides; a prepared archive alone does not prove device behavior.
+
+### Android files
+
+For an unsigned local Maven repository:
+
+```sh
+cd sdk/android
+./gradlew :library:publishReleasePublicationToStagingRepository \
+  :replay:publishReleasePublicationToStagingRepository \
+  --max-workers=2 --no-daemon
+```
+
+The result is `sdk/android/build/maven`, with both AARs and their dependency metadata. This is useful for local installation checks and requires no publishing account.
+
+To prepare the signed Central upload locally, provide these environment variables through your secret manager:
+
+| Variable | Value |
+| --- | --- |
+| `MAVEN_SIGNING_KEY` | ASCII-armored private PGP signing key |
+| `MAVEN_SIGNING_PASSWORD` | Password for that key |
+| `MAVEN_SIGNING_KEY_ID` | Optional signing subkey ID |
+
+Then, from `sdk/android`, run:
+
+```sh
+./gradlew centralBundle --max-workers=2 --no-daemon
+```
+
+The output is `build/distributions/relay-android-0.1.0.zip`. It contains both modules, their sources, documentation, POM/dependency metadata, signatures and checksums. The command refuses to create an unsigned Central bundle and does not upload it. The documentation JAR contains the actual integration guide and license; no documentation framework is added.
+
+## 3. Prepare a tagged release in GitHub Actions
+
+Commit the reviewed source and publishing files, then push its version tag, such as `v0.1.0`. The source and all package versions must agree. Tags and ordinary pushes do not publish automatically.
+
+After the intended commit is pushed and `git status --short` shows no pending changes:
+
+```sh
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+1. Open the repository's **Actions** tab and select the workflow in `.github/workflows/distribution.yml`.
+2. Choose **Run workflow**. In **Use workflow from**, select the tag `v0.1.0`, then set the `tag` input to the same value. Leave `publish_npm` unchecked. Do not select `main`.
+3. Wait for the serial package/native checks to finish.
+4. Download the `relay-distribution-v0.1.0` artifact.
+
+The artifact contains `npm/` with the three archives, hashes and release metadata; `swift/` with the exported package; and `android/` with an unsigned local Maven repository. The workflow requires the selected tag and its input to match, keeping the files and npm's build record tied to the same commit. Preparing that artifact does not create the Swift repository, publish to npm or upload to Central.
+
+Before using downloaded npm archives, open their `release.json` and confirm the expected version and commit. From the extracted artifact's `npm` folder, verify the files:
+
+```sh
+shasum -a 256 -c SHA256SUMS
+```
+
+Run first publications from these reviewed files. Signed Android Central bundles still require the separate signing step above.
+
+## 4. Publish the first npm release
+
+Only run these commands when the organization exists, the intended release is reviewed, and you are ready to make it public. `npm publish` uploads immediately.
+
+Use the exact prepared archives. Set `relayReleaseDir` to their parent folder if you downloaded them from the workflow rather than preparing locally:
+
+```sh
+npm whoami
+npm publish "$relayReleaseDir/npm/feedbackrelay-web-0.1.0.tgz" --access public --ignore-scripts
+npm publish "$relayReleaseDir/npm/feedbackrelay-react-native-0.1.0.tgz" --access public --ignore-scripts
+npm publish "$relayReleaseDir/npm/feedbackrelay-react-native-replay-0.1.0.tgz" --access public --ignore-scripts
+```
+
+Approve the requested npm two-factor challenges. Publish the React Native core before its addon, because the addon requires the core package.
+
+After publication, confirm the versions on npm and install them in an app outside this checkout. Then replace the platform guides' “not published yet” instructions with the released installation path. The local archive steps remain useful for contributors.
+
+### Later npm releases through GitHub Actions
+
+After the packages exist, add this trusted publisher in each package's npm settings:
+
+| Setting | Value |
+| --- | --- |
+| Provider | GitHub Actions |
+| Repository owner | `apal21` |
+| Repository | `relay-sdk` |
+| Workflow filename | `distribution.yml` |
+| Environment | `npm-release` |
+
+Create the matching `npm-release` environment in the GitHub repository settings. No npm publishing token is needed. Run the same workflow with the next version tag selected in **Use workflow from** and entered in `tag`; enable `publish_npm` only when ready to publish. It publishes the checked archives in dependency order. Keep version tags immutable; never rebuild different source under a released version.
+
+## 5. Publish Swift and Android
+
+For Swift, copy the exported `swift` folder's contents into the root of the distribution repository. Commit them, then create and push the matching semantic version tag, such as `0.1.0`. Do not edit the generated sources. Xcode users can then add the distribution repository URL and select `RelaySDK`, plus `RelayReplay` when needed.
+
+For Android, upload the signed ZIP in Central Portal. Review Central's validation result and explicitly publish the deployment. Do not upload the unsigned local Maven repository as a release. After Central exposes both artifacts, verify a fresh host resolves `app.feedbackrelay:relay-replay:0.1.0` and its core dependency from `mavenCentral()`.
+
+## Browser CDN use
+
+After the web npm package is public, [jsDelivr](https://www.jsdelivr.com/documentation) can serve its existing ES modules directly. For version `0.1.0`, the module URL will be:
+
+```text
+https://cdn.jsdelivr.net/npm/@feedbackrelay/web@0.1.0/dist/index.js
+```
+
+Use it from a module script and pin the full version. Relative chunks remain in the same npm package. No extra global script bundle or hosting service is needed. Plain HTML form actions remain independent and require no JavaScript.

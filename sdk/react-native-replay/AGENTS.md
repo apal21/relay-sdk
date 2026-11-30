@@ -4,6 +4,8 @@ Read [README.md](README.md) and the host instructions. This optional package ext
 
 ## Public integration
 
+After the first npm release, install @feedbackrelay/react-native and @feedbackrelay/react-native-replay. Until then, build/install both archives as shown in README.md. Native sources and resources are already included; do not add standalone Swift/Kotlin packages to the same host.
+
 Use Node.js 26/npm for this checkout's build and packaging commands; Node is a development tool, not a device/browser requirement.
 
 `createReplayRecorder({fps?:'auto'|number})` returns a RelayReplayProvider. Default/invalid FPS is automatic, starting 1 and adapting 1–5; valid integer 1–10 is fixed. Duration is always 10 seconds. Pass `replay: recorder` at core client creation; reuse only across the same normalized backend/team/app. Different relays/keys may share that binding. The existing screenshot boolean ceilings both PNG/replay. A replay client never falls back to PNG.

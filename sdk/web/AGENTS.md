@@ -6,7 +6,7 @@ Read the host instructions and [README.md](README.md). Keep the host's UI/framew
 
 Use Node.js 26/npm for this checkout's build and packaging commands; Node is a development tool, not a device/browser requirement.
 
-Install the packed @feedbackrelay/web package. `createRelayClient` requires appId/teamId/relayId/publishableKey; optional settings include baseUrl, app release, context, screenshot restriction, private selectors, local uploadLimits and replay. `send(input, options?)` returns a receipt Promise. Imports stay SSR-safe; sends need a browser. Core source/API floors are Chrome/Edge 93+, Firefox 92+ and Safari/iOS Safari 15.4+ (Object.hasOwn); do not claim old-browser certification or add polyfills. Plain HTML needs no JavaScript SDK.
+Install @feedbackrelay/web from npm once its first release exists; before publication, use the packed archive as described in README.md. `createRelayClient` requires appId/teamId/relayId/publishableKey; optional settings include baseUrl, app release, context, screenshot restriction, private selectors, local uploadLimits and replay. `send(input, options?)` returns a receipt Promise. Imports stay SSR-safe; sends need a browser. Core source/API floors are Chrome/Edge 93+, Firefox 92+ and Safari/iOS Safari 15.4+ (Object.hasOwn); do not claim old-browser certification or add polyfills. Plain HTML needs no JavaScript SDK.
 
 Browser FormData/File/Blob uploads real files. Empty files count; never remove caller parts silently. Snapshot without mutating the form. Native HTML uses hidden _relay_key; enhanced forms remove reserved fields before SDK send. No script is required for plain HTML, which returns JSON and adds no SDK diagnostics/capture.
 

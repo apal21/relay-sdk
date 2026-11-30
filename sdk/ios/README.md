@@ -10,7 +10,9 @@ A client always sends to its configured team/relay. Reuse it for repeated sends;
 
 ## 1. Install
 
-The Swift package is in `sdk/ios`. Install it locally from a checkout:
+The planned Swift distribution repository is `https://github.com/apal21/relay-sdk-swift`. After its first release, add that URL through Xcode's **File → Add Package Dependencies…**, select the released version, and add **RelaySDK** to your target. Add **RelayReplay** only for video recording. The distribution repository is generated from this source package; do not edit its copies directly.
+
+That release is not available yet. Install the source package locally from a checkout:
 
 ```sh
 git clone https://github.com/apal21/relay-sdk.git
@@ -25,7 +27,7 @@ Private repositories require a GitHub account with access.
 
 For a host Swift package, add `.package(path: "../relay-sdk/sdk/ios")` to its package dependencies and `.product(name: "RelaySDK", package: "ios")` to its target dependencies. Adjust the relative path for your folders; add the `RelayReplay` product to the target only if needed.
 
-Keep the complete source/resource folders, including each selected product's `PrivacyInfo.xcprivacy`, and rebuild after editing source. The repository root is not a Swift package and cannot be added directly by URL. Only the selected library products and required privacy resources ship in your app; tests and examples are excluded.
+Keep the complete source/resource folders, including each selected product's `PrivacyInfo.xcprivacy`, and rebuild after editing source. The `relay-sdk` source repository root is not a Swift package and cannot be added directly by URL. Only the selected library products and required privacy resources ship in your app; tests and examples are excluded.
 
 ## 2. Create a client
 
@@ -206,7 +208,7 @@ After a receipt, cancelling the completed send does not stop its separate media 
 
 ## Development checks
 
-From a repository checkout, compile the iOS package and its test sources without starting a simulator:
+From the canonical `relay-sdk` source checkout, compile the iOS package and its test sources without starting a simulator. The generated Swift distribution repository excludes examples and release scripts:
 
 ```sh
 cd "/path/to/relay-sdk/sdk/ios"

@@ -1,0 +1,78 @@
+apply plugin: 'maven-publish'
+apply plugin: 'signing'
+
+group = rootProject.group
+version = rootProject.version
+def artifactName = project.name == 'library' ? 'relay-sdk' : 'relay-replay'
+
+android {
+    publishing.singleVariant('release') { withSourcesJar() }
+}
+
+def documentationJar = tasks.register('documentationJar', Jar) {
+    archiveClassifier.set('javadoc')
+    from(rootProject.file('README.md'))
+    from('LICENSE')
+}
+tasks.withType(Jar).matching { it.name == 'sourceReleaseJar' }.configureEach {
+    from('LICENSE')
+}
+
+tasks.matching { it.name == 'publishReleasePublicationToStagingRepository' }.configureEach {
+    doFirst {
+        delete(rootProject.layout.buildDirectory.dir("maven/app/feedbackrelay/$artifactName/$version"))
+    }
+}
+
+publishing {
+    repositories.maven {
+        name = 'Staging'
+        url = uri(rootProject.layout.buildDirectory.dir('maven'))
+    }
+}
+
+afterEvaluate {
+    publishing {
+        publications {
+            release(MavenPublication) {
+                artifactId = artifactName
+                from(components.release)
+                artifact(documentationJar)
+                pom {
+                    name.set(artifactName == 'relay-sdk' ? 'Relay Android SDK' : 'Relay Android Replay')
+                    description.set(artifactName == 'relay-sdk' ? 'Headless data and diagnostic submissions for Android.' : 'Optional local video replay for the Relay Android SDK.')
+                    url.set('https://github.com/apal21/relay-sdk')
+                    licenses {
+                        license {
+                            name.set('Apache License 2.0')
+                            url.set('https://www.apache.org/licenses/LICENSE-2.0.txt')
+                        }
+                    }
+                    developers {
+                        developer {
+                            id.set('feedbackrelay')
+                            name.set('FeedbackRelay contributors')
+                            url.set('https://github.com/apal21/relay-sdk/graphs/contributors')
+                        }
+                    }
+                    scm {
+                        connection.set('scm:git:https://github.com/apal21/relay-sdk.git')
+                        developerConnection.set('scm:git:ssh://git@github.com/apal21/relay-sdk.git')
+                        url.set('https://github.com/apal21/relay-sdk')
+                    }
+                }
+            }
+        }
+    }
+    def key = providers.environmentVariable('MAVEN_SIGNING_KEY').orNull
+    if (key) {
+        signing {
+            useInMemoryPgpKeys(
+                providers.environmentVariable('MAVEN_SIGNING_KEY_ID').orNull,
+                key,
+                providers.environmentVariable('MAVEN_SIGNING_PASSWORD').orNull
+            )
+            sign(publishing.publications.release)
+        }
+    }
+}

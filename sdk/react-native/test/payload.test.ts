@@ -17,12 +17,12 @@ test('payloads preserve scalars and reference paths without invoking getters or 
 });
 
 test('error data includes causes, stacks and extra fields with secret redaction', () => {
-  const error = Object.assign(new Error('outer', { cause: new Error('inner') }), { accessToken: 'private', tokenCount: 12 });
+  const error = Object.assign(new Error('outer', { cause: new Error('inner') }), { accessToken: 'relay-test-access-token', tokenCount: 12 });
   const payload = snapshotPayload(error); const value = payload.value as Record<string, unknown>;
   assert.equal(payload.type, 'error'); assert.equal(value.message, 'outer'); assert.equal(typeof value.stack, 'string');
   assert.equal((value.cause as Record<string, unknown>).message, 'inner');
   assert.deepEqual(value.accessToken, { $type: 'redacted' }); assert.equal(value.tokenCount, 12);
-  assert.ok(!JSON.stringify(payload).includes('private'));
+  assert.ok(!JSON.stringify(payload).includes('relay-test-access-token'));
 });
 
 test('maps, sets, binary data and unreadable proxies remain JSON safe', () => {

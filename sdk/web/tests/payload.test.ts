@@ -18,11 +18,11 @@ it("preserves circular and shared reference paths", () => {
 
 it("captures errors, stacks, causes and extra fields with credential redaction", () => {
   const cause = new Error("original");
-  const error = Object.assign(new TypeError("failed", { cause }), { code: "E_FAILED", tokenCount: 12, accessToken: "private" });
+  const error = Object.assign(new TypeError("failed", { cause }), { code: "E_FAILED", tokenCount: 12, accessToken: "relay-test-access-token" });
   const result = snapshotPayload(error);
   expect(result.type).toBe("error");
   expect(result.value).toMatchObject({ $type: "error", name: "TypeError", message: "failed", stack: expect.stringContaining("failed"), cause: { message: "original" }, code: "E_FAILED", tokenCount: 12, accessToken: { $type: "redacted" } });
-  expect(JSON.stringify(result)).not.toContain("private");
+  expect(JSON.stringify(result)).not.toContain("relay-test-access-token");
 });
 
 it.each(["AbortError", "QuotaExceededError"])("preserves native %s details without invoking overridden getters", name => {

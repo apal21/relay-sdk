@@ -65,5 +65,15 @@
     }
   },
   "license": "Apache-2.0",
-  "private": true
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/apal21/relay-sdk.git",
+    "directory": "sdk/react-native"
+  },
+  "homepage": "https://github.com/apal21/relay-sdk/tree/main/sdk/react-native#readme",
+  "bugs": { "url": "https://github.com/apal21/relay-sdk/issues" },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  }
 }

@@ -14,6 +14,14 @@ A client always sends to its configured team/relay. Reuse it for repeated sends;
 
 Use Node.js 26/npm for this checkout's build tools. Core API floors are Chrome/Edge 93+, Firefox 92+, and Safari/iOS Safari 15.4+; these follow [Object.hasOwn support](https://github.com/mdn/browser-compat-data/blob/main/javascript/builtins/Object.json). The browser also needs ES modules, fetch, FormData, Blob, AbortController and Web Crypto. No polyfills or UI framework are bundled. These are source/API floors, not old-browser runtime certification; plain HTML needs no SDK or JavaScript.
 
+Once the first npm release is published, install it in your app with:
+
+```sh
+npm install @feedbackrelay/web
+```
+
+The package is not published yet. Until then, build a local archive from this repository:
+
 ```sh
 cd "/path/to/relay-sdk/sdk/web"
 npm ci

@@ -6,7 +6,7 @@ Read the host instructions and [README.md](README.md). Use the host's UI.
 
 Use Node.js 26/npm for this checkout's build and packaging commands; Node is a development tool, not a device/browser requirement.
 
-Use @feedbackrelay/react-native on RN >=0.86.3 <0.87, New Architecture and compatible React ^19.2.3. Core minimums are iOS 15.1/API 24; replay recording needs Android API 26+. RN 0.86.3 iOS tooling needs Xcode 16.1+; hosts may require higher OS versions. Install the archive, pods and rebuild. Expo needs a native build; Expo Go and Legacy Architecture are unsupported. Native bindings support only iOS/Android; React Native Windows/macOS are unsupported.
+Use @feedbackrelay/react-native on RN >=0.86.3 <0.87, New Architecture and compatible React ^19.2.3. Core minimums are iOS 15.1/API 24; replay recording needs Android API 26+. RN 0.86.3 iOS tooling needs Xcode 16.1+; hosts may require higher OS versions. Install @feedbackrelay/react-native from npm once its first release exists; until then, install the packed archive. Install pods and rebuild. The npm package includes native sources, so no standalone CocoaPods or Maven registry package is needed. Expo needs a native build; Expo Go and Legacy Architecture are unsupported. Native bindings support only iOS/Android; React Native Windows/macOS are unsupported.
 
 `createRelayClient({appId,teamId,relayId,publishableKey,...})` returns immediately; `send(input, options?)` returns a receipt Promise. No singleton/startup call is needed. Web screens use a host relay.web.ts adapter importing @feedbackrelay/web, not native bindings or a WebView.
 

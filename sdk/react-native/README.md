@@ -12,7 +12,13 @@ A client always sends to its configured team/relay. Reuse it for repeated sends;
 
 This source targets React Native `>=0.86.3 <0.87` with New Architecture and compatible React `^19.2.3`. Core minimums are iOS 15.1 and Android API 24; replay recording needs Android API 26+. The iOS toolchain for RN 0.86.3 requires Xcode 16.1+. Your host can require higher OS versions. Expo needs a development/production native build. Expo Go and Legacy Architecture are unsupported. Native bindings support only iOS and Android; React Native Windows/macOS are unsupported. Web targets use the separate web SDK, not this native package.
 
-Use Node.js 26/npm and the complete repository checkout to pack the SDK; packaging includes its shared native sources:
+Once the first npm release is published, install it in your app with:
+
+```sh
+npm install @feedbackrelay/react-native
+```
+
+The package is not published yet. Until then, use Node.js 26/npm and the complete repository checkout to pack it. Packaging includes its shared native sources:
 
 ```sh
 cd "/path/to/relay-sdk/sdk/react-native"
@@ -31,7 +37,7 @@ For bare iOS, install pods using your app's normal CocoaPods command, then rebui
 
 The archive includes shared Swift/Kotlin sources, resources and manifests. Do not also install the standalone native SDKs or link sibling source folders. Repack/reinstall after SDK changes and rebuild for native changes.
 
-For Expo Web, install the matching web SDK too. Pack `sdk/web` with `npm ci` and `npm pack`, then install its `feedbackrelay-web-0.1.0.tgz` in the same host. Keep native bindings out of the browser by adding two host files:
+For Expo Web, install the matching web SDK too: `npm install @feedbackrelay/web` after publication. Before publication, pack `sdk/web` with `npm ci` and `npm pack`, then install its `feedbackrelay-web-0.1.0.tgz` in the same host. Keep native bindings out of the browser by adding two host files:
 
 ```ts
 // relay.ts — used by native targets

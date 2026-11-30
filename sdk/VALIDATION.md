@@ -2,7 +2,7 @@
 
 Updated 30 November 2026. The current revision moves SDK options into the host app and adds optional ten-second replay modules. It removes the settings request. The version-2 event envelope and receipt stay unchanged; replay uses a separate version-1 media protocol.
 
-## Current revision: verification scope
+## Replay implementation: initial compilation checks
 
 This milestone is limited to compilation and package checks. New replay runtime, browser, simulator/emulator and physical-device checks are deferred. No completed replay recording, codec, playback, lifecycle, privacy or upload test is claimed here. Compilation alone cannot verify those behaviors.
 
@@ -23,6 +23,12 @@ Source review tightened recorder ownership, late callback cleanup, foreground fr
 The iOS manifest is `sdk/ios/Package.swift`; there is no repository-root Swift package. The native consumer resolves `../../sdk/ios`. The local package and consumer passed iOS Simulator compilation after this path change; no runtime test is implied.
 
 Current measurements follow. A paired final APK/IPA measurement for React Native is still unavailable. Older measurements and executed runtime checks are labeled historical below; none validate the new replay runtime. Tests, examples and development tools are excluded from app contents in these measurements.
+
+## Distribution preparation
+
+The distribution-only source snapshot was checked locally on 30 November 2026. All three npm packages passed their existing unit suites (216 web, 76 React Native core, 16 replay), builds, archive checks and independent installation without source links. Both React Native packages passed Codegen. Twelve release/export safety tests passed. The Swift package and test sources compiled; the exported manifest resolves both products and privacy resources. These checks supplement the earlier compilation-only milestone.
+
+Android passed 84 JVM tests, Release lint, local Maven publication and compilation in a separate consumer using the published replay/core coordinates. Artifact licenses, dependency metadata and stale-signature cleanup were verified. A Central bundle and all ten detached signatures were checked locally with a disposable signing key; the test ZIP and private key were removed. An unsigned bundle was correctly refused. The GitHub workflow passed static checks but has not run remotely; production-key/Central validation, registry publication and physical-device tests remain unverified. Distribution tooling adds no SDK runtime code or dependencies.
 
 ## Current web runtime size
 
