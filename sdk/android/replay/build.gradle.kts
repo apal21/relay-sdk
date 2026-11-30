@@ -19,3 +19,7 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20180813")
 }
+
+tasks.withType<org.gradle.api.tasks.bundling.Zip>().matching { it.name.endsWith("Aar") }.configureEach {
+    from("LICENSE")
+}

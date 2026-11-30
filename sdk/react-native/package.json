@@ -24,7 +24,8 @@
     "README.md",
     "AGENTS.md",
     "android/build.gradle",
-    "android/src/main/java"
+    "android/src/main/java",
+    "LICENSE"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.json",
@@ -63,6 +64,6 @@
       }
     }
   },
-  "license": "UNLICENSED",
+  "license": "Apache-2.0",
   "private": true
 }

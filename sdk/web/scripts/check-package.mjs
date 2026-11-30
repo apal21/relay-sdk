@@ -32,6 +32,7 @@ try {
   if (!output[0].files.some((file) => file.path === "THIRD_PARTY_NOTICES")) throw new Error("Packed renderer needs third-party notices.");
   for (const path of ["dist/replay.js", "dist/replay.d.ts"]) if (!output[0].files.some(file => file.path === path)) throw new Error("Packed package is missing optional replay exports.");
   const manifest = JSON.parse(readFileSync(join(temporary, "package/package.json"), "utf8"));
+  if (manifest.license !== "Apache-2.0" || readFileSync(join(temporary, "package/LICENSE"), "utf8") !== readFileSync(join(root, "LICENSE"), "utf8")) throw new Error("Packed package needs the Apache-2.0 declaration and full license.");
   if (Object.keys(manifest.dependencies ?? {}).length) throw new Error("The self-contained package should not install duplicate external runtime code.");
   for (const file of output[0].files.filter((file) => file.path.endsWith(".js"))) {
     const bytes = readFileSync(join(temporary, "package", file.path));

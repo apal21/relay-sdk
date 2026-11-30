@@ -3,7 +3,7 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "license": "UNLICENSED",
+  "license": "Apache-2.0",
   "scripts": {
     "setup": "node ../prepare-sdk.mjs web",
     "dev": "vite --host 127.0.0.1 --port 4174 --strictPort",

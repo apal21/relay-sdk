@@ -106,4 +106,4 @@ npm run codegen
 npm pack
 ```
 
-Run native consumer checks one platform at a time, installing both packed archives without sibling source folders. Verify actual MP4 upload, protected/background omission, retry expiry, cancellation, file cleanup and runtime reload. Codegen alone does not test a recorder on a device. Licensing remains `UNLICENSED`; no open-source license has been selected. These commands do not publish the package.
+Run native consumer checks one platform at a time, installing both packed archives without sibling source folders. Verify actual MP4 upload, protected/background omission, retry expiry, cancellation, file cleanup and runtime reload. Codegen alone does not test a recorder on a device. Licensed under the [Apache License 2.0](LICENSE). Third-party components retain their own licenses. These commands do not publish the package.

@@ -1,5 +1,5 @@
 Third-party notices for the bundled DOM capture renderer.
-The SDK author has not assigned a redistribution license to the SDK itself.
+Relay SDK code is licensed under Apache-2.0; bundled components retain the licenses below.
 
 html2canvas
 ===========

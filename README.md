@@ -59,4 +59,4 @@ Use the [test-app guide](test-apps/README.md) to run one platform at a time. Its
 
 React Native packages the shared Swift and Kotlin sources. Edit those sources under `sdk/ios` and `sdk/android`, not generated package copies. Tests, examples and build tools do not ship as SDK runtime code.
 
-The packages are not published to registries. The iOS Swift package lives in `sdk/ios` and is installed locally from a checkout. The source is visible, but packages remain `UNLICENSED`; no open-source reuse license has been selected.
+The packages are not published to registries. The iOS Swift package lives in `sdk/ios` and is installed locally from a checkout. The SDKs, examples and documentation in this repository are licensed under the [Apache License 2.0](LICENSE). Third-party components retain their own licenses.

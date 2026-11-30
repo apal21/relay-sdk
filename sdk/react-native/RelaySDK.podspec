@@ -7,7 +7,7 @@ Pod::Spec.new do |s|
   s.version = package['version']
   s.summary = package['description']
   s.homepage = 'https://github.com/apal21/relay-sdk'
-  s.license = { :type => 'UNLICENSED' }
+  s.license = { :type => 'Apache-2.0', :file => 'LICENSE' }
   s.author = 'Relay SDK'
   s.source = { :path => '.' }
   s.platforms = { :ios => '15.1' }

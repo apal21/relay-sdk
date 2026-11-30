@@ -42,4 +42,4 @@ React Native stages `RelayReplayCapture.kt`, `ReplayEncoder.kt`, `ReplayBuffer.k
 
 ## Verify changes
 
-Edit canonical sources in library/replay, preserving notices and resources. Follow the README's serial unit/lint/AAR and single-device checks. Use real MP4 extraction tests for encoder changes, plus secure-window, cancellation, retry and cleanup coverage. Keep tests/examples/build output outside runtime packages. Licensing remains UNLICENSED; no open-source license has been selected. Do not publish unless requested.
+Edit canonical sources in library/replay, preserving notices and resources. Follow the README's serial unit/lint/AAR and single-device checks. Use real MP4 extraction tests for encoder changes, plus secure-window, cancellation, retry and cleanup coverage. Keep tests/examples/build output outside runtime packages. The SDK uses the [Apache License 2.0](LICENSE). Include the license and preserve third-party notices when distributing it. Do not publish unless requested.

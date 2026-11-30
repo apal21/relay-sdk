@@ -10,7 +10,7 @@ Completed checks for this revision:
 
 | Target | Compilation/package check only |
 | --- | --- |
-| Web | SDK build/pack and isolated SSR-import/notices checks passed (11 archive files); replay/MP4/delivery test sources passed strict TypeScript compilation. No browser or unit tests executed |
+| Web | SDK build/pack and isolated SSR-import/notices checks passed (12 archive files); replay/MP4/delivery test sources passed strict TypeScript compilation. No browser or unit tests executed |
 | iOS | `build-for-testing` succeeded for the SDK, optional `RelayReplay` product and test target on generic iOS Simulator arm64/x86_64; the separate Swift consumer's Release arm64 build also passed. All 55 defined SDK test cases compiled; no tests executed |
 | Android | Core/replay Release AARs, JVM-test Kotlin, the example's Android-test APK and the separate Kotlin consumer's Debug build compiled successfully. No JVM or instrumentation tests executed |
 | React Native | Core/replay archives passed TypeScript compilation/native staging; Codegen produced both platforms' bindings. Core/addon regression sources also passed strict TypeScript compilation. No JavaScript or bridge tests executed |
@@ -164,4 +164,4 @@ Package archives, AARs, debug apps, runtime RAM and store downloads measure diff
 
 Replay additionally needs tests for H.264 support, complete MP4 playback, rolling-window boundaries, resource caps, scope sharing, cleared history, same-ID retries and event-first failure isolation. Local file allowances must also be exercised after removing the settings request. These runtime checks have not been run for this revision.
 
-Historical results apply to the listed hosts and toolchains. Packages remain `UNLICENSED`; no open-source license has been selected.
+Historical results apply to the listed hosts and toolchains. The SDKs are licensed under the [Apache License 2.0](../LICENSE); third-party components retain their own licenses.

@@ -11,3 +11,7 @@ android {
     kotlinOptions { jvmTarget = '17' }
 }
 dependencies { implementation 'com.facebook.react:react-android' }
+
+tasks.withType(Zip).matching { it.name.endsWith('Aar') }.configureEach {
+    from('../LICENSE')
+}

@@ -21,7 +21,8 @@
     "dist",
     "README.md",
     "AGENTS.md",
-    "THIRD_PARTY_NOTICES"
+    "THIRD_PARTY_NOTICES",
+    "LICENSE"
   ],
   "scripts": {
     "build": "tsc --noEmit && tsup",
@@ -45,5 +46,5 @@
   "engines": {
     "node": ">=20.19"
   },
-  "license": "UNLICENSED"
+  "license": "Apache-2.0"
 }

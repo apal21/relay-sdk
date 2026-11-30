@@ -53,7 +53,7 @@ Keep operational failures in the existing async error/result path; never convert
 - Context replaces rather than merges and is copied per send. Cancel old-user work before clearing identity context. Global capture restrictions win over per-send enabling.
 - Only diagnostic summaries redact common credential keys. Exact JSON, context, fields/files and screenshots are not automatically redacted. Keep app error recovery separate from reporting failure.
 
-The app owns all UI and file selection. Add no UI, global error interception, gestures, permissions or runtime dependency. The optional addon alone owns its bounded in-memory recording/media worker. Preserve required resources/notices. Licensing stays UNLICENSED; no open-source license has been selected. Do not publish unless requested.
+The app owns all UI and file selection. Add no UI, global error interception, gestures, permissions or runtime dependency. The optional addon alone owns its bounded in-memory recording/media worker. Preserve required resources/notices. The SDK uses the [Apache License 2.0](LICENSE). Include the license and preserve third-party notices when distributing it. Do not publish unless requested.
 
 ## Optional replay
 
