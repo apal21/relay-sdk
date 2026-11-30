@@ -1,5 +1,6 @@
 import UIKit
 import RelaySDK
+import RelayReplay
 
 @main
 final class AppDelegate: UIResponder, UIApplicationDelegate {
@@ -31,6 +32,9 @@ final class RelayDemoController: UIViewController, UITextFieldDelegate {
     private let screenshot = UISwitch()
     private let status = UILabel()
     private let context = UISwitch()
+    private let replayEnabled = UISwitch()
+    private let replayFPS = UITextField()
+    private var recorder: RelayReplayRecorder?
 
     override func viewDidLoad() {
         super.viewDidLoad(); view.backgroundColor = .systemBackground
@@ -46,13 +50,17 @@ final class RelayDemoController: UIViewController, UITextFieldDelegate {
         func button(_ title: String, _ id: String, _ action: @escaping () -> Void) { let button = UIButton(type: .system); button.setTitle(title, for: .normal); button.accessibilityIdentifier = id; button.titleLabel?.font = .preferredFont(forTextStyle: .body); button.titleLabel?.adjustsFontForContentSizeCategory = true; button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true; button.addAction(UIAction { _ in action() }, for: .touchUpInside); stack.addArrangedSubview(button) }
         label("Relay iOS test app"); label("Start the static test server, then send data. All controls on this screen belong to this app.")
         field(baseURL, text: "http://localhost:8787", id: "test.url")
+        label("Record local replay (last 10 seconds)"); replayEnabled.accessibilityIdentifier = "test.replay"; stack.addArrangedSubview(replayEnabled)
+        label("Replay FPS: auto or 1–10"); field(replayFPS, text: "auto", id: "test.replayFPS")
         button("Connect", "test.connect") { [weak self] in self?.connect() }
-        label("Relay ID: contact, diagnostic, no-screenshot, disabled, fail-once, wait, upload-fail or invalid-config")
+        button("Clear replay history", "test.clearReplay") { [weak self] in self?.recorder?.clear(); self?.status.text = "Replay history cleared." }
+        button("Destroy replay recorder", "test.destroyReplay") { [weak self] in self?.recorder?.destroy(); self?.status.text = "Recorder destroyed. Data still sends; Connect creates a new recorder." }
+        label("Relay ID: contact, diagnostic, fail-once, wait or upload-fail. Replay replaces PNG capture; sends do not fetch settings.")
         field(relayID, text: "contact", id: "test.relay")
         label("JSON data")
         input.text = "{\"message\":\"Hello from iOS\",\"count\":2}"; input.font = .preferredFont(forTextStyle: .body); input.adjustsFontForContentSizeCategory = true; input.layer.borderWidth = 1; input.layer.borderColor = UIColor.separator.cgColor
         input.accessibilityIdentifier = "test.data"; input.heightAnchor.constraint(equalToConstant: 100).isActive = true; stack.addArrangedSubview(input)
-        label("Allow screenshot"); screenshot.isOn = true; screenshot.accessibilityIdentifier = "test.screenshot"; stack.addArrangedSubview(screenshot)
+        label("Allow screenshot or replay for this send"); screenshot.isOn = true; screenshot.accessibilityIdentifier = "test.screenshot"; stack.addArrangedSubview(screenshot)
         label("Include sample custom context"); context.isOn = true; context.accessibilityIdentifier = "test.context"; stack.addArrangedSubview(context)
         button("Send JSON", "test.send") { [weak self] in self?.sendJSON() }
         button("Send error", "test.error") { [weak self] in self?.sendError() }
@@ -61,18 +69,29 @@ final class RelayDemoController: UIViewController, UITextFieldDelegate {
         button("Retry last submission", "test.retry") { [weak self] in self?.retryLast() }
         button("Cancel", "test.cancel") { [weak self] in self?.task?.cancel() }
         button("Destroy client", "test.destroy") { [weak self] in self?.generation = UUID(); self?.task?.cancel(); self?.task = nil; self?.client?.destroy(); self?.retry = nil; self?.status.text = "Destroyed. Connect to create a new client." }
+        button("Read server submissions", "test.results") { [weak self] in self?.readResults() }
+        label("The receipt confirms the event. Replay video uploads later; read server records for completion or omission.")
         status.numberOfLines = 0; status.font = .preferredFont(forTextStyle: .body); status.adjustsFontForContentSizeCategory = true; status.accessibilityIdentifier = "test.status"; stack.addArrangedSubview(status)
         connect()
     }
+    override func viewDidAppear(_ animated: Bool) { super.viewDidAppear(animated); if let window = view.window { recorder?.setWindow(window) } }
     func textFieldShouldReturn(_ textField: UITextField) -> Bool { textField.resignFirstResponder(); return true }
 
     private func connect() {
-        view.endEditing(true); generation = UUID(); task?.cancel(); task = nil; client?.destroy(); client = nil; connection = nil; retry = nil
+        view.endEditing(true); generation = UUID(); task?.cancel(); task = nil; client?.destroy(); client = nil; recorder?.destroy(); recorder = nil; connection = nil; retry = nil
+        var candidate: RelayReplayRecorder?
         do {
             guard let url = URL(string: baseURL.text ?? "") else { throw NSError(domain: "Invalid URL", code: 1) }
-            client = RelayClient(configuration: try .init(teamID: "local-team", relayID: relayID.text ?? "", publishableKey: "pk_local_test", baseURL: url))
-            connection = (baseURL.text ?? "", relayID.text ?? ""); status.text = "Ready"
-        } catch { status.text = error.localizedDescription }
+            if replayEnabled.isOn {
+                let value = replayFPS.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "auto"
+                let fps = value == "auto" ? nil : Int(value)
+                guard value == "auto" || fps.map({ (1...10).contains($0) }) == true else { throw NSError(domain: "Use auto or 1–10 FPS", code: 1) }
+                candidate = RelayReplayRecorder(fps: fps)
+            }
+            client = RelayClient(configuration: try .init(teamID: "local-team", relayID: relayID.text ?? "", publishableKey: "pk_local_test", baseURL: url), replay: candidate)
+            recorder = candidate; if let window = view.window { recorder?.setWindow(window) }
+            connection = (baseURL.text ?? "", relayID.text ?? ""); status.text = replayEnabled.isOn ? "Ready. Replay keeps the last 10 seconds; move or scroll before sending." : "Ready"
+        } catch { candidate?.destroy(); status.text = error.localizedDescription }
     }
     private func options() -> RelaySendOptions {
         .init(context: context.isOn ? ["screen": .string("Relay demo"), "userId": .string("sample-user")] : [:], screenshotEnabled: screenshot.isOn)
@@ -118,9 +137,7 @@ final class RelayDemoController: UIViewController, UITextFieldDelegate {
         view.endEditing(true)
         if connection?.baseURL != baseURL.text || connection?.relayID != relayID.text { connect() }
         guard task == nil, let client, let connection else { return }
-        let id = options.submissionID ?? UUID().uuidString.lowercased()
-        var options = options; options.submissionID = id
-        retry = (connection.baseURL, connection.relayID, data, options); status.text = "Sending: \(id)"
+        retry = nil; status.text = "Sending…"
         let generation = self.generation
         task = Task { [weak self] in
             defer { if self?.generation == generation { self?.task = nil } }
@@ -128,8 +145,20 @@ final class RelayDemoController: UIViewController, UITextFieldDelegate {
                 let result = try await client.send(data: data, from: self?.view.window, options: options)
                 guard self?.generation == generation else { return }
                 self?.status.text = "Accepted: \(result.submissionID)"; self?.retry = nil
-            } catch let error as RelaySendError { guard self?.generation == generation else { return }; self?.status.text = "Error [\(error.code.rawValue)]: \(error.message)\nSubmission: \(error.submissionID ?? id)" }
+            } catch let error as RelaySendError {
+                guard self?.generation == generation else { return }
+                if let id = error.submissionID { var saved = options; saved.submissionID = id; self?.retry = (connection.baseURL, connection.relayID, data, saved) }
+                self?.status.text = "Error [\(error.code.rawValue)]: \(error.message)\nSubmission: \(error.submissionID ?? "unavailable")"
+            }
             catch { guard self?.generation == generation else { return }; self?.status.text = error.localizedDescription }
+        }
+    }
+    private func readResults() {
+        guard let base = connection?.baseURL, let url = URL(string: base + "/_test/submissions") else { return }
+        let generation = self.generation
+        Task { [weak self] in
+            do { let (data, _) = try await URLSession.shared.data(from: url); guard self?.generation == generation else { return }; self?.status.text = String(data: data, encoding: .utf8) }
+            catch { if self?.generation == generation { self?.status.text = error.localizedDescription } }
         }
     }
     deinit { task?.cancel(); if let sampleURL { try? FileManager.default.removeItem(at: sampleURL) } }

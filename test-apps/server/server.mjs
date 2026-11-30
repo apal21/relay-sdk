@@ -2,6 +2,7 @@ import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
+import { validateMP4 } from './mp4.mjs';
 
 export const teamId = 'local-team';
 export const publishableKey = 'pk_local_test';
@@ -9,11 +10,12 @@ const fixturesURL = new URL('./relays.json', import.meta.url);
 const maxJSON = 128 * 1024;
 const maxData = 64 * 1024;
 const maxScreenshot = 8 * 1024 * 1024;
+const maxReplay = 2 * 1024 * 1024;
 const defaultUploadLimits = { maxFiles: 10, maxFileBytes: 3 * 1024 * 1024, maxTotalFileBytes: 3 * 1024 * 1024 };
 const maxRecords = 100;
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const pngSignature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
-const defaults = { schemaVersion: 2, enabled: true, screenshotEnabled: true, uploadLimits: defaultUploadLimits };
+const defaults = { enabled: true, screenshotEnabled: true, uploadLimits: defaultUploadLimits };
 const failure = (status, message) => Object.assign(new Error(message), { status });
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const size = value => Buffer.byteLength(JSON.stringify(value));
@@ -130,6 +132,28 @@ function descriptor(value) {
   return { mimeType: 'image/png', width: value.width, height: value.height, byteSize: value.byteSize };
 }
 
+function videoDescriptor(value) {
+  const fields = ['mimeType', 'byteSize', 'width', 'height', 'durationMs', 'startedBeforeEventMs', 'endedBeforeEventMs'];
+  if (!object(value) || Object.keys(value).some(key => !fields.includes(key)) || value.mimeType !== 'video/mp4' ||
+      !Number.isSafeInteger(value.byteSize) || value.byteSize < 1 || value.byteSize > maxReplay ||
+      !['width', 'height'].every(key => Number.isInteger(value[key]) && value[key] > 0 && value[key] <= 720) ||
+      !Number.isInteger(value.durationMs) || value.durationMs < 1 || value.durationMs > 10_000 ||
+      !['startedBeforeEventMs', 'endedBeforeEventMs'].every(key => Number.isInteger(value[key]) && value[key] >= 0 && value[key] <= 10_000) ||
+      Math.abs(value.startedBeforeEventMs - value.endedBeforeEventMs - value.durationMs) > 1) throw failure(400, 'Invalid replay video descriptor.');
+  return Object.fromEntries(fields.map(key => [key, value[key]]));
+}
+
+async function replayBody(request, completion = false) {
+  if ((request.headers['content-type'] ?? '').split(';')[0].trim().toLowerCase() !== 'application/json') throw failure(415, 'Replay requests require JSON.');
+  let value;
+  try { value = JSON.parse((await body(request, maxJSON)).toString('utf8')); }
+  catch (error) { if (error.status) throw error; throw failure(400, 'Invalid JSON.'); }
+  if (completion) {
+    if (!object(value) || Object.keys(value).length) throw failure(400, 'Replay completion requires an empty JSON object.');
+  } else if (!object(value) || value.protocolVersion !== 1 || typeof value.submissionId !== 'string' || !uuid.test(value.submissionId)) throw failure(400, 'Invalid replay protocol or submission ID.');
+  return value;
+}
+
 function validate(value, multipart = false) {
   if (!object(value) || value.schemaVersion !== 2 || !uuid.test(value.submissionId) ||
       !['data', 'diagnostic'].includes(value.kind) || typeof value.invokedAt !== 'string' || !Number.isFinite(Date.parse(value.invokedAt)) ||
@@ -140,9 +164,20 @@ function validate(value, multipart = false) {
 }
 
 /** Loopback test fixture only. No database, AWS, durable storage or production abuse protection. */
-export function createTestServer({ loadFixtures = async () => JSON.parse(await readFile(fixturesURL, 'utf8')), waitMs = 30_000, multipartBodyLimit = 4 * 1024 * 1024 } = {}) {
-  const submissions = new Map(); const uploads = new Map(); const attempts = new Map(); const requests = []; const waiting = new Map();
+export function createTestServer({ loadFixtures = async () => JSON.parse(await readFile(fixturesURL, 'utf8')), waitMs = 30_000, multipartBodyLimit = 4 * 1024 * 1024,
+  replayTicketTtlMs = 120_000, replayPendingTtlMs = 300_000, now = Date.now } = {}) {
+  const submissions = new Map(); const uploads = new Map(); const replays = new Map(); const attempts = new Map(); const requests = []; const waiting = new Map();
   const remember = (map, key, value) => { map.set(key, value); if (map.size > maxRecords) map.delete(map.keys().next().value); };
+  const cleanup = () => {
+    const time = now();
+    for (const [id, ticket] of uploads) if (ticket.expires <= time) uploads.delete(id);
+    for (const replay of replays.values()) {
+      if (replay.status === 'pending' && replay.expires <= time) {
+        replay.status = 'omitted'; replay.reason = 'expired'; delete replay.sha256;
+        uploads.delete(replay.id);
+      }
+    }
+  };
   const server = createServer(async (request, response) => {
     const path = request.url?.split('?')[0] ?? '/';
     const entry = { method: request.method, path, status: null };
@@ -156,6 +191,7 @@ export function createTestServer({ loadFixtures = async () => JSON.parse(await r
       response.end(value === undefined ? undefined : JSON.stringify(value));
     };
     try {
+      cleanup();
       const origin = request.headers.origin;
       if (origin && !/^http:\/\/(?:127\.0\.0\.1|localhost):(?:4174|8081)$/.test(origin)) throw failure(403, 'Origin is not a local test app.');
       if (origin) { response.setHeader('Access-Control-Allow-Origin', origin); response.setHeader('Vary', 'Origin'); }
@@ -167,34 +203,43 @@ export function createTestServer({ loadFixtures = async () => JSON.parse(await r
       if (request.method === 'GET' && path === '/') {
         send(200, { teamId, publishableKey, relays: Object.keys(await loadFixtures()), submissions: '/_test/submissions' }); return;
       }
-      if (request.method === 'GET' && path === '/_test/submissions') { send(200, { submissions: [...submissions.values()], requests }); return; }
+      if (request.method === 'GET' && path === '/_test/submissions') { send(200, { submissions: [...submissions.values()], replays: [...replays.values()].map(({ expires, ...replay }) => replay), requests }); return; }
       if (request.method === 'POST' && path === '/_test/reset') {
         if (request.headers['x-relay-key'] !== publishableKey) throw failure(401, 'Invalid test key.');
         for (const [pending, timer] of waiting) { clearTimeout(timer); pending.destroy(); }
-        waiting.clear(); submissions.clear(); uploads.clear(); attempts.clear(); requests.length = 0;
+        waiting.clear(); submissions.clear(); uploads.clear(); replays.clear(); attempts.clear(); requests.length = 0;
         send(200, { reset: true }); return;
       }
-      for (const [id, ticket] of uploads) if (ticket.expires < Date.now()) uploads.delete(id);
       const uploadRoute = /^\/_test\/uploads\/([0-9a-f-]+)$/.exec(path);
       if (request.method === 'POST' && uploadRoute) {
         if (request.headers['x-relay-key']) throw failure(400, 'Do not send the relay key to storage.');
         const ticket = uploads.get(uploadRoute[1]);
         if (!ticket) throw failure(404, 'Missing or expired upload ticket.');
-        if (ticket.outcome === 'upload-fail') throw failure(503, 'Intentional upload failure. Retry without the screenshot.');
-        const bytes = await body(request, maxScreenshot + 64 * 1024);
+        if (['upload-fail', 'replay-upload-fail'].includes(ticket.outcome)) throw failure(503, 'Intentional media upload failure.');
+        const bytes = await body(request, (ticket.replay ? maxReplay : maxScreenshot) + 64 * 1024);
         let fields;
         try { fields = await new Response(bytes, { headers: { 'Content-Type': request.headers['content-type'] ?? '' } }).formData(); }
         catch { throw failure(400, 'Invalid upload multipart body.'); }
         const file = fields.get('file');
         if (fields.getAll('key').length !== 1 || fields.get('key') !== uploadRoute[1] ||
             fields.getAll('file').length !== 1 || [...fields.keys()].some(name => name !== 'key' && name !== 'file')) throw failure(400, 'Upload fields do not match the ticket.');
-        if (!(file instanceof File) || file.type !== 'image/png') throw failure(400, 'Expected a PNG file.');
-        const png = Buffer.from(await file.arrayBuffer());
-        if (png.length !== ticket.screenshot.byteSize || png.length < 33 || !pngSignature.equals(png.subarray(0, 8)) || png.readUInt32BE(8) !== 13 || png.toString('ascii', 12, 16) !== 'IHDR' ||
-            png.readUInt32BE(16) !== ticket.screenshot.width || png.readUInt32BE(20) !== ticket.screenshot.height) throw failure(400, 'PNG length or dimensions do not match the ticket.');
+        if (!(file instanceof File) || file.type !== (ticket.replay ? 'video/mp4' : 'image/png')) throw failure(400, 'Unexpected media type.');
+        const media = Buffer.from(await file.arrayBuffer());
+        if (ticket.expires <= now() || uploads.get(uploadRoute[1]) !== ticket) throw failure(404, 'Missing or expired upload ticket.');
+        if (ticket.replay) {
+          const replay = ticket.replay;
+          if (replay.status !== 'pending' || replay.expires <= now()) throw failure(409, 'Replay is no longer pending.');
+          if (media.length !== replay.video.byteSize) throw failure(400, 'Video length does not match the ticket.');
+          try { validateMP4(media, replay.video); } catch { throw failure(400, 'Invalid H.264 MP4 or video descriptor mismatch.'); }
+          const sha256 = createHash('sha256').update(media).digest('hex');
+          if (replay.sha256 && replay.sha256 !== sha256) throw failure(409, 'Replay video is immutable.');
+          replay.sha256 = sha256;
+        } else if (media.length !== ticket.screenshot.byteSize || media.length < 33 || !pngSignature.equals(media.subarray(0, 8)) || media.readUInt32BE(8) !== 13 || media.toString('ascii', 12, 16) !== 'IHDR' ||
+            media.readUInt32BE(16) !== ticket.screenshot.width || media.readUInt32BE(20) !== ticket.screenshot.height) throw failure(400, 'PNG length or dimensions do not match the ticket.');
         ticket.uploaded = true; send(204); return;
       }
-      const route = /^\/v1\/sdk\/teams\/([^/]+)\/relays\/([^/]+)(\/uploads)?$/.exec(path);
+      const route = /^\/v1\/sdk\/teams\/([^/]+)\/relays\/([^/]+)(.*)$/.exec(path);
+      if (route && !['', '/uploads', '/replays'].includes(route[3]) && !/^\/replays\/[0-9a-f-]+\/complete$/.test(route[3])) throw failure(404, 'Unknown test route.');
       if (!route) throw failure(404, 'Unknown test route or team.');
       let requestedTeam; let relayId;
       try { requestedTeam = decodeURIComponent(route[1]); relayId = decodeURIComponent(route[2]); }
@@ -203,16 +248,50 @@ export function createTestServer({ loadFixtures = async () => JSON.parse(await r
       const fixtures = await loadFixtures();
       if (!Object.hasOwn(fixtures, relayId)) throw failure(404, 'Unknown relay. Check relays.json.');
       const fixture = fixtures[relayId];
-      const configuration = { ...defaults, ...fixture.configuration };
-      if (request.method === 'GET' && !route[3]) {
-        if (request.headers['x-relay-key'] !== publishableKey) throw failure(401, 'Invalid test key.');
-        send(200, configuration); return;
-      }
+      const configuration = { ...defaults, ...fixture };
       if (request.method !== 'POST') throw failure(405, 'Method not supported.');
+      if (route[3].startsWith('/replays')) {
+        if (request.headers['x-relay-key'] !== publishableKey) throw failure(401, 'Invalid test key.');
+        if (configuration.enabled !== true) throw failure(403, 'Relay unavailable.');
+        const completing = route[3] !== '/replays';
+        const value = await replayBody(request, completing);
+        cleanup();
+        const id = completing ? route[3].split('/')[2] : undefined;
+        const existing = completing ? [...replays.values()].find(replay => replay.id === id) : replays.get(value.submissionId);
+        const accepted = submissions.get(completing ? existing?.submissionId : value.submissionId);
+        if (!accepted) throw failure(404, 'Accept the event before attaching replay.');
+        if (accepted.relayId !== relayId) throw failure(409, 'Submission ID already belongs to another relay.');
+        if (accepted.source !== 'sdk') throw failure(400, 'Plain HTML submissions do not record replay.');
+        const state = replay => ({ id: replay.id, status: replay.status, ...(replay.reason ? { reason: replay.reason } : {}) });
+        if (completing) {
+          if (!existing) throw failure(404, 'Unknown replay.');
+          if (existing.status !== 'pending') { send(200, state(existing)); return; }
+          if (fixture.outcome === 'replay-complete-fail') throw failure(503, 'Intentional replay completion failure.');
+          if (!uploads.get(id)?.uploaded || !existing.sha256) throw failure(400, 'Replay upload is incomplete.');
+          existing.status = 'ready'; uploads.delete(id);
+          send(200, state(existing)); return;
+        }
+        if (Object.keys(value).some(key => !['protocolVersion', 'submissionId', 'video', 'omitted'].includes(key)) || Object.hasOwn(value, 'video') === Object.hasOwn(value, 'omitted')) throw failure(400, 'Provide video or an omission reason.');
+        const video = Object.hasOwn(value, 'video') ? videoDescriptor(value.video) : undefined;
+        if (!video && (typeof value.omitted !== 'string' || !/^[\x20-\x7e]{1,64}$/.test(value.omitted) || !value.omitted.trim())) throw failure(400, 'Invalid replay omission reason.');
+        if (existing?.status !== undefined && existing.status !== 'pending') { send(200, state(existing)); return; }
+        if (existing && video && JSON.stringify(existing.video) !== JSON.stringify(video)) throw failure(409, 'Replay video descriptor is immutable.');
+        if (existing && !video) { send(200, state(existing)); return; }
+        const replay = existing ?? { id: randomUUID(), submissionId: value.submissionId, relayId, status: video ? 'pending' : 'omitted', ...(video ? { video } : { reason: value.omitted }), expires: now() + replayPendingTtlMs };
+        if (!existing) remember(replays, value.submissionId, replay);
+        if (!video) { send(200, state(replay)); return; }
+        let ticket = uploads.get(replay.id);
+        if (!ticket) {
+          ticket = { submissionId: value.submissionId, relayId, replay, expires: now() + replayTicketTtlMs, uploaded: Boolean(replay.sha256), outcome: fixture.outcome };
+          remember(uploads, replay.id, ticket);
+        }
+        send(200, { ...state(replay), upload: { url: `http://127.0.0.1:${server.address().port}/_test/uploads/${replay.id}`, fields: { key: replay.id } } });
+        return;
+      }
       const { value, key, source, encoding } = await parseSubmission(request, configuration, multipartBodyLimit);
       if (key !== publishableKey) throw failure(401, 'Invalid test key.');
-      if (configuration.enabled !== true || configuration.schemaVersion !== 2 || typeof configuration.screenshotEnabled !== 'boolean') throw failure(403, 'Relay unavailable.');
-      if (route[3] && encoding !== 'json') throw failure(415, 'Upload tickets require JSON.');
+      if (configuration.enabled !== true || typeof configuration.screenshotEnabled !== 'boolean') throw failure(403, 'Relay unavailable.');
+      if (route[3] === '/uploads' && encoding !== 'json') throw failure(415, 'Upload tickets require JSON.');
       const submissionId = value?.submissionId;
       if (!object(value) || typeof submissionId !== 'string' || !uuid.test(submissionId)) throw failure(400, 'submissionId must be a UUID.');
       const accepted = submissions.get(submissionId);
@@ -220,9 +299,9 @@ export function createTestServer({ loadFixtures = async () => JSON.parse(await r
         if (accepted.relayId !== relayId) throw failure(409, 'Submission ID already belongs to another relay.');
         send(200, { receipt: accepted.receipt }); return;
       }
-      if (route[3]) {
+      if (route[3] === '/uploads') {
         if (!configuration.screenshotEnabled) throw failure(400, 'Screenshots disabled for this relay.');
-        const screenshot = descriptor(value.screenshot); const uploadId = randomUUID(); const expires = Date.now() + 120_000;
+        const screenshot = descriptor(value.screenshot); const uploadId = randomUUID(); const expires = now() + 120_000;
         remember(uploads, uploadId, { submissionId, relayId, screenshot, expires, uploaded: false, outcome: fixture.outcome });
         send(200, { uploadId, url: `http://127.0.0.1:${server.address().port}/_test/uploads/${uploadId}`, expiresAt: new Date(expires).toISOString(), fields: { key: uploadId } }); return;
       }

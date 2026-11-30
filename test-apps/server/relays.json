@@ -1,12 +1,13 @@
 {
   "contact": {},
   "diagnostic": {},
-  "no-screenshot": { "configuration": { "screenshotEnabled": false } },
-  "small-files": { "configuration": { "screenshotEnabled": false, "uploadLimits": { "maxFiles": 1, "maxFileBytes": 16, "maxTotalFileBytes": 16 } } },
-  "uploads-disabled": { "configuration": { "screenshotEnabled": false, "uploadLimits": { "maxFiles": 0, "maxFileBytes": 0, "maxTotalFileBytes": 0 } } },
-  "disabled": { "configuration": { "enabled": false } },
-  "invalid-config": { "configuration": { "schemaVersion": 999 } },
+  "no-screenshot": { "screenshotEnabled": false },
+  "small-files": { "screenshotEnabled": false, "uploadLimits": { "maxFiles": 1, "maxFileBytes": 16, "maxTotalFileBytes": 16 } },
+  "uploads-disabled": { "screenshotEnabled": false, "uploadLimits": { "maxFiles": 0, "maxFileBytes": 0, "maxTotalFileBytes": 0 } },
+  "disabled": { "enabled": false },
   "fail-once": { "outcome": "fail-once" },
   "wait": { "outcome": "wait" },
-  "upload-fail": { "outcome": "upload-fail" }
+  "upload-fail": { "outcome": "upload-fail" },
+  "replay-upload-fail": { "outcome": "replay-upload-fail" },
+  "replay-complete-fail": { "outcome": "replay-complete-fail" }
 }

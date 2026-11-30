@@ -5,8 +5,6 @@ import type { RelaySubmission } from "../src/types";
 
 const configuration = { baseUrl: "https://api.example.test/", teamId: "team", relayId: "contact", publishableKey: "pk_example" };
 const endpoint = "https://api.example.test/v1/sdk/teams/team/relays/contact";
-const settings = { schemaVersion: 2, enabled: true, screenshotEnabled: true };
-const uploadLimits = { maxFiles: 10, maxFileBytes: 3 * 1024 * 1024, maxTotalFileBytes: 3 * 1024 * 1024 };
 const report = (): RelaySubmission => ({
   schemaVersion: 2, submissionId: "c546c5e0-8145-44a9-80e6-cd3c25aebbe3", invokedAt: "2026-11-28T00:00:00Z", kind: "data", data: { message: "Broken button" },
   app: { id: "example.app" }, sdk: { name: "@feedbackrelay/web", version: "0.1.0", platform: "web" },
@@ -21,15 +19,22 @@ afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); vi.restoreAllMocks(
 
 describe("Relay transport", () => {
   it("validates service options before networking and uses the production default", async () => {
-    const fetcher = vi.fn().mockResolvedValue(response(settings)); vi.stubGlobal("fetch", fetcher);
+    const fetcher = vi.fn().mockResolvedValue(response(receipt())); vi.stubGlobal("fetch", fetcher);
     for (const change of [
       { baseUrl: "file:///tmp" }, { baseUrl: "https:example.test" }, { baseUrl: "https://user:password@example.test" },
       { baseUrl: "https://example.test/?token=x" }, { baseUrl: "https://example.test/#fragment" },
+      { baseUrl: "https://example.test/?" }, { baseUrl: "https://example.test/#" },
       { teamId: "" }, { teamId: " " }, { teamId: "." }, { teamId: ".." }, { publishableKey: "" }, { publishableKey: "key\r\nInjected: yes" },
     ]) expect(() => createTransport({ ...configuration, ...change })).toThrow(TypeError);
     expect(fetcher).not.toHaveBeenCalled();
-    await createTransport({ teamId: "team", relayId: "contact", publishableKey: "pk_example" }).configuration(signal());
+    await createTransport({ teamId: "team", relayId: "contact", publishableKey: "pk_example" }).submit(report(), signal());
     expect(fetcher.mock.calls[0]![0]).toBe("https://api.feedbackrelay.app/v1/sdk/teams/team/relays/contact");
+  });
+
+  it("preserves encoded query and fragment characters in a base path", async () => {
+    const fetcher = vi.fn().mockResolvedValue(response(receipt())); vi.stubGlobal("fetch", fetcher);
+    await createTransport({ ...configuration, baseUrl: "https://api.example.test/prefix%3F%23/" }).submit(report(), signal());
+    expect(fetcher.mock.calls[0]![0]).toBe("https://api.example.test/prefix%3F%23/v1/sdk/teams/team/relays/contact");
   });
 
   it("reads baseUrl once and rejects null or coerced objects without networking", () => {
@@ -48,7 +53,7 @@ describe("Relay transport", () => {
     vi.useFakeTimers(); const pull = vi.fn(); const cancel = vi.fn(() => new Promise<void>(() => {}));
     const stream = new ReadableStream<Uint8Array>({ pull, cancel }, { highWaterMark: 0 });
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(stream, { status: 503 })));
-    await expect(createTransport(configuration).configuration(signal())).rejects.toThrow(/request failed/);
+    await expect(createTransport(configuration).submit(report(), signal())).rejects.toThrow(/request failed/);
     expect(pull).not.toHaveBeenCalled(); expect(cancel).toHaveBeenCalledTimes(1); expect(vi.getTimerCount()).toBe(0);
   });
 
@@ -67,44 +72,13 @@ describe("Relay transport", () => {
     expect(fetcher).not.toHaveBeenCalled();
   });
 
-  it("loads fresh version-2 settings with encoded IDs and the publishable header", async () => {
-    const fetcher = vi.fn().mockResolvedValueOnce(response(settings)).mockResolvedValueOnce(response({ ...settings, enabled: false })); vi.stubGlobal("fetch", fetcher);
-    const transport = createTransport(configuration);
-    await expect(transport.configuration(signal())).resolves.toEqual({ enabled: true, screenshotEnabled: true, uploadLimits });
-    await expect(transport.configuration(signal())).resolves.toEqual({ enabled: false, screenshotEnabled: true, uploadLimits });
-    expect(fetcher).toHaveBeenCalledTimes(2);
-    expect(fetcher.mock.calls[0]).toMatchObject([endpoint, { method: "GET", headers: { "X-Relay-Key": "pk_example" }, cache: "no-store", credentials: "omit", redirect: "error" }]);
-    fetcher.mockResolvedValue(response(settings));
-    await createTransport({ ...configuration, teamId: "team / one", relayId: "relay/two" }).configuration(signal());
-    expect(fetcher.mock.calls[2]![0]).toBe("https://api.example.test/v1/sdk/teams/team%20%2F%20one/relays/relay%2Ftwo");
-  });
-
-  it.each([null, [], {}, { ...settings, schemaVersion: 1 }, { ...settings, enabled: "true" }, { ...settings, screenshotEnabled: undefined }])("rejects invalid settings: %j", async value => {
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response(value)));
-    await expect(createTransport(configuration).configuration(signal())).rejects.toThrow(/configuration/);
-  });
-
-  it.each([null, [], {}, { maxFiles: 1, maxFileBytes: 10 },
-    { maxFiles: -1, maxFileBytes: 10, maxTotalFileBytes: 20 }, { maxFiles: 1.5, maxFileBytes: 10, maxTotalFileBytes: 20 },
-    { maxFiles: 1, maxFileBytes: Number.MAX_SAFE_INTEGER + 1, maxTotalFileBytes: 20 },
-    { maxFiles: 1, maxFileBytes: "10", maxTotalFileBytes: 20 },
-  ])("rejects absent members or invalid advertised upload limits: %j", async uploadLimits => {
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response({ ...settings, uploadLimits })));
-    await expect(createTransport(configuration).configuration(signal())).rejects.toThrow(/upload limits/);
-  });
-
-  it("accepts explicit zero upload limits as valid backend configuration", async () => {
-    const uploadLimits = { maxFiles: 0, maxFileBytes: 0, maxTotalFileBytes: 0 };
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response({ ...settings, uploadLimits })));
-    await expect(createTransport(configuration).configuration(signal())).resolves.toEqual({ enabled: true, screenshotEnabled: true, uploadLimits });
-  });
 
   it("bounds response bodies and rejects malformed JSON", async () => {
     const fetcher = vi.fn().mockResolvedValueOnce(new Response(" ".repeat(64 * 1024 + 1))).mockResolvedValueOnce(new Response("not JSON"))
       .mockResolvedValueOnce(new Response(" ".repeat(64 * 1024 + 1))); vi.stubGlobal("fetch", fetcher);
     const transport = createTransport(configuration);
-    await expect(transport.configuration(signal())).rejects.toThrow(/64 KiB/);
-    await expect(transport.configuration(signal())).rejects.toThrow();
+    await expect(transport.submit(report(), signal())).rejects.toThrow(/64 KiB/);
+    await expect(transport.submit(report(), signal())).rejects.toThrow();
     await expect(transport.submit(report(), signal())).rejects.toThrow(/64 KiB/);
   });
 
@@ -114,7 +88,7 @@ describe("Relay transport", () => {
       pull(controller) { reads++; controller.enqueue(new Uint8Array(32 * 1024)); }, cancel,
     }, { highWaterMark: 0 });
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(stream)));
-    await expect(createTransport(configuration).configuration(signal())).rejects.toThrow(/64 KiB/);
+    await expect(createTransport(configuration).submit(report(), signal())).rejects.toThrow(/64 KiB/);
     expect(reads).toBe(3); expect(cancel).toHaveBeenCalledTimes(1);
   });
 
@@ -122,26 +96,51 @@ describe("Relay transport", () => {
     const pull = vi.fn(); const cancel = vi.fn();
     const stream = new ReadableStream<Uint8Array>({ pull, cancel }, { highWaterMark: 0 });
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(stream, { headers: { "Content-Length": String(64 * 1024 + 1) } })));
-    await expect(createTransport(configuration).configuration(signal())).rejects.toThrow(/64 KiB/);
+    await expect(createTransport(configuration).submit(report(), signal())).rejects.toThrow(/64 KiB/);
     expect(pull).not.toHaveBeenCalled(); expect(cancel).toHaveBeenCalledTimes(1);
   });
 
   it("keeps request timeouts active while reading a stalled response stream", async () => {
     vi.useFakeTimers(); const cancel = vi.fn();
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(new ReadableStream({ cancel }, { highWaterMark: 0 }))));
-    const pending = createTransport(configuration).configuration(signal());
+    const pending = createTransport(configuration).submit(report(), signal());
     const rejected = expect(pending).rejects.toThrow(/cancel/);
     await vi.advanceTimersByTimeAsync(30_000); await rejected;
     expect(cancel).toHaveBeenCalledTimes(1); expect(vi.getTimerCount()).toBe(0);
   });
 
+  it("contains a throwing reader-cancel callback and rejects once the host read settles", async () => {
+    let finish!: (value: ReadableStreamReadResult<Uint8Array>) => void;
+    const reader = {
+      read: vi.fn(() => new Promise<ReadableStreamReadResult<Uint8Array>>(resolve => { finish = resolve; })),
+      cancel: vi.fn(() => { throw new Error("Host cancel failed"); }),
+      releaseLock: vi.fn(() => { throw new Error("Host release failed"); }),
+    };
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: true, body: { getReader: () => reader } }));
+    const controller = new AbortController(); const pending = createTransport(configuration).submit(report(), controller.signal);
+    const rejected = expect(pending).rejects.toThrow(/cancel/);
+    for (let index = 0; index < 8; index++) await Promise.resolve();
+    expect(reader.read).toHaveBeenCalledTimes(1); expect(() => controller.abort()).not.toThrow(); expect(reader.cancel).toHaveBeenCalledTimes(1);
+    finish({ done: true, value: undefined }); await rejected; expect(reader.releaseLock).toHaveBeenCalledTimes(1);
+  });
+
+  it("preserves a valid receipt when releasing the response reader throws", async () => {
+    const reader = {
+      read: vi.fn().mockResolvedValueOnce({ done: false, value: new TextEncoder().encode(JSON.stringify(receipt())) }).mockResolvedValueOnce({ done: true }),
+      cancel: vi.fn().mockResolvedValue(undefined), releaseLock: vi.fn(() => { throw new Error("Host release failed"); }),
+    };
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: true, body: { getReader: () => reader } }));
+    await expect(createTransport(configuration).submit(report(), signal())).resolves.toEqual(receipt().receipt);
+    expect(reader.releaseLock).toHaveBeenCalledTimes(1);
+  });
+
   it("posts JSON to the same URL and returns its validated receipt", async () => {
-    const fetcher = vi.fn().mockResolvedValueOnce(response(settings)).mockResolvedValueOnce(response(receipt())); vi.stubGlobal("fetch", fetcher);
-    const transport = createTransport(configuration); await transport.configuration(signal());
+    const fetcher = vi.fn().mockResolvedValueOnce(response(receipt())); vi.stubGlobal("fetch", fetcher);
+    const transport = createTransport(configuration);
     await expect(transport.submit(report(), signal())).resolves.toEqual(receipt().receipt);
-    expect(fetcher).toHaveBeenCalledTimes(2);
-    const [url, init] = fetcher.mock.calls[1]!;
-    expect(url).toBe(endpoint); expect(url).toBe(fetcher.mock.calls[0]![0]);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    const [url, init] = fetcher.mock.calls[0]!;
+    expect(url).toBe(endpoint);
     expect(init).toMatchObject({ method: "POST", credentials: "omit", redirect: "error", headers: { "X-Relay-Key": "pk_example", "Content-Type": "application/json" } });
     expect(JSON.parse(init.body)).toEqual(report());
   });
@@ -244,20 +243,19 @@ describe("Relay transport", () => {
   it("stops before networking and between upload steps on cancellation", async () => {
     const controller = new AbortController(); controller.abort(); const fetcher = vi.fn(); vi.stubGlobal("fetch", fetcher);
     const transport = createTransport(configuration);
-    await expect(transport.configuration(controller.signal)).rejects.toThrow(/cancel/);
     await expect(transport.submit(report(), controller.signal)).rejects.toThrow(/cancel/); expect(fetcher).not.toHaveBeenCalled();
     const second = new AbortController(); fetcher.mockImplementation(async () => { second.abort(); return response(ticket); });
     await expect(transport.submit(withImage(), second.signal)).rejects.toThrow(/cancel/); expect(fetcher).toHaveBeenCalledTimes(1);
   });
 
-  it.each(["configuration", "submit"] as const)("timeouts cover stalled %s bodies and release listeners", async method => {
+  it("timeouts cover stalled response bodies and release listeners", async () => {
     vi.useFakeTimers(); const controller = new AbortController(); const remove = vi.spyOn(controller.signal, "removeEventListener"); let requestSignal: AbortSignal | undefined;
     vi.stubGlobal("fetch", vi.fn(async (_url: unknown, init: RequestInit) => {
       requestSignal = init.signal as AbortSignal;
       return { ok: true, text: () => new Promise((_resolve, reject) => { requestSignal!.addEventListener("abort", () => reject(new Error("cancelled")), { once: true }); }) } as Response;
     }));
     const transport = createTransport(configuration);
-    const pending = method === "configuration" ? transport.configuration(controller.signal) : transport.submit(report(), controller.signal);
+    const pending = transport.submit(report(), controller.signal);
     const rejected = expect(pending).rejects.toThrow(); await vi.advanceTimersByTimeAsync(30_000); await rejected;
     expect(requestSignal?.aborted).toBe(true); expect(controller.signal.aborted).toBe(false);
     expect(remove).toHaveBeenCalledWith("abort", expect.any(Function)); expect(vi.getTimerCount()).toBe(0);

@@ -20,4 +20,4 @@ android {
     kotlinOptions { jvmTarget = "17" }
 }
 
-dependencies { implementation(project(":relaySdk")) }
+dependencies { implementation(project(":relaySdk")); implementation(project(":relayReplay")) }

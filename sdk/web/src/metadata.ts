@@ -23,16 +23,13 @@ function media<T extends string>(feature: string, values: readonly T[]): T | und
 }
 
 export function snapshotDevice(): RelaySubmission["device"] {
-  const width = window.innerWidth;
-  const height = window.innerHeight;
-  const device: RelaySubmission["device"] = {
-    viewport: {
-      width,
-      height,
-      scale: window.devicePixelRatio || 1,
-      orientation: width > height ? "landscape" : "portrait",
-    },
-  };
+  const width = number(() => window.innerWidth, true, true);
+  const height = number(() => window.innerHeight, true, true);
+  const scale = number(() => window.devicePixelRatio);
+  const device: RelaySubmission["device"] = {};
+  if (width !== undefined && height !== undefined && scale !== undefined) {
+    device.viewport = { width, height, scale, orientation: width > height ? "landscape" : "portrait" };
+  }
   const userAgent = read(() => navigator.userAgent);
   const language = read(() => navigator.language);
   if (typeof userAgent === "string" && userAgent) device.userAgent = userAgent;

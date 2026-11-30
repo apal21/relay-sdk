@@ -17,6 +17,8 @@ data class RelayConfiguration(
     val appBuild: String? = null,
     val connectTimeoutMillis: Int = 15_000,
     val readTimeoutMillis: Int = 30_000,
+    val uploadLimits: RelayUploadLimits = RelayUploadLimits(),
+    val replay: RelayReplayProvider? = null,
 )
 
 data class RelaySendOptions(val submissionId: String? = null, val context: Map<String, Any?>? = null, val screenshotEnabled: Boolean? = null)
@@ -29,23 +31,10 @@ class RelayOperation internal constructor(val submissionId: String, cancel: () -
     internal fun release() { action.set(null) }
 }
 
-internal data class RelayUploadLimits(val maxFiles: Long = 10, val maxFileBytes: Long = 3_145_728, val maxTotalFileBytes: Long = 3_145_728)
-internal data class RelayRuntimeConfiguration(val enabled: Boolean, val screenshotEnabled: Boolean, val uploadLimits: RelayUploadLimits = RelayUploadLimits()) {
-    companion object {
-        fun fromJson(value: JSONObject): RelayRuntimeConfiguration {
-            require((value.opt("schemaVersion") as? Number)?.toDouble() == 2.0) { "Unsupported relay configuration." }
-            val enabled = value.opt("enabled") as? Boolean ?: throw IllegalArgumentException("Invalid relay configuration.")
-            val screenshot = value.opt("screenshotEnabled") as? Boolean ?: throw IllegalArgumentException("Invalid relay configuration.")
-            val limits = if (value.has("uploadLimits")) {
-                val source = value.opt("uploadLimits") as? JSONObject ?: throw IllegalArgumentException("Invalid upload limits.")
-                fun limit(key: String): Long {
-                    val number = (source.opt(key) as? Number)?.toDouble() ?: throw IllegalArgumentException("Invalid upload limit.")
-                    require(number.isFinite() && number in 0.0..9_007_199_254_740_991.0 && number % 1.0 == 0.0) { "Invalid upload limit." }
-                    return number.toLong()
-                }
-                RelayUploadLimits(limit("maxFiles"), limit("maxFileBytes"), limit("maxTotalFileBytes"))
-            } else RelayUploadLimits()
-            return RelayRuntimeConfiguration(enabled, screenshot, limits)
+data class RelayUploadLimits(val maxFiles: Long = 10, val maxFileBytes: Long = 3_145_728, val maxTotalFileBytes: Long = 3_145_728) {
+    init {
+        require(maxFiles in 0..9_007_199_254_740_991L && maxFileBytes in 0..9_007_199_254_740_991L && maxTotalFileBytes in 0..9_007_199_254_740_991L) {
+            "Upload limits must be nonnegative safe integers."
         }
     }
 }

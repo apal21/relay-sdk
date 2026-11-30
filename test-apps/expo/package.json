@@ -17,6 +17,7 @@
   },
   "dependencies": {
     "@feedbackrelay/react-native": "file:../../sdk/react-native/feedbackrelay-react-native-0.1.0.tgz",
+    "@feedbackrelay/react-native-replay": "file:../../sdk/react-native-replay/feedbackrelay-react-native-replay-0.1.0.tgz",
     "@feedbackrelay/web": "file:../../sdk/web/feedbackrelay-web-0.1.0.tgz",
     "expo": "57.0.34",
     "expo-build-properties": "~57.0.24",

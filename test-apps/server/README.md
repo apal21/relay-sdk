@@ -1,8 +1,8 @@
 # Local Relay test endpoint
 
-A small Node-only fixture for SDK/HTML testing. It does not import the production backend, contact AWS or use a database. All state is bounded and in memory. Do not deploy it or use real user data.
+A Node-only fixture for SDK/HTML testing. It does not import the production backend, contact AWS or use a database. State is bounded and in memory. Do not deploy it or use real user data.
 
-## 1. Start it
+## Start
 
 With Node.js 26, from the repository root:
 
@@ -10,7 +10,7 @@ With Node.js 26, from the repository root:
 node test-apps/server/server.mjs
 ```
 
-No package installation is needed. Leave this Terminal running; stop with Control+C. It listens only on localhost port 8787. Open [the JSON information page](http://127.0.0.1:8787/) or [health check](http://127.0.0.1:8787/health).
+No package installation is needed. Leave this Terminal running; stop with Control+C. The server listens only on loopback port 8787. Open the [information page](http://127.0.0.1:8787/) or [health check](http://127.0.0.1:8787/health).
 
 | Connection field | Value |
 | --- | --- |
@@ -19,62 +19,102 @@ No package installation is needed. Leave this Terminal running; stop with Contro
 | Publishable key | `pk_local_test` |
 | Starting relay ID | `contact` |
 
-These values are only for local testing. To change the port, run `RELAY_TEST_PORT=8788 node test-apps/server/server.mjs` and change app URLs/Android forwarding too.
+To change the port, use `RELAY_TEST_PORT=8788 node test-apps/server/server.mjs` and update the app URLs/Android forwarding. Android emulators need `adb reverse tcp:8787 tcp:8787`; use `http://127.0.0.1:8787`. iOS Simulator and local browsers can use localhost directly. Physical-device access is outside these defaults.
 
-## 2. Connect an app
+Test apps allow local HTTP for development. Browser CORS permits local web port 4174 and Expo Web port 8081. Production services should use HTTPS.
 
-Use a [platform guide](../README.md). Connect/Apply creates a client bound to the selected relay, canceling/releasing the previous one and clearing its retry state; settings load only when a send starts. Send uses GET then POST at `/v1/sdk/teams/local-team/relays/{relayId}`, with `X-Relay-Key`.
+## Local options and fixture policies
 
-After starting an Android emulator:
+SDK sends do not fetch settings. There is no SDK configuration GET endpoint; `GET` on a relay submission URL returns 405. Screenshot permission, replay options and SDK file-limit overrides are local client options.
 
-```sh
-"$ANDROID_HOME/platform-tools/adb" reverse tcp:8787 tcp:8787
-```
-
-Use the SDK location configured in Android Studio. Repeat after emulator restart; use `-s SERIAL` if needed. iOS simulators and desktop browsers reach loopback directly. Physical-device local access is outside these defaults.
-
-The test apps allow local HTTP for development. Production services should use HTTPS. Browser CORS permits local web port 4174 and Expo Web port 8081.
-
-## 3. Choose a fixture
-
-[relays.json](relays.json) supplies static overrides. Default settings are version 2 with enablement/capture true and server-configured `uploadLimits`: 10 files, 3 MiB per file and 3 MiB combined. These are development fixture defaults, not SDK product quotas. The local raw multipart request cap is 4 MiB. If a valid enabled response omits uploadLimits, SDK fallback is the same 10 files/3 MiB per file and total. Invalid/failed/disabled settings stop sending.
+[relays.json](relays.json) controls independent server enforcement. Defaults allow submissions/PNG tickets and at most 10 file parts, 3 MiB per file, 3 MiB combined. The raw multipart request cap is 4 MiB. These server checks still apply when an SDK has different local allowances. Overrides are flat fields such as `enabled`, `screenshotEnabled` and `uploadLimits`, not SDK configuration responses.
 
 | Relay ID | Expected result |
 | --- | --- |
-| `contact` | Accept data or diagnostic submissions |
-| `diagnostic` | Another destination; the SDK detects data/diagnostic input |
-| `no-screenshot` | Accept data; backend prohibits capture |
-| `small-files` | Allow one file up to 16 bytes; reject larger file sets before upload |
-| `uploads-disabled` | Disable file parts with zero upload limits |
-| `disabled` | Fresh GET disables the send; no upload/final POST |
-| `invalid-config` | Unsupported version; no capture/final POST |
-| `fail-once` | First final attempt fails; explicit retry of the same ID succeeds |
-| `wait` | Delays acceptance 30 seconds; use Cancel before it finishes |
-| `upload-fail` | PNG upload fails; explicit retry without capture can succeed |
+| `contact` | Accept data or automatic diagnostics |
+| `diagnostic` | Another destination; input selects data/diagnostic format |
+| `no-screenshot` | Accept events; reject PNG tickets/finalization |
+| `small-files` | Accept one caller file up to 16 bytes; reject larger file sets |
+| `uploads-disabled` | Reject all caller file parts, including empty files |
+| `disabled` | Reject submission/replay requests with 403 |
+| `fail-once` | First final event attempt fails; explicit retry of the same ID succeeds |
+| `wait` | Delay event acceptance 30 seconds; Cancel can abort before acceptance |
+| `upload-fail` | Reject PNG storage upload with 503 |
+| `replay-upload-fail` | Accept the event, then reject replay storage upload with 503 |
+| `replay-complete-fail` | Accept the event/upload, then reject replay completion with 503 |
 
-Any relay can accept JSON, diagnostics or multipart data; the input selects the format. Edit the file and save. The next send reads it; no refresh API or server restart is needed. Restore intentional changes after testing.
+Edit the file and save; the next request reads it. There is no refresh operation. Restore intentional changes after testing. Server enablement and limits do not authorize local recording.
 
-## 4. Inspect and reset
+## Event submission and PNG
 
-Open [submissions and recent requests](http://127.0.0.1:8787/_test/submissions) or use an app's read-server control. JSON contains:
+`POST /v1/sdk/teams/{teamId}/relays/{relayId}` accepts a version-2 SDK JSON envelope, SDK multipart fields/files plus `_relay_metadata`, or ordinary HTML fields with `_relay_key`. SDK requests authenticate through `X-Relay-Key`. IDs are decoded once from URL path components.
+
+Responses keep the existing `{ "receipt": { "id", "submissionId", "receivedAt" } }` shape. The first accepted event is immutable; explicit retries return its receipt. Reusing its ID under another relay returns 409. Replay does not add fields to or modify this event envelope/receipt.
+
+The existing PNG flow remains available for non-replay clients: request a JSON ticket at the relay's `/uploads` route, POST its exact fields plus an `image/png` file to the returned URL without the relay key, then finalize the event using its descriptor/upload ID. The fixture checks PNG length, signature, IHDR length and dimensions. It does not decode the whole PNG. An SDK's optional-media failure policy is separate from these HTTP failure fixtures.
+
+The server rechecks actual caller file count/size and the raw request cap. `_relay_metadata` is separate JSON of at most 128 KiB; caller fields starting `_relay_` fail on SDK multipart. Plain HTML uses `_relay_key`; other reserved fields are ignored or strictly parsed. Repeated fields remain strings/arrays in the inspection preview. Files are hashed from their actual binary bytes, not embedded in JSON.
+
+## Post-receipt replay protocol
+
+Only an already accepted SDK event can receive replay. Plain HTML does not record replay. The relay key and team/relay/submission binding are checked again; unknown events return 404 and another relay's event returns 409.
+
+After accepting the event, create/read its replay state:
+
+```http
+POST /v1/sdk/teams/local-team/relays/contact/replays
+Content-Type: application/json
+X-Relay-Key: pk_local_test
+```
 
 ```json
 {
-  "submissions": [
-    {
-      "relayId": "contact",
-      "source": "sdk",
-      "encoding": "multipart",
-      "submission": {},
-      "receipt": {},
-      "attempts": 1
-    }
-  ],
-  "requests": []
+  "protocolVersion": 1,
+  "submissionId": "019a0000-0000-7000-8000-000000000001",
+  "video": {
+    "mimeType": "video/mp4",
+    "byteSize": 500000,
+    "width": 360,
+    "height": 640,
+    "durationMs": 10000,
+    "startedBeforeEventMs": 10000,
+    "endedBeforeEventMs": 0
+  }
 }
 ```
 
-Actual entries contain the accepted metadata/receipt. `source` is `sdk` or `html`; `encoding` is `json`, `urlencoded` or `multipart`. Multipart text is previewed in `submission.data` (repeated names become arrays). Optional `submission.attachments` entries contain `{ field, name, mimeType, byteSize, sha256 }`, derived from actual file bytes. The preview groups received values for inspection; the request itself remains multipart. History records methods, paths and outcomes, not keys/image bodies. It is bounded to 100 recent records per collection. Screenshot PNG length/signature/header/dimensions are checked. Generic attachments are hashed, not interpreted as screenshots. All binary bytes are then discarded; no attachment/screenshot download or object storage exists.
+Descriptors require a positive byte size up to 2 MiB, positive dimensions no greater than 720, and positive duration no greater than 10,000 ms. Offsets are whole milliseconds within the preceding 10 seconds; their difference must match duration within 1 ms for integer rounding. The actual container duration must still be no greater than 10,000 ms. There are no gestures, manifests or configurable history durations.
+
+Alternatively send `{ "protocolVersion": 1, "submissionId": "…", "omitted": "no-history" }`, using the real event UUID and a reason of 1–64 printable ASCII characters that is not all spaces.
+
+A pending response is:
+
+```json
+{
+  "id": "issued-replay-id",
+  "status": "pending",
+  "upload": {
+    "url": "http://127.0.0.1:8787/_test/uploads/issued-replay-id",
+    "fields": { "key": "issued-replay-id" }
+  }
+}
+```
+
+POST those exact fields plus one `video/mp4` binary `file` part to the returned URL. Do not include `X-Relay-Key`. The fixture verifies MP4 box bounds, a single silent H.264 video track, AVC parameter sets/NAL structure, container dimensions and available timing. Both regular and fragmented MP4 timing are supported. This is bounded structural verification, not full video decoding.
+
+Then POST an empty JSON object `{}` with JSON Content-Type and the relay key to `/v1/sdk/teams/local-team/relays/contact/replays/{id}/complete`. Successful completion returns `{ "id": "…", "status": "ready" }`. Completing before a verified upload returns 400.
+
+The replay protocol recognizes `pending`, `ready`, `omitted`, `failed` and `expired`. This fixture currently creates only `pending`, `ready` and `omitted`; expiry is an omitted record with reason `expired`, and its upload/completion failure fixtures leave the record pending. SDKs accept a compatible service's terminal `failed` and `expired` responses too.
+
+There is one replay record per accepted event. Repeating the same descriptor returns its pending record/ticket; changing it while pending returns 409. Ready/omitted records remain terminal and return their original state. Posting an omission cannot erase a pending upload or ready video. Binary bytes are immutable after their first verified upload.
+
+Upload tickets expire after two minutes and can be renewed by repeating the same descriptor, without changing replay identity/history. A pending replay expires after five minutes and becomes `omitted` with reason `expired`; renewal does not extend that deadline. Cleanup runs on incoming requests. Replay failure does not remove or alter the accepted event. If no replay request arrives, no replay record exists. Best-effort media requests can fail before the service records a reason, so no row means unknown/unattached. Media/completion failure retains the client's original clip for explicit retry until its original 60-second lease expires; that is separate from this server's pending-record deadline.
+
+## Inspect and reset
+
+Open [submissions and recent requests](http://127.0.0.1:8787/_test/submissions) or an app's read-server control. The response has `submissions`, `replays` and `requests` arrays. Accepted submissions include source (`sdk`/`html`), encoding, metadata, receipt and attempt count. Multipart attachment previews contain field/name/MIME/byte size/SHA-256. Replay entries show identity, state, descriptor, optional omission reason and verified SHA-256.
+
+Each collection holds at most 100 records. History stores methods, paths and outcomes, never keys or binary bodies. Binary bytes are discarded after verification/hashing; the fixture provides no media download or video playback route. Restarting clears everything. Deduplication is temporary; this is not durable storage or production authorization/abuse protection.
 
 Reset state and cancel waiting requests:
 
@@ -83,18 +123,16 @@ curl -X POST http://127.0.0.1:8787/_test/reset \
   -H 'X-Relay-Key: pk_local_test'
 ```
 
-Restarting also clears state. Deduplication is temporary; this fixture does not implement production authorization, durable storage, full PNG decoding or abuse protection.
+## Tests
 
-The fixture rechecks actual received count/size against its configured allowances and raw request cap; do not rely on SDK preflight for enforcement. `_relay_metadata` is separate JSON of at most 128 KiB and is not added to form data. SDK input fields starting `_relay_` fail; plain HTML uses `_relay_key`, with other reserved fields ignored or strictly parsed. Reuse the same submission ID only for retry; attached files are not screenshot ticket objects.
+The static browser app includes native URL-encoded and multipart HTML forms. They need no SDK, JavaScript or script tag; responses display JSON. SDK diagnostics/screenshots/replay are absent on this path.
 
-## 5. Test HTML and the endpoint
-
-The static browser app includes URL-encoded and multipart forms that work with JavaScript disabled, with no SDK installation or script tag required for submission. This fixture implements the HTML route locally; a production service must separately implement the same contract. `_relay_key` supplies the key; repeated fields and file parts are preserved and responses are JSON only. No diagnostic collection or screenshot occurs on this path.
-
-Follow [TESTING.md](../TESTING.md) for app cases. Stop other builds, then run the endpoint suite serially from the repository root:
+Follow [TESTING.md](../TESTING.md) for app cases. When no other verification is running, run the endpoint suite serially from the repository root:
 
 ```sh
 node --test --test-concurrency=1 test-apps/server/server.test.mjs
 ```
 
-The tests start temporary local listeners. They need no running endpoint, AWS credentials or database. A tool-restricted environment may ask for permission to open the local listener.
+Only Node syntax checks were run for this revision; the server and tests were not executed. Historical endpoint passes do not verify replay. See [the verification record](../../sdk/VALIDATION.md).
+
+Tests start temporary loopback listeners and need no running endpoint, AWS credentials or database. A restricted tool environment may require permission to open a local listener.

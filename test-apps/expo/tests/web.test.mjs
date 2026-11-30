@@ -27,6 +27,15 @@ const server = createServer(async (request, response) => {
 await new Promise(resolve => server.listen(8081, '127.0.0.1', resolve));
 const base = `http://127.0.0.1:${server.address().port}`;
 const rows = async () => (await (await fetch(`${api}/_test/submissions`)).json()).submissions;
+const replayFor = async submissionId => {
+  const deadline = Date.now() + 15_000;
+  while (Date.now() < deadline) {
+    const value = (await (await fetch(`${api}/_test/submissions`)).json()).replays.find(row => row.submissionId === submissionId);
+    if (value && value.status !== 'pending') return value;
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  throw new Error(`Replay did not finish for ${submissionId}`);
+};
 
 try {
   for (const [name, engine] of Object.entries(engines)) {
@@ -36,6 +45,8 @@ try {
     catch (error) { console.error(`${name}: UNAVAILABLE — ${error.message}`); process.exitCode = 1; continue; }
     try {
       const page = await browser.newPage({ viewport: { width: 1000, height: 900 }, deviceScaleFactor: 1 });
+      const settingsRequests = [];
+      page.on('request', request => { if (request.method() === 'GET' && request.url().includes('/v1/sdk/teams/')) settingsRequests.push(request.url()); });
       page.on('request', request => { if (request.url().includes('/_test/uploads/')) assert.equal(request.headers()['x-relay-key'], undefined); });
       const fresh = async () => {
         await page.goto(base);
@@ -105,28 +116,45 @@ try {
       assert.equal(body.data.password, 'explicit form data'); assert.equal(body.attachments, undefined);
       console.log(`${name}: URI-shaped objects remain exact JSON`);
 
-      await fresh(); await tap('no-screenshot'); await tap('Send form data'); assert.equal((await accepted()).screenshot, undefined);
-      await fresh(); await page.getByRole('switch', { name: 'Skip screenshot for this send' }).check();
+      await fresh(); await page.getByRole('switch', { name: 'Allow screenshot or replay media' }).uncheck(); await tap('Apply connection'); await status('Ready');
+      await tap('Send form data'); assert.equal((await accepted()).screenshot, undefined);
+      await fresh(); await page.getByRole('switch', { name: 'Skip screenshot or replay for this send' }).check();
       await tap('Send form data'); assert.equal((await accepted()).screenshot, undefined);
       console.log(`${name}: screenshot restrictions passed`);
 
-      for (const [relay, code] of [['disabled', 'disabled'], ['invalid-config', 'configuration']]) {
-        await fresh(); await tap(relay); await tap('Send form data'); await failure(code);
-      }
+      await fresh(); await page.getByTestId('test.relay').fill('missing'); await tap('Send form data'); await failure('delivery');
       await fresh(); await tap('Reject oversized data'); await failure('invalid-data');
       await fresh(); await tap('Reject reserved form field'); await failure('invalid-data');
-      console.log(`${name}: configuration and strict-data rejection passed`);
+      console.log(`${name}: server and strict-data rejection passed`);
 
       await fresh(); await tap('fail-once'); await tap('Send form data'); const failedId = await failure('delivery');
       await tap('Retry same submission'); assert.equal((await accepted()).submissionId, failedId);
       await fresh(); await tap('upload-fail'); await tap('Send form data'); const uploadId = await failure('delivery');
-      await page.getByRole('switch', { name: 'Skip screenshot for this send' }).check(); await tap('Retry same submission'); body = await accepted();
+      await page.getByRole('switch', { name: 'Skip screenshot or replay for this send' }).check(); await tap('Retry same submission'); body = await accepted();
       assert.equal(body.submissionId, uploadId); assert.equal(body.screenshot, undefined);
       console.log(`${name}: same-ID retry and upload-failure recovery passed`);
+
+      await fresh(); await page.getByRole('switch', { name: 'Record local replay' }).check();
+      await page.getByTestId('test.replayFPS').fill('1'); await tap('Apply connection'); await status('Ready');
+      await page.waitForTimeout(2_100); await tap('Send form data'); body = await accepted(); assert.equal(body.screenshot, undefined);
+      let replay = await replayFor(body.submissionId);
+      assert.ok(['ready', 'omitted'].includes(replay.status));
+      if (replay.status === 'ready') {
+        assert.equal(replay.video.mimeType, 'video/mp4'); assert.ok(replay.video.durationMs > 0 && replay.video.durationMs <= 10_000);
+        assert.ok(replay.video.width <= 720 && replay.video.height <= 720); assert.match(replay.sha256, /^[0-9a-f]{64}$/);
+      } else assert.ok(replay.reason);
+      await tap('Clear replay history'); await status('Replay history cleared');
+      await tap('Destroy replay recorder'); await status('Recorder destroyed');
+      await tap('Send form data'); body = await accepted(); replay = await replayFor(body.submissionId);
+      assert.equal(body.screenshot, undefined); assert.equal(replay.status, 'omitted'); assert.ok(replay.reason);
+      await page.getByRole('switch', { name: 'Record local replay' }).uncheck(); await tap('Apply connection'); await status('Ready');
+      await tap('Send form data'); assert.ok((await accepted()).screenshot);
+      console.log(`${name}: replay opt-in, video/omission, clear, destroy and off passed`);
 
       await fresh(); await tap('wait'); await tap('Send form data'); await status('Sending to wait');
       await tap('Cancel active sends'); await failure('cancelled'); await tap('Destroy client'); await status('Destroyed.');
       console.log(`${name}: cancellation and destroy passed`);
+      assert.equal(settingsRequests.length, 0, 'SDK sends must not fetch relay settings');
     } finally { await browser.close(); }
   }
 } finally {

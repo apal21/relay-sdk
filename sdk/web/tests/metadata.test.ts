@@ -99,6 +99,23 @@ it("isolates optional getter exceptions and reads existing optional identity fie
   expect(snapshotDevice()).toEqual(core());
 });
 
+it.each(["innerWidth", "innerHeight", "devicePixelRatio"])("omits unavailable viewport data without losing other hints when %s throws", key => {
+  property(window, key, () => { throw new Error("Viewport unavailable"); }, true);
+  property(navigator, "language", "en-US");
+  expect(snapshotDevice()).toEqual({ language: "en-US" });
+});
+
+it.each([0, -1, Infinity, NaN, "320"])("omits viewport when its dimensions or scale are invalid: %s", value => {
+  property(window, "innerWidth", value); property(window, "innerHeight", value); property(window, "devicePixelRatio", value);
+  property(navigator, "onLine", false);
+  expect(snapshotDevice()).toEqual({ online: false });
+});
+
+it("preserves real zero viewport dimensions with a valid scale", () => {
+  property(window, "innerWidth", 0); property(window, "innerHeight", 0); property(window, "devicePixelRatio", 1);
+  expect(snapshotDevice()).toEqual({ viewport: { width: 0, height: 0, scale: 1, orientation: "portrait" } });
+});
+
 it("keeps independent fields when another getter in a browser service fails", () => {
   const screen = { height: 1080, availWidth: 1900, availHeight: 1000, colorDepth: 24 };
   const connection = { effectiveType: "3g", downlink: 0, saveData: false };

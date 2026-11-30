@@ -1,45 +1,11 @@
 import Foundation
 
-struct RelayRuntimeConfiguration: Decodable, Sendable {
-    let schemaVersion: Int
-    let enabled: Bool
-    let screenshotEnabled: Bool
-    let uploadLimits: RelayUploadLimits
-    private enum CodingKeys: String, CodingKey { case schemaVersion, enabled, screenshotEnabled, uploadLimits }
-    init(from decoder: Decoder) throws {
-        let values = try decoder.container(keyedBy: CodingKeys.self)
-        schemaVersion = try values.decode(Int.self, forKey: .schemaVersion)
-        enabled = try values.decode(Bool.self, forKey: .enabled)
-        screenshotEnabled = try values.decode(Bool.self, forKey: .screenshotEnabled)
-        uploadLimits = values.contains(.uploadLimits) ? try values.decode(RelayUploadLimits.self, forKey: .uploadLimits) : .fallback
-    }
-}
-
-struct RelayUploadLimits: Decodable, Sendable {
-    static let fallback = RelayUploadLimits(maxFiles: 10, maxFileBytes: 3 * 1024 * 1024, maxTotalFileBytes: 3 * 1024 * 1024)
-    let maxFiles: Int
-    let maxFileBytes: Int
-    let maxTotalFileBytes: Int
-    private enum CodingKeys: String, CodingKey { case maxFiles, maxFileBytes, maxTotalFileBytes }
-    init(maxFiles: Int, maxFileBytes: Int, maxTotalFileBytes: Int) {
-        self.maxFiles = maxFiles; self.maxFileBytes = maxFileBytes; self.maxTotalFileBytes = maxTotalFileBytes
-    }
-    init(from decoder: Decoder) throws {
-        let values = try decoder.container(keyedBy: CodingKeys.self)
-        maxFiles = try values.decode(Int.self, forKey: .maxFiles)
-        maxFileBytes = try values.decode(Int.self, forKey: .maxFileBytes)
-        maxTotalFileBytes = try values.decode(Int.self, forKey: .maxTotalFileBytes)
-        guard [maxFiles, maxFileBytes, maxTotalFileBytes].allSatisfy({ $0 >= 0 && $0 <= 9_007_199_254_740_991 }) else {
-            throw RelaySendError(.configuration, "Upload limits must be nonnegative safe integers.")
-        }
-    }
-}
-
-struct RelayDelivery: Sendable {
+package struct RelayDelivery: Sendable {
     let configuration: RelayConfiguration
     let session: URLSession
+    package init(configuration: RelayConfiguration, session: URLSession) { self.configuration = configuration; self.session = session }
 
-    static func makeSession(timeout: TimeInterval) -> URLSession {
+    package static func makeSession(timeout: TimeInterval) -> URLSession {
         let settings = URLSessionConfiguration.ephemeral
         settings.timeoutIntervalForRequest = timeout; settings.timeoutIntervalForResource = timeout
         settings.httpCookieStorage = nil; settings.httpShouldSetCookies = false
@@ -48,21 +14,11 @@ struct RelayDelivery: Sendable {
         return URLSession(configuration: settings, delegate: NoRelayRedirects(), delegateQueue: nil)
     }
 
-    func loadConfiguration() async throws -> RelayRuntimeConfiguration {
-        var request = URLRequest(url: try configuration.endpoint(), timeoutInterval: configuration.requestTimeout)
-        request.setValue(configuration.publishableKey, forHTTPHeaderField: "X-Relay-Key")
-        let data = try await send(request)
-        do {
-            let value = try JSONDecoder().decode(RelayRuntimeConfiguration.self, from: data)
-            guard value.schemaVersion == 2 else { throw RelaySendError(.configuration, "Unsupported relay configuration version.") }
-            return value
-        } catch let error as RelaySendError { throw error }
-        catch { throw RelaySendError(.configuration, "Invalid relay configuration response.") }
-    }
-
     func submit(_ envelope: RelayEnvelope, form: RelayFormData? = nil) async throws -> RelayReceipt {
         try Task.checkCancellation()
-        var metadata = try JSONSerialization.jsonObject(with: JSONEncoder().encode(envelope)) as! [String: Any]
+        guard var metadata = try JSONSerialization.jsonObject(with: JSONEncoder().encode(envelope)) as? [String: Any] else {
+            throw RelaySendError(.invalidData, "Could not encode submission metadata.")
+        }
         if let screenshot = envelope.screenshot {
             guard screenshot.byteSize <= 8 * 1024 * 1024 else { throw RelaySendError(.screenshotTooLarge, "Screenshot exceeds 8 MiB. Retry with screenshotEnabled: false.") }
             let body = try JSONSerialization.data(withJSONObject: ["submissionId": envelope.submissionId,
@@ -97,14 +53,14 @@ struct RelayDelivery: Sendable {
         return try validateReceipt(response.receipt, submissionID: envelope.submissionId)
     }
 
-    private func apiRequest(action: String = "", body: Data) throws -> URLRequest {
+    package func apiRequest(action: String = "", body: Data) throws -> URLRequest {
         var request = URLRequest(url: try configuration.endpoint(action: action), timeoutInterval: configuration.requestTimeout)
         request.httpMethod = "POST"; request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue(configuration.publishableKey, forHTTPHeaderField: "X-Relay-Key"); request.httpBody = body
         return request
     }
 
-    private func send(_ request: URLRequest, screenshotUpload: Bool = false) async throws -> Data {
+    package func send(_ request: URLRequest, screenshotUpload: Bool = false) async throws -> Data {
         try Task.checkCancellation()
         let (bytes, response) = try await session.bytes(for: request)
         defer { bytes.task.cancel() }

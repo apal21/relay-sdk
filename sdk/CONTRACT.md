@@ -2,35 +2,15 @@
 
 This reference defines the version-2 API used by SDK 0.1.0. Use a platform README to install an SDK. The production service is separate and is not deployed by this repository.
 
-## Endpoints and configuration
+## Local configuration and endpoints
 
-The base URL defaults to `https://api.feedbackrelay.app` and is configurable. Use HTTPS in production. Team/relay IDs are required at client initialization; `send(data, options)` always uses that fixed destination. Two destinations require separate clients, each with its own context/resources. URL-encode IDs as path components.
+The base URL defaults to `https://api.feedbackrelay.app` and is configurable. Use HTTPS in production. Base URLs must not include credentials, a query or a fragment. Team/relay IDs are required at client initialization; `send(data, options)` always uses that fixed destination. Two destinations require separate clients, each with its own context and resources. URL-encode IDs as path components.
 
-```http
-GET /v1/sdk/teams/{teamId}/relays/{relayId}
-X-Relay-Key: your-publishable-key
-```
+SDK options are local. There is no settings request, remote enablement response, polling or refresh API. The client controls screenshots, file allowances and an optional replay provider. The service validates credentials and enforces its own acceptance policy on every request.
 
-Every send fetches fresh settings. Return HTTP 200, `Content-Type: application/json`, `Cache-Control: no-store` and:
+Local `uploadLimits` defaults to 10 files, 3,145,728 bytes per file and 3,145,728 bytes combined. Its fields are `maxFiles`, `maxFileBytes` and `maxTotalFileBytes`. JavaScript overrides supply all three; native helper constructors use defaults for omitted fields. Values must be nonnegative safe integers; any zero disables file parts, including empty files. Invalid local limits reject setup. The SDK checks count and known per-file/total sizes before reading file contents, capture or upload. The service must check actual received bytes too, including plain HTML. Local allowances do not increase a gateway or server's request-size limit.
 
-```json
-{
-  "schemaVersion": 2,
-  "enabled": true,
-  "screenshotEnabled": true,
-  "uploadLimits": {
-    "maxFiles": 2,
-    "maxFileBytes": 1048576,
-    "maxTotalFileBytes": 2097152
-  }
-}
-```
-
-The first three fields are required with the exact types shown. `uploadLimits` is optional; if present it must be a non-null object with all three nonnegative safe integers. Sizes are bytes; any zero limit disables file parts, including empty files. Unknown additional fields are ignored. Responses are limited to 64 KiB. Invalid/missing/unsupported settings stop the send before capture or POST; disabled settings return a disabled error. Failed requests do not reuse a previous configuration response. There is no polling or refresh API.
-
-The limits above are an example backend policy, not SDK quotas. If an otherwise valid enabled GET omits `uploadLimits`, SDK fallback is 10 files, 3,145,728 bytes per file and 3,145,728 bytes combined. Valid backend values can raise or lower these defaults. Present null/partial/malformed values reject configuration, and failed/disabled GETs do not permit a fallback send. Exceeding the effective allowances produces invalid-data. The SDK checks count and known per-file/total sizes after GET, before reading file contents, capture, ticket/upload or finalization. The service must recheck actual received bytes, including plain HTML. Keep advertised allowances within your transport's total request budget.
-
-Use the same URL for final submission. Ordinary data/diagnostics use JSON; form data/files use multipart as described below:
+Ordinary data/diagnostics use JSON; form fields/files use multipart at:
 
 ```http
 POST /v1/sdk/teams/{teamId}/relays/{relayId}
@@ -44,8 +24,8 @@ X-Relay-Key: your-publishable-key
 | --- | --- | --- |
 | SDK string, finite JSON or automatic diagnostic | Version-2 JSON object containing data and metadata | `application/json` |
 | SDK FormData / native RelayFormData / browser File or Blob | Original multipart fields/files plus `_relay_metadata` | `multipart/form-data; boundary=...` |
-| Screenshot ticket request | JSON descriptor | `application/json` |
-| Screenshot binary upload | Ticket fields plus PNG file part | `multipart/form-data; boundary=...`; file part is `image/png` |
+| Screenshot ticket or replay handshake/completion | JSON descriptor | `application/json` |
+| Screenshot/replay binary upload | Ticket fields plus a PNG/MP4 file part | `multipart/form-data; boundary=...`; file part is `image/png` or `video/mp4` |
 | Plain HTML POST with default encoding | URL-encoded named fields | `application/x-www-form-urlencoded` |
 | Plain HTML with `enctype`/submit-button `formenctype` set to multipart | Original fields and file parts | `multipart/form-data; boundary=...` |
 
@@ -53,7 +33,7 @@ X-Relay-Key: your-publishable-key
 
 Let the SDK/transport generate the matching multipart boundary; do not set that header yourself. Each file part has its own MIME type, such as `text/plain` or `image/png`, which does not replace the request's multipart Content-Type.
 
-For browser use, allow the intended origins through CORS with GET/POST/OPTIONS and the Content-Type/X-Relay-Key headers. Browser requests omit cookies and reject redirects.
+For browser use, allow the intended origins through CORS with POST/OPTIONS and the Content-Type/X-Relay-Key headers. Browser requests omit cookies and reject redirects.
 
 ## SDK envelope
 
@@ -116,7 +96,7 @@ Swift accepts Any? and typed JSONValue; nil/Optional.none maps to JSON null and 
 | Strict nesting / values | 32 levels / 10,000 values |
 | Diagnostic envelope | 32 KiB |
 | Final JSON | 128 KiB |
-| Configuration/receipt response | 64 KiB |
+| Receipt/upload response | 64 KiB |
 | PNG | 8 MiB |
 | Active sends per client | 4 |
 | Caller multipart parts | 1,000 |
@@ -137,7 +117,7 @@ React Native 0.86 transport URL-encodes the entire filename, including percent s
 
 Keep host-owned files readable and unchanged until the send finishes or is canceled. Retrying also requires the original files to remain available. SDK cleanup does not delete caller-owned files. Browser File/Blob data is immutable; form entries are snapshotted before network work. Screenshot capture is separate and still uses its own ticket/upload flow before multipart finalization.
 
-The service sets `uploadLimits` and enforces actual count/per-file/total sizes plus its raw request limit. SDK structural guards (1,000 caller parts and 64 KiB field names/text values) protect device/transport resources; they are separate from backend file allowances. Raising an allowance does not raise an API gateway/Lambda request budget. Larger attachments may require a direct-upload protocol and backend design; do not silently truncate or normalize file bytes.
+Local file allowances and structural guards (1,000 caller parts and 64 KiB field names/text values) protect device/transport resources. The service independently enforces actual count, per-file/total sizes and its raw request limit. Raising a local allowance does not raise an API gateway/Lambda request budget. Larger attachments may require a direct-upload protocol and backend design; do not truncate or normalize file bytes.
 
 ## Diagnostics and arbitrary objects
 
@@ -165,9 +145,9 @@ Common credential keys are redacted. Secrets inside strings, stacks, screenshots
 
 ## Screenshots and upload
 
-Capture is enabled only if backend, client and per-send settings permit it. A global/backend prohibition cannot be overridden by an individual send. Capture follows successful configuration, has a five-second waiting budget and is best effort. Missing host, protected content, capture failure or deadline permits data-only submission. Late capture results are discarded.
+For a client without replay, PNG capture is permitted by its local screenshot option and per-send restriction. A client-wide prohibition cannot be overridden by a send. Capture has a five-second waiting budget and is best effort. Missing host, protected content, capture failure or deadline permits data-only submission. Late capture results are discarded. A replay provider replaces this PNG path; it never falls back to PNG.
 
-Native capture requires the explicitly supplied UIWindow/Activity; React Native selects its active host internally. Native images are not redacted. Android honors FLAG_SECURE, uses PixelCopy on API 26+, and ordinary View rendering on API 24–25. Hardware surfaces can be missing. UIKit/browser drawing cannot guarantee CPU preemption when canceled.
+Native PNG capture requires the explicitly supplied UIWindow/Activity; React Native selects its active host internally. Native images are not redacted. Android honors FLAG_SECURE, uses PixelCopy on API 26+, and ordinary View rendering on API 24–25. Hardware surfaces can be missing. UIKit/browser drawing cannot guarantee CPU preemption when canceled.
 
 Web lazily loads its DOM renderer. It excludes password fields, `data-relay-private`, configured private selectors and all iframe content, including exclusions found in open shadow roots. Private slots omit their owning shadow component. It does not change the live page or request screen sharing. CSS/cross-origin/video/canvas limitations remain; existing page assets may be fetched during rendering.
 
@@ -201,15 +181,104 @@ The SDK sends ticket fields plus a binary PNG `file` in multipart form data to `
 
 Upload failure fails the send; it does not silently remove a selected capture. An oversized image returns `screenshot-too-large`. The host can offer an explicit retry with capture disabled and the same submission ID. The app owns file selection, previews and retry input; the SDK keeps no persistent queue.
 
+## Optional ten-second replay
+
+Replay is a separate opt-in module for foreground app capture. Core SDKs do not start a recorder or add video dependencies. Android protected windows are not captured. A recorder retains at most the ten seconds before an event; startup, suspension, resource pressure or capture failures can leave less history. No audio, gestures, screen-sharing prompt or SDK UI is added.
+
+The host supplies the recorder through the client's local `replay` option. Clients using the same backend, team, app and FPS policy can share one recorder; different scopes must not share history. Only one capture pipeline runs per native process/browser page. A conflicting scope/FPS policy or a still-retiring pipeline can omit video. Each client owns its attachment, so detaching one must not destroy a recorder used by another. The client/per-send screenshot prohibition also prohibits video. When replay is selected, it replaces PNG capture even if replay is unavailable or omitted. There is no PNG fallback.
+
+Automatic frame rate starts at one frame per second (fps) and adapts between 1 and 5 fps. A fixed rate is an integer from 1 to 10 fps. Invalid rates, including zero, fall back to automatic mode; zero is not an off mode. History length is fixed at ten seconds. Video is silent H.264 MP4, with a longest edge of at most 720 pixels, a 2 MiB clip limit and a target bitrate of 500 kbit/s. At 500,000 bits/s, ten seconds targets about 625,000 bytes (610.35 KiB) before MP4 overhead. Actual encoder output varies; the 2 MiB clip cap still applies.
+
+Recorder resources are bounded: a 2 MiB rolling buffer, at most 8 MiB of retained clip data, four frozen clips and one media worker. A frozen clip expires after 60 seconds; a media job has a 30-second budget. All limits apply together, so the byte budget can omit clips before four leases are occupied. These are SDK-controlled compressed/retained-data limits, not a process RAM cap: renderer/raster copies and OS codec/GPU buffers add memory. CPU use, peak process RAM and battery impact have not been benchmarked for this revision. The host can clear history or destroy the recorder, including on logout; it must not keep another user's history available to later events. On web, shared recorders combine attached clients' private selectors; adding a stricter exclusion clears older history and cancels retained clips. Password/private/iframe exclusions still apply to every frame.
+
+### Event first, media afterward
+
+The SDK freezes the available pre-event history, then submits the normal event without a PNG or video bytes in its envelope. After event acceptance, the optional module attempts the replay handshake, upload and completion without making the caller wait for media. The event receipt stays unchanged. Recording/encoding/upload failure cannot reject an already accepted event or change its receipt. No persistent media queue or automatic event retry is added.
+
+Use the same submission ID for a deliberate event retry. Never create a fresh clip from newer activity for that ID. If the original history is no longer available, record an omission rather than substitute new history. The first accepted replay asset is immutable. Ordinary event or media-delivery failures retain the original clip only until its original 60-second expiry for an explicit same-ID retry; they never start an automatic retry.
+
+After a receipt, cancelling the completed send does not stop its separate media job. Destroy that client to cancel its media, or clear the recorder to discard all retained history and media.
+
+### Handshake
+
+Use the event's route and key after event acceptance:
+
+```http
+POST /v1/sdk/teams/{teamId}/relays/{relayId}/replays
+Content-Type: application/json
+X-Relay-Key: your-publishable-key
+```
+
+For a prepared clip:
+
+```json
+{
+  "protocolVersion": 1,
+  "submissionId": "019a0000-0000-7000-8000-000000000001",
+  "video": {
+    "mimeType": "video/mp4",
+    "byteSize": 250000,
+    "width": 720,
+    "height": 405,
+    "durationMs": 10000,
+    "startedBeforeEventMs": 10000,
+    "endedBeforeEventMs": 0
+  }
+}
+```
+
+Dimensions and byte size are positive integers, bounded by 720 pixels per edge and 2 MiB. Duration is an integer from 1 to 10,000 milliseconds. Both offsets are integer milliseconds from 0 to 10,000 before event invocation; `startedBeforeEventMs - endedBeforeEventMs` must match duration within 1 ms for rounding. The actual MP4 duration must not exceed ten seconds. The service must validate stored MP4 bytes, duration, dimensions, size and submission ownership; metadata alone is not proof of a valid video.
+
+When no clip can be attached, send an omission instead of `video`:
+
+```json
+{
+  "protocolVersion": 1,
+  "submissionId": "019a0000-0000-7000-8000-000000000001",
+  "omitted": "no-history"
+}
+```
+
+An omission reason contains 1–64 printable ASCII characters. Examples include `unsupported-platform`, `encoder-unavailable`, `no-history`, `resource-limit` and `retry-history-unavailable`; these are diagnostic reasons, not a required public enum.
+
+The response is a media record, separate from the event receipt:
+
+```json
+{
+  "id": "issued-replay-id",
+  "status": "pending",
+  "upload": {
+    "url": "https://your-private-upload-host.example.com/",
+    "fields": { "key": "issued-video-key", "policy": "issued-policy" }
+  }
+}
+```
+
+Status is `pending`, `ready`, `omitted`, `failed` or `expired`. `upload` is present only when an upload is needed. Upload its fields and the binary MP4 `file` as multipart to `url`, without `X-Relay-Key`. Then request completion:
+
+```http
+POST /v1/sdk/teams/{teamId}/relays/{relayId}/replays/{id}/complete
+Content-Type: application/json
+X-Relay-Key: your-publishable-key
+```
+
+```json
+{}
+```
+
+Completion uses the media record's ID and returns its media status. The client accepts completion only when its returned ID matches the ticket and status is ready; otherwise the media attempt failed. The service must verify stored bytes and atomically preserve the first accepted asset. Capture/encoder omissions are reported best effort; network delivery failures can leave status pending or unknown without another omission request. A missing media record means unattached/unknown, not a successful upload. No public media callback is added. The service needs private media storage, expiring upload permissions, idempotency and cleanup for failed/abandoned uploads. The event's JSON envelope and receipt do not gain replay fields.
+
 ## Retry, cancellation and server responsibilities
 
-The host owns retry input. Retries use the same client/relay; replacing a client or switching destinations must clear retry state. Let the SDK create a new UUID for new work; reuse the error's submission ID only for a retry of that occurrence. A retry fetches settings again and snapshots current diagnostics/capture. The first server-accepted payload must remain immutable.
+The host owns retry input. Retries use the same client/relay; replacing a client or switching destinations must clear retry state. Let the SDK create a new UUID for new work; reuse the error's submission ID only for a retry of that occurrence. A retry snapshots current diagnostics and, for ordinary clients, a new PNG. Replay retries keep the original event history; they never attach newly recorded activity to an old submission ID. The first server-accepted payload and accepted replay asset must remain immutable.
 
 The service must atomically deduplicate `(teamId, submissionId)`, return the original receipt for repeated acceptance and reject ID reuse under another relay. A canceled/timed-out request might already be accepted. Client cancellation cannot retract it. `destroy` cancels owned work and prevents future sends; a fifth active send fails as busy. There is no automatic retry or offline queue.
 
-Client error codes are `invalid-data`, `invalid-options`, `configuration`, `disabled`, `busy`, `cancelled`, `destroyed`, `delivery` and `screenshot-too-large`. Show useful feedback in your UI. A receipt is the acceptance signal; the original application error and a reporting error are separate concerns.
+Client error codes are `invalid-data`, `invalid-options`, `configuration`, `busy`, `cancelled`, `destroyed`, `delivery` and `screenshot-too-large`. Show useful feedback in your UI. A receipt is the acceptance signal; the original application error and a reporting error are separate concerns.
 
-Production needs tenant-scoped authorization, key validation/revocation, rate/storage limits, upload tickets bound to the submission, PNG verification, private storage and cleanup. Recheck settings/key validity during acceptance. A publishable key cannot prevent forged/spam requests. These protections belong in the service; the local fixture is not production infrastructure.
+SDK failures do not show UI or install global error handlers. Optional diagnostic/capture failures omit unavailable data; invalid local setup or required delivery failures remain failed sends. Web/RN internally observe the original send promise to prevent an ignored send from causing an unhandled rejection, while preserving its rejection for callers. Host-created async tasks and promise chains must handle their own errors. Swift uses throwing async results; Android uses a failed Result callback and contains ordinary callback exceptions. RN can lack a submission ID if the native bridge fails before assigning one. Invalid client/context setup can throw synchronously. OS termination, exhausted memory and arbitrary host traps cannot be made recoverable by the SDK.
+
+Production needs tenant-scoped authorization, key validation/revocation, rate/storage limits, upload tickets bound to the submission, PNG verification, private storage and cleanup. Recheck key validity and service limits during acceptance. A publishable key cannot prevent forged/spam requests. These protections belong in the service; the local fixture is not production infrastructure.
 
 ## Plain HTML submission
 
@@ -219,7 +288,7 @@ No JavaScript, SDK installation or script tag is needed. A deployed compatible s
 
 ## Device information and units
 
-Diagnostics are copied for each send. The iOS network snapshot uses a short-lived probe. A manual retry takes fresh readings. Without a native window/Activity, window-specific values are omitted. The SDK adds no polling, speed tests, file scans, profiling, permission requests or dependencies for diagnostics.
+Core diagnostics are copied for each send. The iOS network snapshot uses a short-lived probe. A manual retry takes fresh readings. Without a native window/Activity, window-specific values are omitted. Core diagnostic collection adds no polling, speed tests, file scans, profiling, permission requests or dependencies. Optional replay uses local resource/capture signals to control frame rate; no device-vitals timeline is uploaded.
 
 All device fields below are optional. Unsupported APIs, unavailable services, invalid values and failed optional reads omit the affected fields. A reported `false` or meaningful zero is different from a missing reading. OS/browser hints do not establish identity, actual CPU load or endpoint reachability.
 
@@ -298,4 +367,4 @@ Screenshot width and height are **PNG pixels**. They are not guaranteed to equal
 
 The SDK omits disk space, device uptime/boot time, keyboard inventories, permission inventories, assistive-technology inventories, user-assigned device names, persistent identifiers, location, timezone, Wi-Fi names, IP addresses, clipboard, intercepted requests and logs. Web also omits battery, physical network type, full page URL and site-storage usage. No combined device fingerprint is created. A host may add identifying values through context, but must decide how to handle and disclose that data.
 
-Keep the iOS privacy manifest and Android normal networking permissions. Diagnostic snapshots need no runtime permission prompt, additional entitlement or required-reason API declaration. Host privacy disclosures must describe the data actually sent. A service that validates device keys must allow these optional fields.
+Keep the iOS privacy manifests and Android normal networking permissions. Diagnostic snapshots need no runtime permission prompt or additional entitlement. The replay addon separately declares reason 35F9.1 for elapsed in-app timing; it sends relative event intervals, not device boot time. [Apple's required-reason documentation](https://developer.apple.com/documentation/bundleresources/app-privacy-configuration/nsprivacyaccessedapitypes/nsprivacyaccessedapitype) describes this permitted use. Host privacy disclosures must describe the data actually sent; iOS recording also needs host consent/indication as explained in the [SDK privacy guide](README.md#privacy-and-limits). A service that validates device keys must allow these optional fields.

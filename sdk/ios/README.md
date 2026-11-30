@@ -1,6 +1,6 @@
 # Relay for iOS
 
-A Swift package that sends JSON or diagnostics without presenting UI. Your app owns its forms, error handling and success/error messages. Requires iOS 15+, Swift 5.9+ and Xcode. There is no external runtime dependency.
+A Swift package that sends JSON or diagnostics without presenting UI. Your app owns its forms, error handling and success/error messages. Core and optional replay target iOS 15+ and Swift 5.9+; build with Xcode. Replay needs an available H.264 encoder and omits video when encoding is unavailable. There is no external runtime dependency.
 
 ## Before you start
 
@@ -14,7 +14,7 @@ A client always sends to its configured team/relay. Reuse it for repeated sends;
 2. In your app's Xcode project, choose **File → Add Package Dependencies… → Add Local…** and select `sdk/ios`, the folder containing `Package.swift`.
 3. Add the **RelaySDK** product to your app target and build. Its Swift files can now `import RelaySDK`.
 
-The package is not published. Rebuild after editing local package source. Only the library target and required privacy resource ship in your app.
+The package is not published. Rebuild after editing local package source. Only the selected library products and their required privacy resources ship in your app. Tests and examples are excluded.
 
 ## 2. Create a client
 
@@ -85,7 +85,7 @@ form.append("attachment", data: Data("Example notes".utf8), filename: "note.txt"
 let receipt = try await relay.send(data: form)
 ```
 
-These append calls do not throw; validation/read failures return through the send error. For an existing local file, use `form.append("attachment", file: localURL, mimeType: "text/plain")`; an optional `filename:` overrides its name. Keep it readable and unchanged until send/retry completes. For a security-scoped URL, your host must keep its granted access active or copy the file into its app cache. File reads are bounded and performed off the main actor. Multipart bodies are assembled in memory; keep backend file allowances suitable for your target devices. The SDK never deletes host files. Data/value parts use Swift value copies.
+These append calls do not throw; validation/read failures return through the send error. For an existing local file, use `form.append("attachment", file: localURL, mimeType: "text/plain")`; an optional `filename:` overrides its name. Keep it readable and unchanged until send/retry completes. For a security-scoped URL, your host must keep its granted access active or copy the file into its app cache. File reads are bounded and performed off the main actor. Multipart bodies are assembled in memory; keep configured file allowances suitable for your target devices. The SDK never deletes host files. Data/value parts use Swift value copies.
 
 A Data or URL sent outside RelayFormData is a diagnostic summary, not an uploaded attachment. Repeated names/order are preserved. Caller fields cannot start `_relay_`; the SDK adds `_relay_metadata` internally. Screenshots retain their separate upload flow.
 
@@ -107,44 +107,70 @@ Cancel the Task running a send to cancel owned capture/network work. `destroy()`
 
 Retry only on the same client/relay with the saved input/files and ID; a new occurrence gets a new ID. Clear saved retries when replacing the client. A server may have accepted a request before cancellation or a lost response, so it must return the original receipt for that ID.
 
+## Failure behavior
+
+For quiet background reporting, use `Task { _ = try? await relay.send(data: error) }` from the client's main-actor owner. Use do/catch when your app needs the result. Operational failure does not present UI or terminate a throwing Task's owner. Configuration/context validation still throws; avoid try! for SDK calls. Process termination, exhausted memory and traps in host code cannot be recovered by the SDK.
+
 ## Context
 
-Context adds values such as a screen or user ID. Use `try relay.setContext(["screen": .string("Checkout")])`; `relay.clearContext()` empties it. Per-send `.init(context: ...)` replaces stored context for one send. Context must be valid JSON; invalid values leave the previous context unchanged. Values are copied when sending; later changes affect future sends. Cancel old-user sends before clearing identity context on logout.
+Context adds values such as a screen or user ID. Use `try relay.setContext(["screen": .string("Checkout")])`; `relay.clearContext()` empties it. Per-send `.init(context: ...)` replaces stored context for one send. Context changes do not clear replay history. Call the recorder's `clear()` on logout or another privacy boundary. Context must be valid JSON; invalid values leave the previous context unchanged. Values are copied when sending; later changes affect future sends. Cancel old-user sends before clearing identity context on logout.
 
 ## Capture and privacy
 
-The backend decides whether capture is allowed. Pass the intended foreground app window as `from`; omit it for a send without a screenshot. Use client/per-send `screenshotEnabled: false` to prohibit capture. Your global false value cannot be overridden by a send. UIKit renders only that selected window. Native screenshots are not automatically redacted; keep sensitive content out of permitted captures.
+Screenshot capture is configured locally. Pass the intended foreground app window as `from`; omit it for a send without a screenshot when replay is not attached. Use client/per-send `screenshotEnabled: false` to prohibit capture. Your global false value cannot be overridden by a send. UIKit renders only that selected window. Native screenshots are not automatically redacted; keep sensitive content out of permitted captures.
 
-Keep the privacy manifest. Device details are collected once per send without a permission prompt or background monitoring. Your app's privacy disclosures must describe the data it sends.
+Keep the privacy manifest. Device details are collected once per send without a permission prompt. Optional replay also samples lightweight resource signals while recording. Your app's privacy disclosures must describe the data it sends.
 
 Capture failure, no foreground host or an expired capture budget sends without an image. Drawing cannot always be interrupted; late images are ignored. An image upload failure fails the send. For `screenshot-too-large`, your UI can offer a retry with capture disabled and the same submission ID.
 
 Device details are one-time snapshots such as OS/model, viewport, language, RAM and network hints. No persistent device ID, location, clipboard, logs or disk scan is collected. See the [field reference](https://github.com/apal21/relay-sdk/blob/main/sdk/CONTRACT.md#device-information-and-units) for exact readings and units.
 
+## Optional video replay
+
+Add the **RelayReplay** product to your app target when you want video history. The base RelaySDK product contains no recorder or video encoder.
+
+Add `import RelayReplay` to the file. Retain this property on your existing main-actor owner:
+
+```swift
+private let recorder = RelayReplayRecorder() // Automatic 1–5 frames per second.
+```
+
+In its initializer, keep the configuration from step 2 and replace the earlier client assignment with:
+
+```swift
+relay = RelayClient(configuration: configuration, replay: recorder)
+```
+
+Replay is off unless you create and attach a recorder. It keeps up to the previous ten seconds from the app window, without audio or gestures. A fixed `fps: 1...10` is also supported; nil or an invalid value uses automatic sampling. Automatic sampling starts at one FPS and adjusts every 2.5 seconds using app CPU, capture/encoder timing, memory headroom, battery, power and thermal state. It increases after three healthy samples. Rates are best effort; the SDK skips work rather than building a frame backlog.
+
+The recorder can discover a single foreground key window. Pass `setWindow` explicitly for apps with several scenes or a preferred window. Only clients with capture enabled start recording. Keep one recorder for clients with the same API base URL, team and app identity. A recorder cannot mix scopes, and only one recorder records in a process. Client-level or per-send `screenshotEnabled: false` also prohibits a replay for that send. When replay is attached, it replaces the PNG screenshot.
+
+Your app must arrange appropriate user consent and a recording indicator. Apple requires these for recording user activity, including screen recording. The SDK does not add recording UI, mask content or inspect private fields. See [Apple's recording rule](https://developer.apple.com/app-store/review/guidelines/#software-requirements).
+
+A send freezes history at invocation. Event acceptance returns its normal receipt first; a separate worker then prepares and uploads the video. A missing recording is registered with an omission reason. Media failure never changes an accepted event into a failed send. Retrying the same submission ID uses its original frozen history when still available; an unknown retry ID never attaches newer history.
+
+The compressed ring is capped at 2 MiB. These are retained-data budgets, not a total process RAM limit; peak RAM and CPU overhead have not been benchmarked. Large clips can reach the byte budget before all four lease slots are used. The recorder retains at most four frozen leases and budgets 8 MiB for its encoded ring, pinned clips, MP4 files and upload-body copies; OS encoder buffers and a bounded 720-pixel raster are additional. Video uses H.264 MP4 at a target 500 kbit/s and a maximum 720-pixel edge. It trims at real keyframes, so the available clip can be shorter than ten seconds. A frozen lease expires 60 seconds after the original send, and one media worker has 30 seconds per job. There are no automatic retries or persistent queues. Temporary MP4s stay in the SDK's own temporary folder; normal cleanup removes them, and the next recorder initialization prunes expired leftovers from a terminated process.
+
+Use `recorder.clear()` on logout or another privacy boundary. `recorder.destroy()` stops recording and releases its resources permanently. `relay.destroy()` detaches that client without shutting down another client's shared recorder. Backgrounding clears the rolling history while preserving frozen event clips until their original expiry. Keep the addon's privacy manifest: its monotonic clock is used only for elapsed capture timings.
+
+The optional service calls are `POST .../replays`, the returned storage POST, then `POST .../replays/{id}/complete`. They identify the already accepted submission. No recording request blocks event acceptance.
+
 ## Service configuration
 
 HTTP Content-Type follows the request body: strings, JSON and automatic diagnostics travel inside a JSON envelope as `application/json`. RelayFormData uses `multipart/form-data` with a boundary added by the SDK or transport. File parts keep their own MIME type, such as `text/plain` or `image/png`. Do not override the multipart header yourself.
 
-Every send uses `GET` and final `POST` at `/v1/sdk/teams/{teamId}/relays/{relayId}`, with header `X-Relay-Key`. The default service base is configurable. GET must return:
+Every send posts to `/v1/sdk/teams/{teamId}/relays/{relayId}` with `X-Relay-Key`. There is no settings GET. Text-only sends need one request. A selected screenshot uses `/uploads`, a binary storage upload and then the final event POST.
 
-```json
-{
-  "schemaVersion": 2,
-  "enabled": true,
-  "screenshotEnabled": true,
-  "uploadLimits": {
-    "maxFiles": 2,
-    "maxFileBytes": 1048576,
-    "maxTotalFileBytes": 2097152
-  }
-}
+`RelayConfiguration.uploadLimits` controls local file checks. Defaults are 10 files, 3 MiB (3,145,728 bytes) each and 3 MiB combined:
+
+```swift
+let configuration = try RelayConfiguration(
+    teamID: "your-team-id", relayID: "your-relay-id", publishableKey: "your-publishable-key",
+    uploadLimits: .init(maxFiles: 2, maxFileBytes: 1_048_576, maxTotalFileBytes: 2_097_152)
+)
 ```
 
-`schemaVersion`, `enabled` and `screenshotEnabled` are required. The optional `uploadLimits` example allows two files, 1 MiB each and 2 MiB combined. All three limit values must be nonnegative safe whole numbers.
-
-If a valid, enabled response omits limits, defaults are 10 files, 3 MiB (3,145,728 bytes) each and 3 MiB combined. Backend limits can raise or lower these defaults. Any zero disables file parts, including empty files. Null/incomplete/invalid limits reject the response. Failed requests and disabled relays never permit a fallback submission.
-
-After GET, the SDK checks file count and sizes before reading contents, capturing or uploading. The service must also check the received bytes; client checks are not abuse protection.
+Values must be nonnegative safe whole numbers. Any zero disables file parts, including empty files. Limits can be raised or lowered locally. The SDK checks count and sizes before reading file contents or sending. The service must enforce its own received-byte and abuse limits; client checks are not protection against attackers.
 
 The send result is a receipt with `id`, `submissionId` and `receivedAt` (Swift spells the second field `submissionID`). The [API reference](https://github.com/apal21/relay-sdk/blob/main/sdk/CONTRACT.md) defines the full server contract.
 
@@ -159,11 +185,13 @@ The send result is a receipt with `id`, `submissionId` and `receivedAt` (Swift s
 | Field name / filename / MIME | 128 / 255 / 127 UTF-8 bytes |
 | Screenshot | 8 MiB; five-second capture budget, late images ignored |
 
-Sizes use encoded UTF-8 bytes; KiB/MiB use 1,024-byte units. These resource limits are separate from backend file allowances. Custom objects can run app code during inspection; the time budget cannot forcibly stop that code.
+Sizes use encoded UTF-8 bytes; KiB/MiB use 1,024-byte units. These resource limits are separate from configurable file allowances. Custom objects can run app code during inspection; the time budget cannot forcibly stop that code.
 
 Only diagnostic summaries redact common credential keys. Exact JSON, form fields/files and context are not redacted. Secrets inside strings, stacks or screenshots are not detected. Send only data your app intends to share.
 
-Publishable keys identify submission scope, not app authenticity. The service must enforce access, size and rate limits. Licensing stays `UNLICENSED`.
+Publishable keys identify submission scope, not app authenticity. The service must enforce access, size and rate limits. Licensing stays `UNLICENSED`; no open-source license has been selected.
+
+After a receipt, cancelling the completed send does not stop its separate media job. Destroy that client to cancel its media, or clear the recorder to discard all retained history and media.
 
 ## Development checks
 

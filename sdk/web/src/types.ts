@@ -59,7 +59,7 @@ export interface DeviceDiagnostics {
   networkRttMs?: number;
   networkDownlinkMbps?: number;
   networkSaveData?: boolean;
-  viewport: { width: number; height: number; scale: number; orientation: "portrait" | "landscape" };
+  viewport?: { width: number; height: number; scale: number; orientation: "portrait" | "landscape" };
 }
 
 export interface RelayOptions {
@@ -72,11 +72,28 @@ export interface RelayOptions {
   appVersion?: string;
   appBuild?: string;
   context?: RelayContext;
-  /** Local privacy restriction. Backend settings must also allow capture. */
+  /** Local capture permission. Defaults to true. */
   screenshot?: boolean;
   /** Additional CSS selectors excluded from screenshots. */
   privateSelectors?: string[];
+  uploadLimits?: UploadLimits;
+  /** Optional recorder from @feedbackrelay/web/replay. Replaces PNG capture. */
+  replay?: RelayReplayProvider;
 }
+
+export interface UploadLimits { maxFiles: number; maxFileBytes: number; maxTotalFileBytes: number }
+
+/** The core uses these hooks without importing the optional video module. */
+export interface RelayReplayProvider {
+  attach(scope: { baseUrl: string; teamId: string; relayId: string; appId: string; publishableKey: string; privateSelectors: readonly string[]; enabled: boolean }): RelayReplayAttachment;
+  clear(): void;
+  destroy(): void;
+}
+export interface RelayReplayAttachment {
+  freeze(submissionId: string, isRetry: boolean, allowed: boolean): RelayReplayLease;
+  detach(): void;
+}
+export interface RelayReplayLease { accepted(receipt: RelayReceipt): void; cancel(): void }
 
 export interface SendOptions {
   /** Reuse this ID only when retrying the same submission. */

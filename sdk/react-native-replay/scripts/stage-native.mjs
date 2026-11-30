@@ -1,0 +1,17 @@
+import { copyFile, cp, mkdir, rm } from 'node:fs/promises';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const destination = resolve(root, 'native');
+await rm(destination, { recursive: true, force: true });
+const ios = resolve(root, '../ios/Sources/RelayReplay');
+await mkdir(resolve(destination, 'ios'), { recursive: true });
+await copyFile(resolve(ios, 'VideoRecorder.swift'), resolve(destination, 'ios/VideoRecorder.swift'));
+await cp(resolve(ios, 'Resources'), resolve(destination, 'ios/Resources'), { recursive: true });
+const capture = resolve(root, '../android/replay/src/main');
+const java = resolve(destination, 'android/java/app/feedbackrelay/replay');
+const provider = resolve(destination, 'android/java/app/feedbackrelay/sdk');
+await mkdir(java, { recursive: true }); await mkdir(provider, { recursive: true });
+for (const file of ['RelayReplayCapture.kt', 'ReplayEncoder.kt', 'ReplayBuffer.kt']) await copyFile(resolve(capture, 'java/app/feedbackrelay/replay', file), resolve(java, file));
+await copyFile(resolve(root, '../android/library/src/main/java/app/feedbackrelay/sdk/RelayReplayProvider.kt'), resolve(provider, 'RelayReplayProvider.kt'));
+await copyFile(resolve(capture, 'AndroidManifest.xml'), resolve(destination, 'android/AndroidManifest.xml'));

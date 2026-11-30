@@ -20,6 +20,9 @@ Pods/
 DerivedData/
 sdk/react-native/native/
 sdk/react-native/lib/
+sdk/react-native-replay/native/
+sdk/react-native-replay/lib/
+sdk/react-native-replay/generated/
 *.tgz
 test-results/
 playwright-report/

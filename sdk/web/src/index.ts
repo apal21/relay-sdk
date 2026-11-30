@@ -4,10 +4,10 @@ import { createTransport } from "./delivery";
 import { RelaySendError } from "./errors";
 import { snapshotDevice } from "./metadata";
 import { utf8ByteSize } from "./payload";
-import type { RelayClient, RelayContext, RelayOptions, RelayReceipt, RelaySubmission, Screenshot, SendOptions } from "./types";
+import type { RelayClient, RelayContext, RelayOptions, RelayReceipt, RelayReplayAttachment, RelayReplayLease, RelaySubmission, Screenshot, SendOptions } from "./types";
 
 export { RelaySendError } from "./errors";
-export type { JSONValue, RelayClient, RelayContext, RelayOptions, RelayReceipt, SendOptions } from "./types";
+export type { JSONValue, RelayClient, RelayContext, RelayOptions, RelayReceipt, RelayReplayProvider, SendOptions, UploadLimits } from "./types";
 
 interface Operation { controller: AbortController; capture: AbortController }
 
@@ -26,10 +26,17 @@ export function createRelayClient(options: RelayOptions): RelayClient {
   const app = { id: options.appId, ...(options.appVersion !== undefined ? { version: options.appVersion } : {}), ...(options.appBuild !== undefined ? { build: options.appBuild } : {}) };
   const transport = createTransport(options);
   const screenshotsEnabled = options.screenshot !== false;
+  const limits = options.uploadLimits === undefined ? { maxFiles: 10, maxFileBytes: 3 * 1024 * 1024, maxTotalFileBytes: 3 * 1024 * 1024 } : options.uploadLimits;
+  if (!limits || ![limits.maxFiles, limits.maxFileBytes, limits.maxTotalFileBytes].every(value => typeof value === "number" && Number.isSafeInteger(value) && value >= 0)) throw new TypeError("uploadLimits requires three nonnegative safe integer limits.");
+  const uploadLimits = { maxFiles: limits.maxFiles, maxFileBytes: limits.maxFileBytes, maxTotalFileBytes: limits.maxTotalFileBytes };
   if (options.privateSelectors !== undefined && !Array.isArray(options.privateSelectors)) throw new TypeError("privateSelectors must be an array of CSS selectors.");
   const privateSelectors = [...(options.privateSelectors ?? [])];
   if (!privateSelectors.every(selector => typeof selector === "string" && selector.trim())) throw new TypeError("privateSelectors must contain CSS selectors.");
   let context = cloneContext(options.context === undefined ? {} : options.context);
+  const replay = options.replay;
+  if (replay !== undefined && (!replay || typeof replay.attach !== "function" || typeof replay.clear !== "function" || typeof replay.destroy !== "function")) throw new TypeError("replay must be a replay recorder.");
+  let replayAttachment: RelayReplayAttachment | undefined;
+  try { replayAttachment = replay?.attach({ ...transport.scope, appId: app.id, privateSelectors, enabled: screenshotsEnabled }); } catch { /* Optional media must not prevent sending. */ }
   let destroyed = false;
   const operations = new Set<Operation>();
   let captureTail = Promise.resolve();
@@ -55,7 +62,7 @@ export function createRelayClient(options: RelayOptions): RelayClient {
     }
   }
 
-  async function send(input: unknown, sendOptions: SendOptions = {}): Promise<RelayReceipt> {
+  async function performSend(input: unknown, sendOptions: SendOptions = {}): Promise<RelayReceipt> {
     const defaultContext = context;
     const invokedAt = new Date().toISOString();
     let submissionId = uuid();
@@ -63,6 +70,7 @@ export function createRelayClient(options: RelayOptions): RelayClient {
     let operation: Operation | undefined;
     let external: AbortSignal | undefined;
     let cancel: (() => void) | undefined;
+    let replayLease: RelayReplayLease | undefined;
     try {
       if (arguments.length > 2) throw new TypeError("send accepts data and optional send options only.");
       if (!sendOptions || typeof sendOptions !== "object" || Array.isArray(sendOptions)) throw new TypeError("Send options must be an object.");
@@ -100,25 +108,28 @@ export function createRelayClient(options: RelayOptions): RelayClient {
         device, context: sendContext,
       };
       if (utf8ByteSize(JSON.stringify(report)) > 128 * 1024) throw new TypeError("Relay submission exceeds 128 KiB. Reduce data or context.");
-      check(); code = "configuration";
-      const configuration = await transport.configuration(current.controller.signal);
       check();
-      if (!configuration.enabled) throw new RelaySendError("disabled", submissionId, "This relay is disabled.");
       if (prepared.fileSizes?.length) {
-        const limits = configuration.uploadLimits;
+        const limits = uploadLimits;
         if (!limits.maxFiles || !limits.maxFileBytes || !limits.maxTotalFileBytes || prepared.fileSizes.length > limits.maxFiles || prepared.fileSizes.some(size => size > limits.maxFileBytes) || prepared.fileSizes.reduce((total, size) => total + size, 0) > limits.maxTotalFileBytes) {
           throw new RelaySendError("invalid-data", submissionId, "Files exceed this relay's upload limits. Use fewer or smaller files.");
         }
       }
-      if (screenshotAllowed && configuration.screenshotEnabled && document.body) {
+      try { replayLease = replayAttachment?.freeze(submissionId, requestedId !== undefined, screenshotAllowed); } catch {}
+      if (!replay && screenshotAllowed && document.body) {
         const screenshot = await capture(current); check();
         if (screenshot) report.screenshot = screenshot;
       }
       check(); code = "delivery";
       const receipt = await transport.submit(report, current.controller.signal, multipart);
-      check(); return receipt;
+      check();
+      try { replayLease?.accepted(receipt); } catch {}
+      return receipt;
     } catch (error) {
-      if (operation?.controller.signal.aborted || (destroyed && operation)) throw new RelaySendError("cancelled", submissionId, "Relay send cancelled. It may already have been accepted; retry with the same submissionId.");
+      if (operation?.controller.signal.aborted || (destroyed && operation)) {
+        try { replayLease?.cancel(); } catch {}
+        throw new RelaySendError("cancelled", submissionId, "Relay send cancelled. It may already have been accepted; retry with the same submissionId.");
+      }
       if (error instanceof RelaySendError) throw error;
       throw new RelaySendError(code, submissionId, code === "invalid-data" || code === "invalid-options" ? (error instanceof TypeError ? error.message : "Invalid Relay submission.") : "Could not send to Relay. Retry with the same submissionId.");
     } finally {
@@ -128,7 +139,12 @@ export function createRelayClient(options: RelayOptions): RelayClient {
   }
 
   return {
-    send,
+    send(...args: Parameters<RelayClient["send"]>) {
+      const pending = performSend(...args);
+      // Handle ignored failures while preserving the original await/catch result.
+      void pending.catch(() => {});
+      return pending;
+    },
     setContext(value: RelayContext) {
       if (destroyed) throw new Error("Relay client has been destroyed.");
       const snapshot = cloneContext(value);
@@ -141,6 +157,7 @@ export function createRelayClient(options: RelayOptions): RelayClient {
       destroyed = true;
       for (const operation of operations) { operation.capture.abort(); operation.controller.abort(); }
       context = {};
+      try { replayAttachment?.detach(); } catch {}
     },
   };
 }

@@ -22,6 +22,7 @@
 /* Begin PBXBuildFile section */
 		A00000000000000000000023 /* App.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000006 /* App.swift */; };
 		A00000000000000000000024 /* RelaySDK in Frameworks */ = {isa = PBXBuildFile; productRef = A00000000000000000000021 /* RelaySDK */; };
+		A00000000000000000000025 /* RelayReplay in Frameworks */ = {isa = PBXBuildFile; productRef = A00000000000000000000022 /* RelayReplay */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -36,6 +37,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				A00000000000000000000024 /* RelaySDK in Frameworks */,
+				A00000000000000000000025 /* RelayReplay in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -79,6 +81,7 @@
 			name = RelaySwiftTest;
 			packageProductDependencies = (
 				A00000000000000000000021 /* RelaySDK */,
+				A00000000000000000000022 /* RelayReplay */,
 			);
 			productName = RelaySwiftTest;
 			productReference = A00000000000000000000009 /* RelaySwiftTest.app */;
@@ -215,6 +218,7 @@
 /* End XCLocalSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
+		A00000000000000000000022 /* RelayReplay */ = {isa = XCSwiftPackageProductDependency; package = A00000000000000000000020; productName = RelayReplay; };
 		A00000000000000000000021 /* RelaySDK */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = A00000000000000000000020 /* XCLocalSwiftPackageReference "../../sdk/ios" */;

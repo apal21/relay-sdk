@@ -57,12 +57,46 @@ async function postForm(url, form, sdk = false, options = {}) {
   return fetch(url, { method: 'POST', ...options, headers, body });
 }
 const fileDescriptor = (field, name, mimeType, bytes) => ({ field, name, mimeType, byteSize: bytes.length, sha256: digest(bytes) });
-async function upload(ticket, bytes = png(), headers = {}) {
+async function upload(ticket, bytes = png(), headers = {}, mimeType = 'image/png') {
   const form = new FormData();
   for (const [key, value] of Object.entries(ticket.fields)) form.append(key, value);
-  form.append('file', new Blob([bytes], { type: 'image/png' }), 'test.png');
+  form.append('file', new Blob([bytes], { type: mimeType }), mimeType === 'video/mp4' ? 'test.mp4' : 'test.png');
   return fetch(ticket.url, { method: 'POST', body: form, headers });
 }
+
+function box(type, ...contents) {
+  const payload = Buffer.concat(contents); const header = Buffer.alloc(8);
+  header.writeUInt32BE(payload.length + 8); header.write(type, 4, 4, 'ascii');
+  return Buffer.concat([header, payload]);
+}
+function mp4({ width = 320, height = 480, durationMs = 1000, timescale = 1000, brand = 'isom',
+  handler = 'vide', sampleEntry = 'avc1', audio = false, includeMdat = true, fragmented = false,
+  avcConfiguration = Buffer.from([1, 66, 0, 30, 255, 225, 0, 4, 0x67, 66, 0, 30, 1, 0, 2, 0x68, 0xce]) } = {}) {
+  const track = type => {
+    const tkhd = Buffer.alloc(84); tkhd.writeUInt32BE(1, 12); tkhd.writeUInt32BE(width * 65536, 76); tkhd.writeUInt32BE(height * 65536, 80);
+    const mdhd = Buffer.alloc(24); mdhd.writeUInt32BE(timescale, 12); mdhd.writeUInt32BE(fragmented ? 0 : durationMs, 16);
+    const hdlr = Buffer.alloc(24); hdlr.write(type, 8, 4, 'ascii');
+    const entry = Buffer.alloc(78); entry.writeUInt16BE(1, 6); entry.writeUInt16BE(width, 24); entry.writeUInt16BE(height, 26);
+    entry.writeUInt32BE(0x00480000, 28); entry.writeUInt32BE(0x00480000, 32); entry.writeUInt16BE(1, 40);
+    entry.writeUInt16BE(24, 74); entry.writeUInt16BE(0xffff, 76);
+    const stsd = Buffer.alloc(8); stsd.writeUInt32BE(1, 4);
+    const sample = box(sampleEntry, entry, box('avcC', avcConfiguration));
+    return box('trak', box('tkhd', tkhd), box('mdia', box('mdhd', mdhd), box('hdlr', hdlr), box('minf', box('stbl', box('stsd', stsd, sample)))));
+  };
+  const minorVersion = Buffer.alloc(4);
+  const tfhd = Buffer.alloc(12); tfhd.writeUIntBE(8, 1, 3); tfhd.writeUInt32BE(1, 4); tfhd.writeUInt32BE(durationMs, 8);
+  const tfdt = Buffer.alloc(8); tfdt.writeUInt32BE(5000, 4);
+  const trun = Buffer.alloc(8); trun.writeUInt32BE(1, 4);
+  return Buffer.concat([box('ftyp', Buffer.from(brand), minorVersion, Buffer.from(brand)),
+    box('moov', track(handler), ...(audio ? [track('soun')] : [])),
+    ...(fragmented ? [box('moof', box('traf', box('tfhd', tfhd), box('tfdt', tfdt), box('trun', trun)))] : []),
+    ...(includeMdat ? [box('mdat', Buffer.from([0, 0, 0, 2, 0x65, 0x88]))] : [])]);
+}
+const videoDescriptor = (bytes = mp4(), changes = {}) => ({ mimeType: 'video/mp4', byteSize: bytes.length,
+  width: 320, height: 480, durationMs: 1000, startedBeforeEventMs: 1000, endedBeforeEventMs: 0, ...changes });
+const replayBody = (value, video = videoDescriptor()) => ({ protocolVersion: 1, submissionId: value.submissionId, video });
+const replayComplete = () => ({});
+const uploadReplay = (record, bytes = mp4(), headers = {}) => upload(record.upload, bytes, headers, 'video/mp4');
 
 for (const multipart of [false, true]) test(`HTML ${multipart ? 'multipart' : 'URL-encoded'} accepts exact strings and repeated names without SDK metadata`, async t => {
   const { route, state } = await fixture(t);
@@ -98,36 +132,33 @@ test('HTML validates relay state and each POST receives a new ID', async t => {
   const { route, fixtures } = await fixture(t);
   const send = id => fetch(route(id), { method: 'POST', body: new URLSearchParams({ _relay_key: publishableKey, message: 'same' }) });
   assert.equal((await send('disabled')).status, 403);
-  assert.equal((await send('invalid-config')).status, 403);
   assert.equal((await send('missing')).status, 404);
   const a = await (await send('contact')).json(); const b = await (await send('contact')).json();
   assert.notEqual(a.receipt.submissionId, b.receipt.submissionId);
-  for (const configuration of [{ enabled: 'true' }, { enabled: 1 }, { screenshotEnabled: 'false' }, { screenshotEnabled: null }]) {
-    fixtures.contact.configuration = configuration;
+  for (const policy of [{ enabled: 'true' }, { enabled: 1 }, { screenshotEnabled: 'false' }, { screenshotEnabled: null }]) {
+    fixtures.contact = policy;
     assert.equal((await send('contact')).status, 403);
   }
 });
 
-test('GET returns v2 settings with backend file limits and reflects fixture edits', async t => {
-  const { get, route, fixtures } = await fixture(t);
-  assert.deepEqual(await (await get(route('contact'))).json(), { schemaVersion: 2, enabled: true, screenshotEnabled: true, uploadLimits });
-  for (const id of Object.keys(fixtures)) assert.equal((await get(route(id))).status, 200);
-  fixtures.contact.configuration = { enabled: false };
-  assert.equal((await (await get(route('contact'))).json()).enabled, false);
-  fixtures.contact.configuration = { uploadLimits: { maxFiles: 1, maxFileBytes: 17, maxTotalFileBytes: 21 } };
-  assert.deepEqual((await (await get(route('contact'))).json()).uploadLimits, fixtures.contact.configuration.uploadLimits);
+test('relay GET is unsupported and local policy is enforced on POST', async t => {
+  const { get, post, route, fixtures } = await fixture(t);
+  for (const id of Object.keys(fixtures)) assert.equal((await get(route(id))).status, 405);
+  fixtures.contact.enabled = false;
+  assert.equal((await get(route('contact'))).status, 405);
+  assert.equal((await post(route('contact'), submission())).status, 403);
 });
 
 test('wrong keys, teams and relays fail', async t => {
   const { get, post, route } = await fixture(t);
-  assert.equal((await fetch(route('contact'))).status, 401);
+  assert.equal((await fetch(route('contact'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(submission()) })).status, 401);
+  assert.equal((await fetch(route('contact'), { method: 'POST', headers: { 'X-Relay-Key': 'wrong', 'Content-Type': 'application/json' }, body: JSON.stringify(submission()) })).status, 401);
   for (const id of ['missing', 'constructor', 'toString', '__proto__']) {
     assert.equal((await get(route(id))).status, 404);
     assert.equal((await post(route(id), submission())).status, 404);
   }
   assert.equal((await get(route('contact').replace(teamId, 'other'))).status, 404);
   assert.equal((await post(route('disabled'), submission())).status, 403);
-  assert.equal((await post(route('invalid-config'), submission())).status, 403);
 });
 
 test('team and relay path components decode once and malformed encoding fails', async t => {
@@ -136,7 +167,7 @@ test('team and relay path components decode once and malformed encoding fails', 
   fixtures['literal%2Fname'] = {};
   for (const id of ['sales/support café', 'literal%2Fname']) {
     const url = `${base}/v1/sdk/teams/%6cocal-team/relays/${encodeURIComponent(id)}`;
-    assert.equal((await get(url)).status, 200);
+    assert.equal((await get(url)).status, 405);
     assert.equal((await post(url, submission())).status, 200);
   }
   assert.deepEqual((await state()).submissions.map(value => value.relayId), ['sales/support café', 'literal%2Fname']);
@@ -260,7 +291,7 @@ test('empty filenames preserve nonempty binary payloads and cannot bypass disabl
   assert.deepEqual(accepted.data, { message: 'ordinary text' });
   assert.deepEqual(accepted.attachments, [fileDescriptor('binary', '', 'application/octet-stream', bytes)]);
   for (const key of Object.keys(uploadLimits)) {
-    fixtures.contact.configuration = { uploadLimits: { ...uploadLimits, [key]: 0 } };
+    fixtures.contact.uploadLimits = { ...uploadLimits, [key]: 0 };
     const disabled = formData(submission()); disabled.append('binary', new Blob([bytes]), '');
     assert.equal((await postForm(route('contact'), disabled, true)).status, 413);
   }
@@ -323,7 +354,7 @@ test('screenshot upload tickets accept JSON only, independently from file attach
 
 test('backend limits enforce file count, individual bytes and aggregate bytes, including empty files', async t => {
   const { route, state, fixtures } = await fixture(t);
-  fixtures.contact.configuration = { uploadLimits: { maxFiles: 2, maxFileBytes: 4, maxTotalFileBytes: 6 } };
+  fixtures.contact.uploadLimits = { maxFiles: 2, maxFileBytes: 4, maxTotalFileBytes: 6 };
   const send = sizes => {
     const form = formData(); for (const size of sizes) form.append('files', new Blob([Buffer.alloc(size, 0x61)]), `${size}.bin`);
     return postForm(route('contact'), form);
@@ -336,7 +367,7 @@ test('backend limits enforce file count, individual bytes and aggregate bytes, i
 test('zero backend limits disable all file parts while text-only forms still work', async t => {
   const { route, fixtures } = await fixture(t);
   for (const key of Object.keys(uploadLimits)) {
-    fixtures.contact.configuration = { uploadLimits: { ...uploadLimits, [key]: 0 } };
+    fixtures.contact.uploadLimits = { ...uploadLimits, [key]: 0 };
     const form = formData(); form.append('file', new Blob([]), 'empty.txt');
     assert.equal((await postForm(route('contact'), form)).status, 413);
     const text = formData(); text.append('message', 'allowed');
@@ -348,7 +379,7 @@ test('present malformed backend limits fail file submissions instead of silently
   const { route, fixtures, state } = await fixture(t);
   for (const limits of [null, {}, { maxFiles: 1, maxFileBytes: 1 }, { ...uploadLimits, maxFiles: '10' },
     { ...uploadLimits, maxFileBytes: -1 }, { ...uploadLimits, maxTotalFileBytes: 1.5 }]) {
-    fixtures.contact.configuration = { uploadLimits: limits };
+    fixtures.contact.uploadLimits = limits;
     const form = formData(); form.append('file', new Blob(['a']), 'a.txt');
     assert.equal((await postForm(route('contact'), form)).status, 400);
   }
@@ -357,7 +388,7 @@ test('present malformed backend limits fail file submissions instead of silently
 
 test('omitted backend limits fall back to ten files and three MiB without treating omission as zero', async t => {
   const { route, fixtures, state } = await fixture(t);
-  fixtures.contact.configuration = { uploadLimits: undefined };
+  delete fixtures.contact.uploadLimits;
   const valid = formData(); valid.append('file', new Blob(['allowed']), 'allowed.txt');
   assert.equal((await postForm(route('contact'), valid)).status, 200);
   const tooMany = formData(); for (let index = 0; index < 11; index++) tooMany.append('file', new Blob([]), '');
@@ -369,7 +400,7 @@ test('omitted backend limits fall back to ten files and three MiB without treati
 
 test('a configured file above three MiB is accepted without a hardcoded SDK cap', async t => {
   const { route, fixtures, state } = await fixture(t); const bytes = Buffer.alloc(3 * 1024 * 1024 + 1, 0x5a);
-  fixtures.contact.configuration = { uploadLimits: { maxFiles: 1, maxFileBytes: bytes.length, maxTotalFileBytes: bytes.length } };
+  fixtures.contact.uploadLimits = { maxFiles: 1, maxFileBytes: bytes.length, maxTotalFileBytes: bytes.length };
   const form = formData(submission()); form.append('large', new Blob([bytes], { type: 'application/octet-stream' }), 'large.bin');
   assert.equal((await postForm(route('contact'), form, true)).status, 200);
   assert.deepEqual((await state()).submissions[0].submission.attachments, [fileDescriptor('large', 'large.bin', 'application/octet-stream', bytes)]);
@@ -426,7 +457,7 @@ for (const multipart of [false, true]) test(`${multipart ? 'multipart' : 'URL-en
 
 test('caller part count excludes SDK metadata and HTML keys but includes empty files', async t => {
   const { route, fixtures, state } = await fixture(t);
-  fixtures.contact.configuration = { uploadLimits: { ...uploadLimits, maxFiles: 1001 } };
+  fixtures.contact.uploadLimits = { ...uploadLimits, maxFiles: 1001 };
   const valid = formData(submission()); for (let index = 0; index < 1000; index++) valid.append('same', '');
   assert.equal((await postForm(route('contact'), valid, true)).status, 200);
   assert.equal((await state()).submissions[0].submission.data.same.length, 1000);
@@ -439,7 +470,7 @@ test('caller part count excludes SDK metadata and HTML keys but includes empty f
 
 test('the raw multipart body limit is configurable and independent of file byte limits', async t => {
   const { route, fixtures, state } = await fixture(t, { multipartBodyLimit: 4096 });
-  fixtures.contact.configuration = { uploadLimits: { maxFiles: 1, maxFileBytes: 8192, maxTotalFileBytes: 8192 } };
+  fixtures.contact.uploadLimits = { maxFiles: 1, maxFileBytes: 8192, maxTotalFileBytes: 8192 };
   const large = formData(); large.append('file', new Blob([Buffer.alloc(5000)]), 'large.bin');
   const rejected = await postForm(route('contact'), large);
   assert.equal(rejected.status, 413); assert.match((await rejected.json()).error, /Request too large/);
@@ -556,4 +587,293 @@ test('upload failure cannot finalize; reset clears local state', async t => {
   assert.equal((await upload(ticket)).status, 503);
   assert.equal((await post(route('upload-fail'), { ...value, screenshot, uploadId: ticket.uploadId })).status, 400);
   assert.equal((await post(base + '/_test/reset', {})).status, 200); assert.equal((await state()).submissions.length, 0);
+});
+
+test('replays require an accepted SDK event in the same team and relay', async t => {
+  const { post, route, state } = await fixture(t); const value = submission(); const url = route('contact') + '/replays';
+  assert.equal((await post(url, replayBody(value))).status, 404);
+  const accepted = await (await post(route('contact'), value)).json();
+  assert.equal(accepted.receipt.submissionId, value.submissionId);
+  assert.equal((await post(route('diagnostic') + '/replays', replayBody(value))).status, 409);
+  assert.equal((await post(url.replace(teamId, 'other'), replayBody(value))).status, 404);
+  for (const headers of [{}, { 'X-Relay-Key': 'wrong' }]) {
+    assert.equal((await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(replayBody(value)) })).status, 401);
+  }
+  const html = await (await fetch(route('contact'), { method: 'POST', body: new URLSearchParams({ _relay_key: publishableKey, message: 'HTML' }) })).json();
+  assert.equal((await post(url, { protocolVersion: 1, submissionId: html.receipt.submissionId, omitted: 'capture-unavailable' })).status, 400);
+  assert.equal((await state()).replays.length, 0);
+});
+
+test('replay routes accept authenticated JSON POSTs only', async t => {
+  const { post, get, route } = await fixture(t); const value = submission(); const url = route('contact') + '/replays';
+  assert.equal((await post(route('contact'), value)).status, 200);
+  assert.equal((await get(url)).status, 405);
+  const html = formData(); html.append('submissionId', value.submissionId); html.append('omitted', 'capture-unavailable');
+  assert.equal((await postForm(url, html, false, { headers: { 'X-Relay-Key': publishableKey } })).status, 415);
+  const sdk = formData(value); sdk.append('video', new Blob([mp4()], { type: 'video/mp4' }), 'clip.mp4');
+  assert.equal((await postForm(url, sdk, true)).status, 415);
+  const encoded = new URLSearchParams({ _relay_key: publishableKey, submissionId: value.submissionId, omitted: 'capture-unavailable' });
+  assert.equal((await postForm(url, encoded, false, { headers: { 'X-Relay-Key': publishableKey } })).status, 415);
+  const malformed = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Relay-Key': publishableKey }, body: '{' });
+  assert.equal(malformed.status, 400);
+});
+
+test('replay descriptor validation enforces the fixed video and historical-window bounds', async t => {
+  const { post, route, state } = await fixture(t); const value = submission(); const url = route('contact') + '/replays';
+  assert.equal((await post(route('contact'), value)).status, 200);
+  const invalidVideos = [null, false, {},
+    { mimeType: 'video/webm' }, { byteSize: 0 }, { byteSize: 2 * 1024 * 1024 + 1 }, { byteSize: 1.5 },
+    { width: 0 }, { width: 721 }, { width: 320.5 }, { height: 0 }, { height: 721 }, { height: '480' },
+    { durationMs: 0 }, { durationMs: 10001 }, { durationMs: 1000.5 },
+    { startedBeforeEventMs: -1 }, { startedBeforeEventMs: 10001 }, { startedBeforeEventMs: 1000.5 },
+    { endedBeforeEventMs: -1 }, { endedBeforeEventMs: 10001 }, { endedBeforeEventMs: 0.5 },
+    { startedBeforeEventMs: 0, endedBeforeEventMs: 1000 }, { startedBeforeEventMs: 2000 },
+    { startedBeforeEventMs: 1002 }, { endedBeforeEventMs: 2 },
+    { uri: 'file:///private/clip.mp4' }, { data: 'base64 bytes' }];
+  for (const changed of invalidVideos) {
+    const video = changed === null || changed === false || Object.keys(changed).length === 0 ? changed : videoDescriptor(mp4(), changed);
+    assert.equal((await post(url, replayBody(value, video))).status, 400, JSON.stringify(changed));
+  }
+  for (const body of [null, [], {}, { ...replayBody(value), protocolVersion: 2 },
+    { ...replayBody(value), submissionId: 'not-a-uuid' }, { ...replayBody(value), omitted: 'capture-unavailable' },
+    { protocolVersion: 1, submissionId: value.submissionId },
+    ...['', null, false, 1].map(omitted => ({ protocolVersion: 1, submissionId: value.submissionId, omitted }))]) {
+    assert.equal((await post(url, body)).status, 400, JSON.stringify(body));
+  }
+  assert.equal((await state()).replays.length, 0);
+  const boundary = videoDescriptor(mp4(), { width: 720, height: 720, byteSize: 2 * 1024 * 1024,
+    durationMs: 10000, startedBeforeEventMs: 10000, endedBeforeEventMs: 0 });
+  const pending = await post(url, replayBody(value, boundary));
+  assert.equal(pending.status, 200); assert.equal((await pending.json()).status, 'pending');
+});
+
+test('replay offset arithmetic tolerates one millisecond of independent integer rounding', async t => {
+  const { post, route } = await fixture(t);
+  for (const changes of [{ startedBeforeEventMs: 1001 }, { endedBeforeEventMs: 1 }]) {
+    const value = submission();
+    assert.equal((await post(route('contact'), value)).status, 200);
+    const response = await post(route('contact') + '/replays', replayBody(value, videoDescriptor(mp4(), changes)));
+    assert.equal(response.status, 200); const pending = await response.json();
+    assert.equal((await uploadReplay(pending)).status, 204);
+    assert.equal((await post(route('contact') + '/replays/' + pending.id + '/complete', {})).status, 200);
+  }
+});
+
+test('a replay completes only after verified MP4 upload and leaves the accepted event unchanged', async t => {
+  const { post, route, state } = await fixture(t); const value = submission(); const bytes = mp4(); const video = videoDescriptor(bytes);
+  const accepted = await (await post(route('contact'), value)).json();
+  const before = (await state()).submissions[0];
+  const pendingResponse = await post(route('contact') + '/replays', replayBody(value, video));
+  assert.equal(pendingResponse.status, 200); const pending = await pendingResponse.json();
+  assert.equal(pending.status, 'pending'); assert.match(pending.id, /^[0-9a-f-]{36}$/i);
+  assert.deepEqual(pending.upload.fields, { key: pending.id });
+  const completeURL = route('contact') + '/replays/' + pending.id + '/complete';
+  assert.equal((await post(completeURL, replayComplete(value))).status, 400);
+  assert.equal((await uploadReplay(pending, bytes)).status, 204);
+  const changedBytes = Buffer.from(bytes); changedBytes[changedBytes.length - 1] ^= 1;
+  assert.equal((await uploadReplay(pending, changedBytes)).status, 409);
+  assert.equal((await state()).replays[0].sha256, digest(bytes));
+  assert.equal((await uploadReplay(pending, bytes)).status, 204);
+  const completeResponse = await post(completeURL, replayComplete(value));
+  assert.equal(completeResponse.status, 200); const ready = await completeResponse.json();
+  assert.equal(ready.id, pending.id); assert.equal(ready.status, 'ready'); assert.equal(ready.upload, undefined);
+  assert.deepEqual(await (await post(completeURL, replayComplete(value))).json(), ready);
+  assert.deepEqual(await (await post(route('contact') + '/replays', replayBody(value, { ...video, width: 321 }))).json(), ready);
+  assert.deepEqual(await (await post(route('contact') + '/replays', { protocolVersion: 1, submissionId: value.submissionId, omitted: 'upload-failed' })).json(), ready);
+  assert.deepEqual(await (await post(route('contact'), { ...value, data: 'changed after replay' })).json(), accepted);
+  const inspected = await state(); assert.deepEqual(inspected.submissions[0], before);
+  assert.equal(inspected.replays.length, 1); const replay = inspected.replays[0];
+  assert.equal(replay.id, pending.id); assert.equal(replay.submissionId, value.submissionId); assert.equal(replay.relayId, 'contact');
+  assert.equal(replay.status, 'ready'); assert.deepEqual(replay.video, video); assert.equal(replay.sha256, digest(bytes));
+  for (const key of ['bytes', 'file', 'data', 'base64', 'upload']) assert.equal(replay[key], undefined);
+  assert.equal(JSON.stringify(replay).includes(bytes.toString('base64')), false);
+});
+
+test('pending replay retries preserve one descriptor and omission cannot erase its lease', async t => {
+  const { post, route, state } = await fixture(t); const value = submission(); const url = route('contact') + '/replays';
+  assert.equal((await post(route('contact'), value)).status, 200);
+  const pending = await (await post(url, replayBody(value))).json();
+  assert.deepEqual(await (await post(url, replayBody(value))).json(), pending);
+  assert.deepEqual(await (await post(url, { protocolVersion: 1, submissionId: value.submissionId, omitted: 'local-lease-expired' })).json(), { id: pending.id, status: 'pending' });
+  assert.equal((await post(url, replayBody(value, videoDescriptor(mp4(), { width: 321 })))).status, 409);
+  assert.equal((await state()).replays.length, 1);
+  assert.equal((await uploadReplay(pending)).status, 204);
+  assert.equal((await post(url + '/' + pending.id + '/complete', replayComplete(value))).status, 200);
+});
+
+test('concurrent replay retries create exactly one upload lease', async t => {
+  const { post, route, state } = await fixture(t); const value = submission();
+  assert.equal((await post(route('contact'), value)).status, 200);
+  const records = await Promise.all(Array.from({ length: 4 }, () => post(route('contact') + '/replays', replayBody(value)).then(response => response.json())));
+  assert.ok(records.every(record => record.id === records[0].id && record.status === 'pending'));
+  assert.equal((await state()).replays.length, 1);
+});
+
+test('an omitted replay is terminal and preserves its first reason', async t => {
+  const { post, route, state } = await fixture(t); const value = submission(); const url = route('contact') + '/replays';
+  const accepted = await (await post(route('contact'), value)).json();
+  const response = await post(url, { protocolVersion: 1, submissionId: value.submissionId, omitted: 'capture-unavailable' });
+  assert.equal(response.status, 200); const omitted = await response.json();
+  assert.equal(omitted.status, 'omitted'); assert.equal(omitted.reason, 'capture-unavailable'); assert.ok(omitted.id); assert.equal(omitted.upload, undefined);
+  assert.deepEqual(await (await post(url, { protocolVersion: 1, submissionId: value.submissionId, omitted: 'different-reason' })).json(), omitted);
+  assert.deepEqual(await (await post(url, replayBody(value))).json(), omitted);
+  assert.deepEqual(await (await post(route('contact'), value)).json(), accepted);
+  const replay = (await state()).replays[0];
+  assert.equal(replay.status, 'omitted'); assert.equal(replay.reason, 'capture-unavailable'); assert.equal(replay.video, undefined); assert.equal(replay.sha256, undefined);
+});
+
+test('replay completion is scoped by its route and requires an empty JSON object', async t => {
+  const { post, get, route } = await fixture(t); const value = submission();
+  assert.equal((await post(route('contact'), value)).status, 200);
+  const pending = await (await post(route('contact') + '/replays', replayBody(value))).json();
+  const url = route('contact') + '/replays/' + pending.id + '/complete';
+  assert.equal((await get(url)).status, 405);
+  assert.equal((await post(route('diagnostic') + '/replays/' + pending.id + '/complete', replayComplete(value))).status, 409);
+  assert.equal((await post(url.replace(teamId, 'other'), replayComplete(value))).status, 404);
+  assert.equal((await post(route('contact') + '/replays/' + randomUUID() + '/complete', replayComplete(value))).status, 404);
+  assert.equal((await uploadReplay(pending)).status, 204);
+  for (const body of [null, [], false, 0, '', { submissionId: value.submissionId }, { protocolVersion: 1 },
+    { protocolVersion: 1, submissionId: value.submissionId }, { extra: 'unexpected' }]) {
+    assert.equal((await post(url, body)).status, 400);
+  }
+  assert.equal((await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(replayComplete(value)) })).status, 401);
+  assert.equal((await postForm(url, new URLSearchParams({ _relay_key: publishableKey, submissionId: value.submissionId }), false, { headers: { 'X-Relay-Key': publishableKey } })).status, 415);
+  const completed = await post(url, replayComplete());
+  assert.equal(completed.status, 200); assert.equal((await completed.json()).status, 'ready');
+});
+
+test('replay storage enforces ticket fields, MP4 MIME type and omission of the relay key', async t => {
+  const { post, route } = await fixture(t); const value = submission();
+  assert.equal((await post(route('contact'), value)).status, 200);
+  const pending = await (await post(route('contact') + '/replays', replayBody(value))).json();
+  for (const fields of [{}, { key: 'wrong' }]) assert.equal((await uploadReplay({ ...pending, upload: { ...pending.upload, fields } })).status, 400);
+  assert.equal((await uploadReplay(pending, mp4(), { 'X-Relay-Key': publishableKey })).status, 400);
+  assert.equal((await upload(pending.upload, mp4(), {}, 'application/octet-stream')).status, 400);
+  for (const extra of ['key', 'file', '_relay_key']) {
+    const form = new FormData(); form.append('key', pending.id); form.append('file', new Blob([mp4()], { type: 'video/mp4' }), 'clip.mp4');
+    form.append(extra, extra === 'file' ? new Blob([mp4()], { type: 'video/mp4' }) : pending.id);
+    assert.equal((await fetch(pending.upload.url, { method: 'POST', body: form })).status, 400);
+  }
+  assert.equal((await uploadReplay(pending)).status, 204);
+});
+
+test('replay storage rejects malformed, audio, unsupported and descriptor-mismatched MP4 data', async t => {
+  const { post, route, state } = await fixture(t); const valid = mp4();
+  const invalidNALLength = Buffer.from(valid); invalidNALLength.writeUInt32BE(100, invalidNALLength.length - 6);
+  const noVideoNAL = Buffer.from(valid); noVideoNAL[noVideoNAL.length - 2] = 0x67;
+  const cases = [
+    ['not MP4', png()], ['truncated box', valid.subarray(0, -1)], ['unsupported brand', mp4({ brand: 'zzzz' })],
+    ['audio track', mp4({ audio: true })], ['audio only', mp4({ handler: 'soun' })], ['unsupported codec', mp4({ sampleEntry: 'hvc1' })],
+    ['missing mdat', mp4({ includeMdat: false })], ['empty mdat', Buffer.concat([mp4({ includeMdat: false }), box('mdat')])],
+    ['bad avcC version', mp4({ avcConfiguration: Buffer.from([0, 66, 0, 30, 255, 225, 0, 4, 0x67, 66, 0, 30, 1, 0, 2, 0x68, 0xce]) })],
+    ['truncated SPS', mp4({ avcConfiguration: Buffer.from([1, 66, 0, 30, 255, 225, 255, 255, 0x67]) })],
+    ['bad NAL length', invalidNALLength], ['no video NAL', noVideoNAL],
+    ['width mismatch', mp4({ width: 321 })], ['height mismatch', mp4({ height: 481 })],
+    ['duration mismatch', mp4({ durationMs: 2000 })], ['zero timescale', mp4({ timescale: 0 })],
+  ];
+  for (const [label, bytes] of cases) {
+    const value = submission(); assert.equal((await post(route('contact'), value)).status, 200);
+    const pending = await (await post(route('contact') + '/replays', replayBody(value, videoDescriptor(bytes)))).json();
+    assert.equal((await uploadReplay(pending, bytes)).status, 400, label);
+    assert.equal((await post(route('contact') + '/replays/' + pending.id + '/complete', replayComplete(value))).status, 400, label);
+  }
+  assert.equal((await state()).submissions.length, cases.length);
+  assert.ok((await state()).replays.every(replay => replay.status === 'pending' && replay.sha256 === undefined));
+});
+
+test('replay storage verifies the declared byte count before completion', async t => {
+  const { post, route } = await fixture(t); const value = submission(); const bytes = mp4();
+  assert.equal((await post(route('contact'), value)).status, 200);
+  const pending = await (await post(route('contact') + '/replays', replayBody(value, videoDescriptor(bytes, { byteSize: bytes.length + 1 })))).json();
+  assert.equal((await uploadReplay(pending, bytes)).status, 400);
+  assert.equal((await post(route('contact') + '/replays/' + pending.id + '/complete', replayComplete(value))).status, 400);
+});
+
+test('supported ISO BMFF brands and AVC sample entries can complete', async t => {
+  const { post, route } = await fixture(t);
+  for (const brand of ['isom', 'iso2', 'mp41', 'mp42', 'avc1']) {
+    const value = submission(); const bytes = mp4({ brand, sampleEntry: brand === 'avc1' ? 'avc3' : 'avc1' });
+    assert.equal((await post(route('contact'), value)).status, 200);
+    const pending = await (await post(route('contact') + '/replays', replayBody(value, videoDescriptor(bytes)))).json();
+    assert.equal((await uploadReplay(pending, bytes)).status, 204, brand);
+    const completed = await post(route('contact') + '/replays/' + pending.id + '/complete', replayComplete(value));
+    assert.equal(completed.status, 200); assert.equal((await completed.json()).status, 'ready');
+  }
+});
+
+test('fragmented MP4 uses fragment sample timing when mdhd duration is zero', async t => {
+  const { post, route, state } = await fixture(t); const value = submission(); const bytes = mp4({ fragmented: true });
+  assert.equal((await post(route('contact'), value)).status, 200);
+  const pending = await (await post(route('contact') + '/replays', replayBody(value, videoDescriptor(bytes)))).json();
+  assert.equal((await uploadReplay(pending, bytes)).status, 204);
+  const completed = await post(route('contact') + '/replays/' + pending.id + '/complete', replayComplete());
+  assert.equal(completed.status, 200); assert.equal((await completed.json()).status, 'ready');
+  assert.equal((await state()).replays[0].sha256, digest(bytes));
+});
+
+test('actual MP4 duration cannot exceed ten seconds despite a valid rounded descriptor', async t => {
+  const { post, route } = await fixture(t); const value = submission(); const bytes = mp4({ durationMs: 10001 });
+  const video = videoDescriptor(bytes, { durationMs: 10000, startedBeforeEventMs: 10000, endedBeforeEventMs: 0 });
+  assert.equal((await post(route('contact'), value)).status, 200);
+  const pending = await (await post(route('contact') + '/replays', replayBody(value, video))).json();
+  assert.equal((await uploadReplay(pending, bytes)).status, 400);
+  assert.equal((await post(route('contact') + '/replays/' + pending.id + '/complete', replayComplete())).status, 400);
+});
+
+test('an expired replay upload ticket renews the same pending replay ID', async t => {
+  let time = 1_000_000;
+  const { post, route, state } = await fixture(t, { now: () => time, replayTicketTtlMs: 100, replayPendingTtlMs: 500 });
+  const value = submission(); const url = route('contact') + '/replays';
+  assert.equal((await post(route('contact'), value)).status, 200);
+  const pending = await (await post(url, replayBody(value))).json();
+  time += 101;
+  assert.equal((await uploadReplay(pending)).status, 404);
+  const renewed = await (await post(url, replayBody(value))).json();
+  assert.equal(renewed.id, pending.id); assert.equal(renewed.status, 'pending'); assert.deepEqual(renewed.upload.fields, { key: pending.id });
+  assert.equal((await uploadReplay(renewed)).status, 204);
+  assert.equal((await post(url + '/' + pending.id + '/complete', replayComplete(value))).status, 200);
+  assert.equal((await state()).replays.length, 1);
+});
+
+test('renewing a ticket does not extend the pending replay lifetime', async t => {
+  let time = 1_000_000;
+  const { post, route, state } = await fixture(t, { now: () => time, replayTicketTtlMs: 100, replayPendingTtlMs: 300 });
+  const value = submission(); const url = route('contact') + '/replays';
+  assert.equal((await post(route('contact'), value)).status, 200);
+  const pending = await (await post(url, replayBody(value))).json();
+  time += 101;
+  assert.equal((await (await post(url, replayBody(value))).json()).id, pending.id);
+  time += 200;
+  const response = await post(url, replayBody(value)); assert.equal(response.status, 200);
+  const expired = await response.json();
+  assert.equal(expired.id, pending.id); assert.equal(expired.status, 'omitted'); assert.equal(expired.reason, 'expired'); assert.equal(expired.upload, undefined);
+  assert.equal((await uploadReplay(pending)).status, 404);
+  const inspected = await state(); assert.equal(inspected.replays.length, 1); assert.equal(inspected.replays[0].status, 'omitted');
+  assert.equal(inspected.submissions.length, 1);
+});
+
+test('replay upload and completion failures preserve the accepted base receipt', async t => {
+  const { post, route, state } = await fixture(t);
+  for (const relay of ['replay-upload-fail', 'replay-complete-fail']) {
+    const value = submission(); const accepted = await (await post(route(relay), value)).json();
+    assert.equal(accepted.receipt.submissionId, value.submissionId);
+    const pending = await (await post(route(relay) + '/replays', replayBody(value))).json();
+    const uploaded = await uploadReplay(pending);
+    assert.equal(uploaded.status, relay === 'replay-upload-fail' ? 503 : 204);
+    const complete = await post(route(relay) + '/replays/' + pending.id + '/complete', replayComplete(value));
+    assert.equal(complete.status, relay === 'replay-upload-fail' ? 400 : 503);
+    assert.deepEqual(await (await post(route(relay), { ...value, data: 'retry' })).json(), accepted);
+  }
+  const inspected = await state(); assert.equal(inspected.submissions.length, 2); assert.equal(inspected.replays.length, 2);
+  assert.ok(inspected.replays.every(replay => replay.status === 'pending'));
+});
+
+test('reset clears replay records and invalidates their storage tickets', async t => {
+  const { post, route, base, state } = await fixture(t); const value = submission();
+  assert.equal((await post(route('contact'), value)).status, 200);
+  const pending = await (await post(route('contact') + '/replays', replayBody(value))).json();
+  assert.equal((await post(base + '/_test/reset', {})).status, 200);
+  assert.equal((await state()).submissions.length, 0); assert.equal((await state()).replays.length, 0);
+  assert.equal((await uploadReplay(pending)).status, 404);
+  assert.equal((await post(route('contact') + '/replays/' + pending.id + '/complete', replayComplete(value))).status, 404);
 });

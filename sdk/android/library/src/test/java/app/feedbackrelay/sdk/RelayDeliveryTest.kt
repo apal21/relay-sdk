@@ -28,89 +28,40 @@ class RelayDeliveryTest {
     private val screenshotError = "Screenshot exceeds 8 MiB. Retry with screenshotEnabled: false and the same submissionId."
     private val uploadLimits = RelayUploadLimits(10, 8 * 1024 * 1024L, 8 * 1024 * 1024L)
 
-    @Test fun configurationUsesAuthenticatedGetWithoutARequestBody() = server { base, handle ->
+    @Test fun jsonAndMultipartSendsPostDirectlyWithoutFetchingConfiguration() = server { base, handle ->
+        val methods = Collections.synchronizedList(mutableListOf<String>())
         handle { exchange ->
-            assertEquals("GET", exchange.requestMethod)
+            methods.add(exchange.requestMethod)
+            assertEquals("POST", exchange.requestMethod)
             assertEquals("/v1/sdk/teams/team/relays/relay", exchange.requestURI.path)
             assertEquals("publishable-test", exchange.requestHeaders.getFirst("X-Relay-Key"))
-            assertNull(exchange.requestHeaders.getFirst("X-Feedback-Key"))
-            assertEquals(0, exchange.requestBody.readBytes().size)
-            respond(exchange, 200, configurationJson(enabled = false, screenshot = true))
+            respond(exchange, 201, receipt())
         }
         withDelivery(base) { delivery ->
-            val result = loadConfiguration(delivery)
-            assertFalse(result.enabled); assertTrue(result.screenshotEnabled)
+            assertTrue(submit(delivery, envelope()).isSuccess)
+            val form = RelayFormData().append("message", "hello").append("attachment", byteArrayOf(1, 2), "one.bin").snapshot()
+            assertTrue(submit(delivery, envelope().copy(multipart = form)).isSuccess)
         }
+        assertEquals(listOf("POST", "POST"), methods)
     }
 
-    @Test fun configurationRequiresVersionTwoAndActualBooleans() = server { base, handle ->
-        withDelivery(base) { delivery ->
-            for (body in listOf(
-                "{}", """{"schemaVersion":1,"enabled":true,"screenshotEnabled":true}""",
-                """{"schemaVersion":"2","enabled":true,"screenshotEnabled":true}""",
-                """{"schemaVersion":2,"enabled":"true","screenshotEnabled":true}""",
-                """{"schemaVersion":2,"enabled":true}""",
-                """{"schemaVersion":2,"enabled":true,"screenshotEnabled":null}""",
-            )) {
-                handle { respond(it, 200, body) }
-                try { loadConfiguration(delivery); fail("Invalid configuration was accepted") } catch (_: java.io.IOException) { }
-            }
-        }
-    }
-
-    @Test fun configurationPreservesOptionalUploadLimitsAndSafeIntegerBoundaries() = server { base, handle ->
-        withDelivery(base) { delivery ->
-            handle { respond(it, 200, configurationJson()) }
-            assertEquals(RelayUploadLimits(10, 3 * 1024 * 1024L, 3 * 1024 * 1024L), loadConfiguration(delivery).uploadLimits)
-            for (limits in listOf(uploadLimits, RelayUploadLimits(0, 0, 0), RelayUploadLimits(9_007_199_254_740_991L, 9_007_199_254_740_991L, 9_007_199_254_740_991L))) {
-                handle { respond(it, 200, configurationWithLimits(limits)) }
-                assertEquals(limits, loadConfiguration(delivery).uploadLimits)
-            }
-        }
-    }
-
-    @Test fun configurationRejectsMalformedOrUnsafeUploadLimits() = server { base, handle ->
-        fun valid() = JSONObject().put("maxFiles", 10).put("maxFileBytes", 1024).put("maxTotalFileBytes", 2048)
-        val invalid = mutableListOf<Any>(JSONObject.NULL, true, "limits", org.json.JSONArray(), JSONObject())
-        for (key in listOf("maxFiles", "maxFileBytes", "maxTotalFileBytes")) {
-            invalid.add(valid().apply { remove(key) })
-            for (value in listOf(-1, 1.5, "10", true, JSONObject.NULL, 9_007_199_254_740_992L)) invalid.add(valid().put(key, value))
-        }
-        withDelivery(base) { delivery ->
-            for (limits in invalid) {
-                handle { respond(it, 200, JSONObject(configurationJson()).put("uploadLimits", limits).toString()) }
-                try { loadConfiguration(delivery); fail("Invalid upload limits were accepted") } catch (_: java.io.IOException) { }
-            }
-        }
-    }
-
-    @Test fun configurationRejectsOversizedResponsesAndRedirects() = server { base, handle ->
-        val leaked = AtomicInteger()
+    @Test fun localUploadLimitsCanRaiseDefaultsWithoutAnyConfigurationRequest() = server { base, handle ->
+        val methods = Collections.synchronizedList(mutableListOf<String>())
+        val form = RelayFormData().append("attachment", ByteArray(3 * 1024 * 1024 + 1), "larger.bin").snapshot()
         handle { exchange ->
-            if (exchange.requestURI.path == "/leak") { leaked.incrementAndGet(); respond(exchange, 200, configurationJson()) }
-            else { exchange.responseHeaders.add("Location", "$base/leak"); respond(exchange, 302, "") }
+            methods.add(exchange.requestMethod)
+            assertEquals("POST", exchange.requestMethod)
+            assertEquals(3 * 1024 * 1024 + 1, multipartParts(exchange).first().bytes.size)
+            respond(exchange, 201, receipt())
         }
         withDelivery(base) { delivery ->
-            try { loadConfiguration(delivery); fail("Redirect accepted") } catch (_: java.io.IOException) { }
-            assertEquals(0, leaked.get())
-            handle { respond(it, 200, configurationJson().dropLast(1) + ",\"padding\":\"" + "x".repeat(64 * 1024) + "\"}") }
-            try { loadConfiguration(delivery); fail("Oversized configuration accepted") } catch (_: java.io.IOException) { }
+            assertEquals("invalid-data", (submit(delivery, envelope().copy(multipart = form), limits = null).exceptionOrNull() as RelayDeliveryError).code)
         }
-    }
-
-    @Test fun cancelledConfigurationCannotCompleteAndDoesNotBlockFollowingRequests() = server { base, handle ->
-        val started = CountDownLatch(1); val release = CountDownLatch(1); val finishes = AtomicInteger()
-        handle { exchange ->
-            started.countDown(); release.await(3, TimeUnit.SECONDS)
-            runCatching { respond(exchange, 200, configurationJson()) }
-        }
-        withDelivery(base) { delivery ->
-            val cancel = delivery.loadConfiguration { finishes.incrementAndGet() }
-            assertTrue(started.await(2, TimeUnit.SECONDS)); cancel(); cancel(); release.countDown()
-            handle { respond(it, 200, configurationJson(screenshot = false)) }
-            assertFalse(loadConfiguration(delivery).screenshotEnabled)
-            assertEquals(0, finishes.get())
-        }
+        assertTrue(methods.isEmpty())
+        val delivery = RelayDelivery(configuration(base).copy(uploadLimits = RelayUploadLimits(1, 4_000_000, 4_000_000)))
+        try { assertTrue(submit(delivery, envelope().copy(multipart = form), limits = null).isSuccess) }
+        finally { delivery.shutdown() }
+        assertEquals(listOf("POST"), methods)
     }
 
     @Test fun objectAndStringDataUseAuthenticatedJsonEnvelopesAndReturnReceipts() = server { base, handle ->
@@ -282,7 +233,7 @@ class RelayDeliveryTest {
         assertEquals(2, requests.get())
     }
 
-    @Test fun backendUploadLimitsCanAllowMoreThanTenFilesAndMoreThanFourMiBOfRawData() = server { base, handle ->
+    @Test fun localUploadLimitsCanAllowMoreThanTenFilesAndMoreThanFourMiBOfRawData() = server { base, handle ->
         val bytes = ByteArray(4 * 1024 * 1024 + 1) { (it % 251).toByte() }
         val form = RelayFormData().append("large", bytes, "large.bin")
         repeat(10) { form.append("small", byteArrayOf(it.toByte()), "$it.bin") }
@@ -299,7 +250,7 @@ class RelayDeliveryTest {
         }
     }
 
-    @Test fun absentLimitsUseDefaultsWhileTextOnlyFormsDoNotNeedFileCapacity() = server { base, handle ->
+    @Test fun defaultLocalLimitsApplyWhileTextOnlyFormsDoNotNeedFileCapacity() = server { base, handle ->
         val requests = AtomicInteger()
         handle { exchange -> requests.incrementAndGet(); respond(exchange, 201, receipt()) }
         withDelivery(base) { delivery ->
@@ -369,7 +320,7 @@ class RelayDeliveryTest {
             val form = RelayFormData().append("attachment", byteArrayOf(1), "input.bin").snapshot()
             delivery.submit(envelope(RelayScreenshot(png, 2, 3)).copy(multipart = form)) { result.set(it); done.countDown() }
             assertTrue(done.await(4, TimeUnit.SECONDS))
-            assertEquals("configuration", (result.get().exceptionOrNull() as RelayDeliveryError).code)
+            assertEquals("invalid-data", (result.get().exceptionOrNull() as RelayDeliveryError).code)
         }
         assertEquals(0, requests.get())
     }
@@ -666,9 +617,6 @@ class RelayDeliveryTest {
         teamId = "team", relayId = relayId, publishableKey = "publishable-test", baseUrl = base,
         connectTimeoutMillis = 1000, readTimeoutMillis = 2000,
     )
-    private fun configurationJson(enabled: Boolean = true, screenshot: Boolean = true) = """{"schemaVersion":2,"enabled":$enabled,"screenshotEnabled":$screenshot}"""
-    private fun configurationWithLimits(limits: RelayUploadLimits) = JSONObject(configurationJson()).put("uploadLimits", JSONObject()
-        .put("maxFiles", limits.maxFiles).put("maxFileBytes", limits.maxFileBytes).put("maxTotalFileBytes", limits.maxTotalFileBytes)).toString()
     private fun receipt() = """{"receipt":{"id":"submission-test","submissionId":"$submissionId","receivedAt":"2026-11-28T00:00:00Z"}}"""
     private fun ticket(base: String) = """{"uploadId":"upload-test","url":"$base/storage","fields":{"key":"object-key","policy":"signed-policy"},"expiresAt":"2026-11-28T00:05:00Z"}"""
 
@@ -718,14 +666,6 @@ class RelayDeliveryTest {
             val name = Regex("(?:^|; )name=\"([^\"]*)\"").find(headers.substringBefore("\r\n"))!!.groupValues[1]
             MultipartPart(name, headers, part.substring(separator + 4).toByteArray(Charsets.ISO_8859_1))
         }
-    }
-
-    private fun loadConfiguration(delivery: RelayDelivery): RelayRuntimeConfiguration {
-        val done = CountDownLatch(1)
-        val result = AtomicReference<Result<RelayRuntimeConfiguration>>()
-        delivery.loadConfiguration { result.set(it); done.countDown() }
-        assertTrue("Configuration did not settle", done.await(4, TimeUnit.SECONDS))
-        return result.get().getOrThrow()
     }
 
     private fun respond(exchange: HttpExchange, status: Int, body: String) {

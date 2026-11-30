@@ -21,7 +21,11 @@ internal class CaptureHandle(done: (RelayScreenshot?) -> Unit) {
     fun cancel() { cancelled.set(true); callback.set(null) }
     fun finish(screenshot: RelayScreenshot?) {
         val done = callback.getAndSet(null)
-        if (done != null && !cancelled.get()) done(screenshot) else screenshot?.clear()
+        if (done != null && !cancelled.get()) {
+            var delivered = false
+            try { done(screenshot); delivered = true }
+            finally { if (!delivered) screenshot?.clear() }
+        } else screenshot?.clear()
     }
 }
 
@@ -29,67 +33,87 @@ internal class ScreenshotCapturer(private val main: Handler, private val worker:
     private val busy = AtomicBoolean(false)
     fun capture(activity: Activity, done: (RelayScreenshot?) -> Unit): CaptureHandle {
         val handle = CaptureHandle(done)
-        // A cancelled PixelCopy/PNG job still owns its bitmap until that job returns.
-        if (!busy.compareAndSet(false, true)) { handle.finish(null); return handle }
         val window = activity.window
         val sourceWindow = WeakReference(window)
         if ((window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) != 0) {
-            busy.set(false); handle.finish(null); return handle
+            handle.finish(null); return handle
         }
         val view = window.peekDecorView()
         if (view == null || !view.isAttachedToWindow || view.width <= 0 || view.height <= 0) {
-            busy.set(false); handle.finish(null); return handle
+            handle.finish(null); return handle
         }
         val scale = minOf(1.0, 1600.0 / max(view.width, view.height))
         val width = max(1, (view.width * scale).roundToInt())
         val height = max(1, (view.height * scale).roundToInt())
-        val bitmap = runCatching { Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888) }.getOrNull()
-        if (bitmap == null) { busy.set(false); handle.finish(null); return handle }
+        // A cancelled PixelCopy/PNG job still owns its bitmap until that job returns.
+        if (!busy.compareAndSet(false, true)) { handle.finish(null); return handle }
+        var allocated = false
+        val bitmap = try { Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).also { allocated = true } }
+        catch (_: Exception) { null }
+        catch (_: OutOfMemoryError) { null }
+        finally { if (!allocated) busy.set(false) }
+        if (bitmap == null) { handle.finish(null); return handle }
+
+        fun releaseBitmap() {
+            try { bitmap.recycle() } catch (_: Exception) { }
+            finally { busy.set(false) }
+        }
 
         fun finishCapture(ok: Boolean) {
             if (!ok || handle.cancelled.get()) {
-                bitmap.recycle()
-                busy.set(false)
+                releaseBitmap()
                 handle.finish(null)
                 return
             }
+            var queued = false
             try {
                 worker.execute {
-                    val screenshot = runCatching {
+                    val screenshot = try {
                         if (handle.cancelled.get()) null else ByteArrayOutputStream().use { stream ->
                             if (bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream)) RelayScreenshot(stream.toByteArray(), width, height) else null
                         }
-                    }.getOrNull()
-                    bitmap.recycle()
-                    busy.set(false)
-                    main.post {
-                        val source = sourceWindow.get()
-                        if (source == null || (source.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) != 0) {
-                            screenshot?.clear(); handle.finish(null)
-                        } else handle.finish(screenshot)
-                    }
+                    } catch (_: Exception) { null }
+                    catch (_: OutOfMemoryError) { null }
+                    finally { releaseBitmap() }
+                    var posted = false
+                    try {
+                        posted = main.post {
+                            var usable = false
+                            try {
+                                val source = sourceWindow.get()
+                                usable = source != null && (source.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) == 0
+                            } catch (_: Exception) { }
+                            finally { if (!usable) screenshot?.clear() }
+                            handle.finish(if (usable) screenshot else null)
+                        }
+                    } catch (_: Exception) { }
+                    finally { if (!posted) screenshot?.clear() }
                 }
-            } catch (_: java.util.concurrent.RejectedExecutionException) {
-                bitmap.recycle()
-                busy.set(false)
-                handle.finish(null)
-            }
+                queued = true
+            } catch (_: Exception) { }
+            finally { if (!queued) releaseBitmap() }
+            if (!queued) handle.finish(null)
         }
 
         if (Build.VERSION.SDK_INT >= 26) {
+            var requested = false
             try {
                 PixelCopy.request(window, bitmap, { status -> finishCapture(status == PixelCopy.SUCCESS) }, main)
-            } catch (_: Exception) {
-                finishCapture(false)
-            }
+                requested = true
+            } catch (_: Exception) { }
+            finally { if (!requested) releaseBitmap() }
+            if (!requested) handle.finish(null)
         } else {
             // Only Android 7: ordinary views; separate hardware surfaces may be absent.
-            val ok = runCatching {
+            var ok = false
+            try {
                 val canvas = Canvas(bitmap)
                 canvas.scale(scale.toFloat(), scale.toFloat())
                 view.draw(canvas)
-            }.isSuccess
-            finishCapture(ok)
+                ok = true
+            } catch (_: Exception) { }
+            finally { if (!ok) releaseBitmap() }
+            if (ok) finishCapture(true) else handle.finish(null)
         }
         return handle
     }

@@ -28,19 +28,46 @@ describe("bounded private DOM capture", () => {
 
   it("gives up after five seconds when the renderer never settles and removes its clone", async () => {
     vi.useFakeTimers();
-    let finish!: (canvas: HTMLCanvasElement) => void;
+    let finish: ((canvas: HTMLCanvasElement) => void) | undefined;
     render.mockImplementation(() => {
       const frame = document.createElement("iframe"); frame.className = "html2canvas-container"; document.body.append(frame);
       return new Promise(resolve => { finish = resolve; });
     });
-    const capture = captureViewport({ signal: signal() });
-    await vi.advanceTimersByTimeAsync(5_100);
-    await expect(capture).resolves.toBeUndefined();
-    expect(document.querySelector("iframe.html2canvas-container")).toBeNull();
-    await expect(captureViewport({ signal: signal() })).resolves.toBeUndefined();
-    expect(render).toHaveBeenCalledTimes(1);
-    finish(document.createElement("canvas"));
-    for (let i = 0; i < 8; i++) await Promise.resolve();
+    const controller = new AbortController(); controllers.push(controller);
+    const capture = captureViewport({ signal: controller.signal });
+    try {
+      await vi.waitFor(() => expect(render).toHaveBeenCalledTimes(1));
+      await vi.advanceTimersByTimeAsync(5_100);
+      await expect(capture).resolves.toBeUndefined();
+      expect(document.querySelector("iframe.html2canvas-container")).toBeNull();
+      await expect(captureViewport({ signal: signal() })).resolves.toBeUndefined();
+      expect(render).toHaveBeenCalledTimes(1);
+    } finally {
+      controller.abort(); finish?.(document.createElement("canvas"));
+      await capture.catch(() => {}); await vi.dynamicImportSettled();
+    }
+  });
+
+  it.each(["abort", "timeout"] as const)("contains failing frame removal during %s without releasing an active renderer", async action => {
+    vi.useFakeTimers(); let finish: ((canvas: HTMLCanvasElement) => void) | undefined; let frame: HTMLIFrameElement | undefined;
+    render.mockImplementation(() => {
+      frame = document.createElement("iframe"); frame.className = "html2canvas-container";
+      frame.remove = () => { throw new Error("Host removal failed"); }; document.body.append(frame);
+      return new Promise(resolve => { finish = resolve; });
+    });
+    const controller = new AbortController(); controllers.push(controller);
+    const pending = captureViewport({ signal: controller.signal });
+    try {
+      await vi.waitFor(() => expect(render).toHaveBeenCalledTimes(1));
+      if (action === "abort") expect(() => controller.abort()).not.toThrow();
+      else await vi.advanceTimersByTimeAsync(5_100);
+      await expect(pending).resolves.toBeUndefined();
+      await expect(captureViewport({ signal: signal() })).resolves.toBeUndefined(); expect(render).toHaveBeenCalledTimes(1);
+    } finally {
+      controller.abort(); finish?.(document.createElement("canvas"));
+      await pending.catch(() => {}); await vi.dynamicImportSettled();
+      if (frame?.parentNode) frame.parentNode.removeChild(frame);
+    }
   });
 
   it("filters original private nodes, including custom hosts and scoped selectors, without changing the live page", async () => {
@@ -116,21 +143,24 @@ describe("bounded private DOM capture", () => {
   it("keeps a pre-existing external capture iframe when its own capture is canceled", async () => {
     const existing = document.createElement("iframe"); existing.className = "html2canvas-container"; document.body.append(existing);
     let owned: HTMLIFrameElement | undefined;
-    let finish!: (canvas: HTMLCanvasElement) => void;
+    let finish: ((canvas: HTMLCanvasElement) => void) | undefined;
     render.mockImplementation(() => {
       owned = document.createElement("iframe"); owned.className = "html2canvas-container"; document.body.append(owned);
       return new Promise(resolve => { finish = resolve; });
     });
     const controller = new AbortController(); controllers.push(controller);
     const pending = captureViewport({ signal: controller.signal });
-    await vi.waitFor(() => expect(render).toHaveBeenCalled());
-    controller.abort();
-    await expect(pending).resolves.toBeUndefined();
-    expect(existing.isConnected).toBe(true);
-    expect(owned?.isConnected).toBe(false);
-    await expect(captureViewport({ signal: signal() })).resolves.toBeUndefined();
-    expect(render).toHaveBeenCalledTimes(1);
-    finish(document.createElement("canvas"));
-    for (let i = 0; i < 8; i++) await Promise.resolve();
+    try {
+      await vi.waitFor(() => expect(render).toHaveBeenCalled());
+      controller.abort();
+      await expect(pending).resolves.toBeUndefined();
+      expect(existing.isConnected).toBe(true);
+      expect(owned?.isConnected).toBe(false);
+      await expect(captureViewport({ signal: signal() })).resolves.toBeUndefined();
+      expect(render).toHaveBeenCalledTimes(1);
+    } finally {
+      controller.abort(); finish?.(document.createElement("canvas"));
+      await pending.catch(() => {}); await vi.dynamicImportSettled();
+    }
   });
 });

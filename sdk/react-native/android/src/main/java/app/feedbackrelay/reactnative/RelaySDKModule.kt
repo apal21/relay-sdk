@@ -85,12 +85,12 @@ class RelaySDKModule(private val context: ReactApplicationContext) : NativeRelay
                     if (operations[id] !== operation || invalidated) return@post
                     operation.work = null; operation.io = null
                     sizes.fold(onSuccess = { resolve(operation, JSONObject().put("attachments", JSONArray(it)).toString()) },
-                        onFailure = { operation.promise?.reject("E_ATTACHMENTS", "Files must be readable, have a known size and fit the relay upload limits. Copy unavailable files into your app cache."); operation.promise = null })
+                        onFailure = { reject(operation, "E_ATTACHMENTS", "Files must be readable, have a known size and fit the relay upload limits. Copy unavailable files into your app cache.") })
                 }
             }
         } catch (_: RejectedExecutionException) {
             operation.io = null; operation.promise = null
-            promise.reject("E_BUSY", "Relay file processing is busy. Try again after the current work finishes.")
+            quietly { promise.reject("E_BUSY", "Relay file processing is busy. Try again after the current work finishes.") }
         }
     }
 
@@ -140,7 +140,13 @@ class RelaySDKModule(private val context: ReactApplicationContext) : NativeRelay
         val activity = operation.host.get()
         val remaining = (options.optLong("captureDeadline", 0) - System.currentTimeMillis()).coerceIn(0, 5_000)
         if (activity != null && remaining > 0) {
-            val capture = support.capture(activity, remaining) { image -> prepare(id, operation, image) }
+            val capture = support.capture(activity, remaining) { image ->
+                try { prepare(id, operation, image) }
+                catch (_: Exception) {
+                    quietly { image?.clear() }; operation.bytes?.fill(0); operation.bytes = null
+                    resolve(operation, "null")
+                }
+            }
             if (operations[id] === operation && operation.promise != null) operation.capture = capture else capture.cancel()
         } else prepare(id, operation, null)
     }
@@ -162,10 +168,10 @@ class RelaySDKModule(private val context: ReactApplicationContext) : NativeRelay
         try {
             operation.work = files.submit {
                 val file = File(folder, "$id.png")
-                val written = try { file.writeBytes(bytes); true } catch (_: Exception) { file.delete(); false }
+                val written = try { file.writeBytes(bytes); true } catch (_: Exception) { quietly { file.delete() }; false }
                 finally { bytes.fill(0) }
                 main.post {
-                    if (operations[id] !== operation || invalidated) { file.delete(); if (directory !== folder) folder.delete(); return@post }
+                    if (operations[id] !== operation || invalidated) { quietly { file.delete() }; if (directory !== folder) quietly { folder.delete() }; return@post }
                     operation.work = null; operation.bytes = null
                     if (written) {
                         operation.file = file
@@ -180,34 +186,41 @@ class RelaySDKModule(private val context: ReactApplicationContext) : NativeRelay
     private fun resolve(operation: Operation, result: String) {
         val promise = operation.promise ?: return
         operation.promise = null
-        promise.resolve(result)
+        quietly { promise.resolve(result) }
     }
-    override fun release(operationId: String, promise: Promise) = onMain(promise) { releaseOperation(operationId); promise.resolve(null) }
+    private fun reject(operation: Operation, code: String, message: String) {
+        val promise = operation.promise ?: return
+        operation.promise = null
+        quietly { promise.reject(code, message) }
+    }
+    override fun release(operationId: String, promise: Promise) = onMain(promise) { releaseOperation(operationId); quietly { promise.resolve(null) } }
     private fun releaseOperation(id: String) {
         val operation = operations.remove(id) ?: return
         operation.cancelled = true
-        operation.io?.cancel(); operation.io = null; operation.work?.cancel(true); operation.work = null; files.purge()
+        quietly { operation.io?.cancel() }; operation.io = null
+        quietly { operation.work?.cancel(true) }; operation.work = null; quietly { files.purge() }
         operation.bytes?.fill(0); operation.bytes = null
-        operation.capture?.cancel(); operation.capture = null
-        operation.file?.delete(); operation.file = null; operation.host.clear()
-        operation.promise?.reject("E_CANCELLED", "Relay operation was cancelled."); operation.promise = null
-        if (operations.isEmpty()) { directory?.delete(); directory = null }
+        quietly { operation.capture?.cancel() }; operation.capture = null
+        quietly { operation.file?.delete() }; operation.file = null; operation.host.clear()
+        reject(operation, "E_CANCELLED", "Relay operation was cancelled.")
+        if (operations.isEmpty()) { quietly { directory?.delete() }; directory = null }
     }
     override fun invalidate() {
         main.post {
             invalidated = true
             operations.keys.toList().forEach(::releaseOperation)
-            support.destroy(); files.shutdown()
-            directory?.deleteRecursively(); directory = null
+            quietly { support.destroy() }; quietly { files.shutdown() }
+            quietly { directory?.deleteRecursively() }; directory = null
         }
-        super.invalidate()
+        quietly { super.invalidate() }
     }
     private fun onMain(promise: Promise, action: () -> Unit) {
         val work = Runnable {
             try { check(!invalidated) { "Relay module was invalidated." }; action() }
-            catch (_: Exception) { promise.reject("E_RELAY", "Could not collect Relay diagnostics.") }
+            catch (_: Exception) { quietly { promise.reject("E_RELAY", "Could not collect Relay diagnostics.") } }
         }
         if (Looper.myLooper() == Looper.getMainLooper()) work.run() else main.post(work)
     }
+    private inline fun quietly(action: () -> Unit) { try { action() } catch (_: Exception) { /* Runtime teardown must not crash the host. */ } }
 }
 private fun JSONObject.stringOrNull(key: String): String? = if (has(key) && !isNull(key)) getString(key) else null

@@ -1,7 +1,7 @@
 import { defineConfig } from "tsup";
 
 export default defineConfig({
-  entry: ["src/index.ts"],
+  entry: ["src/index.ts", "src/replay.ts"],
   format: ["esm"],
   platform: "browser",
   target: "es2022",

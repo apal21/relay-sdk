@@ -11,6 +11,7 @@ import app.feedbackrelay.sdk.RelayOperation
 import app.feedbackrelay.sdk.RelayReceipt
 import app.feedbackrelay.sdk.RelaySendException
 import app.feedbackrelay.sdk.RelaySendOptions
+import app.feedbackrelay.replay.RelayReplayRecorder
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
@@ -26,6 +27,8 @@ class ExampleApplication : Application() {
     var relayId = "contact"
         private set
     var secureWindow = false
+    var replayEnabled = false
+        private set
     var status = "Ready to send synthetic data."
         private set
     var lastResultJson = "Send data, then read the test server's submissions."
@@ -47,6 +50,7 @@ class ExampleApplication : Application() {
     private var retry: Retry? = null
     private var storedContext: Map<String, Any?> = emptyMap()
     private var activeOperation: RelayOperation? = null
+    private var replayRecorder: RelayReplayRecorder? = null
     private var generation = 0
     private var sendNumber = 0
     private val handler = Handler(Looper.getMainLooper())
@@ -57,22 +61,25 @@ class ExampleApplication : Application() {
         connect(teamId, publishableKey, serverUrl)
     }
 
-    fun connect(team: String, key: String, baseUrl: String, selectedRelayId: String = relayId): Boolean {
+    fun connect(team: String, key: String, baseUrl: String, selectedRelayId: String = relayId, useReplay: Boolean = replayEnabled): Boolean {
         return try {
             val nextTeam = team.trim()
             val nextKey = key.trim()
             val nextUrl = baseUrl.trim().trimEnd('/')
             val nextRelayId = selectedRelayId.trim()
             val initialContext = demoContext()
-            val candidate = RelayClient(this, RelayConfiguration(
+            val recorder = if (useReplay) RelayReplayRecorder(this) else null
+            val candidate = try { RelayClient(this, RelayConfiguration(
                 teamId = nextTeam,
                 relayId = nextRelayId,
                 publishableKey = nextKey,
                 baseUrl = nextUrl,
                 context = initialContext,
-            ))
+                replay = recorder,
+            )) } catch (error: Exception) { recorder?.destroy(); throw error }
             generation++
             if (this::relay.isInitialized) relay.destroy()
+            replayRecorder?.destroy(); replayRecorder = recorder; replayEnabled = useReplay
             relay = candidate
             storedContext = initialContext
             teamId = nextTeam; publishableKey = nextKey; serverUrl = nextUrl; relayId = nextRelayId
@@ -84,6 +91,8 @@ class ExampleApplication : Application() {
             false
         }
     }
+
+    fun setReplayEnabled(enabled: Boolean) { connect(teamId, publishableKey, serverUrl, relayId, enabled) }
 
     fun sendExample(activity: Activity?, kind: Int, screenshotEnabled: Boolean, overrideContext: Boolean,
                     selectedRelayId: String = relayId, retryLast: Boolean = false) {

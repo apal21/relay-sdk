@@ -8,22 +8,24 @@ public final class RelayClient {
     private var context: [String: JSONValue]
     private var operations: [UUID: Task<RelayReceipt, Error>] = [:]
     private var destroyed = false
+    private var replay: (any RelayReplayAttachment)?
     private struct SubmissionSnapshot {
         let context: [String: JSONValue]
         let invokedAt: String
         let metadata: JSONValue
     }
 
-    public convenience init(configuration: RelayConfiguration) {
-        self.init(configuration: configuration, session: RelayDelivery.makeSession(timeout: configuration.requestTimeout))
+    public convenience init(configuration: RelayConfiguration, replay: (any RelayReplayProvider)? = nil) {
+        self.init(configuration: configuration, session: RelayDelivery.makeSession(timeout: configuration.requestTimeout), replay: replay)
     }
 
-    init(configuration: RelayConfiguration, session: URLSession) {
+    init(configuration: RelayConfiguration, session: URLSession, replay: (any RelayReplayProvider)? = nil) {
         self.context = configuration.context
         var configuration = configuration
         configuration.context = [:]
         self.configuration = configuration
         self.delivery = RelayDelivery(configuration: configuration, session: session)
+        self.replay = replay?.attach(destination: RelayReplayDestination(configuration: configuration))
     }
 
     deinit { delivery.session.invalidateAndCancel() }
@@ -55,6 +57,7 @@ public final class RelayClient {
         destroyed = true; context = [:]
         for task in operations.values { task.cancel() }
         operations.removeAll(); delivery.session.invalidateAndCancel()
+        replay?.detach(); replay = nil
     }
 
     private func snapshot(window: UIWindow?, options: RelaySendOptions) -> SubmissionSnapshot {
@@ -67,11 +70,14 @@ public final class RelayClient {
     private func begin(input: Any, window: UIWindow?, options: RelaySendOptions,
                        snapshot: SubmissionSnapshot) async throws -> RelayReceipt {
         let submissionID = options.submissionID ?? UUID().uuidString.lowercased()
+        var lease: (any RelayReplayLease)?
         do {
             guard !destroyed else { throw RelaySendError(.destroyed, "This Relay client has been destroyed.") }
             guard UUID(uuidString: submissionID) != nil else { throw RelaySendError(.invalidOptions, "submissionID must be a UUID. Reuse it only when retrying the same submission.") }
             try Task.checkCancellation()
             guard operations.count < 4 else { throw RelaySendError(.busy, "Four submissions are already active. Wait for one to finish.") }
+            lease = replay?.freeze(submissionID: submissionID, isRetry: options.submissionID != nil,
+                                   allowed: configuration.screenshotEnabled && options.screenshotEnabled != false, window: window)
             let form = input as? RelayFormData
             let data: JSONValue?
             let kind: String
@@ -84,19 +90,19 @@ public final class RelayClient {
             }
             guard !destroyed else { throw RelaySendError(.destroyed, "This Relay client has been destroyed.") }
             try StrictJSON.validate(.object(snapshot.context), code: .invalidOptions)
-            guard case .object(let metadata) = snapshot.metadata else { preconditionFailure("Native snapshot is an object") }
+            guard case .object(let metadata) = snapshot.metadata, let app = metadata["app"], let device = metadata["device"] else {
+                throw RelaySendError(.delivery, "Could not collect app metadata.")
+            }
             var envelope = RelayEnvelope(submissionId: submissionID, invokedAt: snapshot.invokedAt, kind: kind,
-                                         data: data, app: metadata["app"]!, device: metadata["device"]!, context: snapshot.context)
+                                         data: data, app: app, device: device, context: snapshot.context)
             guard try JSONEncoder().encode(envelope).count <= 128 * 1024 else { throw RelaySendError(.invalidData, "Submission exceeds 128 KiB.") }
             let token = UUID()
+            let hasReplay = replay != nil
             let task = Task<RelayReceipt, Error> { @MainActor [configuration, delivery] in
                 try Task.checkCancellation()
-                let settings = try await delivery.loadConfiguration()
-                guard settings.enabled else { throw RelaySendError(.disabled, "This relay is disabled.") }
+                let form = try await form?.prepared(limits: configuration.uploadLimits)
                 try Task.checkCancellation()
-                let form = try await form?.prepared(limits: settings.uploadLimits)
-                try Task.checkCancellation()
-                if configuration.screenshotEnabled, settings.screenshotEnabled, options.screenshotEnabled != false, let window {
+                if !hasReplay, configuration.screenshotEnabled, options.screenshotEnabled != false, let window {
                     // Capture is serialized on the main actor. The deadline includes any queued main-actor work.
                     let deadline = Date().addingTimeInterval(5)
                     await Task.yield()
@@ -114,9 +120,13 @@ public final class RelayClient {
             }
             operations[token] = task
             defer { operations.removeValue(forKey: token) }
-            return try await withTaskCancellationHandler(operation: { try await task.value }, onCancel: { task.cancel() })
+            let receipt = try await withTaskCancellationHandler(operation: { try await task.value }, onCancel: { task.cancel() })
+            try Task.checkCancellation()
+            lease?.accepted()
+            return receipt
         } catch {
-            if error is CancellationError || (error as? URLError)?.code == .cancelled {
+            if error is CancellationError || (error as? URLError)?.code == .cancelled || Task.isCancelled {
+                lease?.cancel()
                 throw RelaySendError(.cancelled, "Submission cancelled. It may already have reached the server; retry with the same submissionID.", submissionID: submissionID)
             }
             if let error = error as? RelaySendError { throw RelaySendError(error.code, error.message, submissionID: submissionID) }

@@ -45,9 +45,13 @@ class MainActivity : Activity() {
         val team = input("Team ID", app.teamId)
         val key = input("Publishable key", app.publishableKey).apply { inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD }
         val relayId = input("Relay ID", app.relayId)
-        action("Apply connection") { app.connect(team.text.toString(), key.text.toString(), base.text.toString(), relayId.text.toString()) }
+        val replay = Switch(this).apply { text = "Record local replay (last 10 seconds)"; isChecked = app.replayEnabled }; content.addView(replay)
+        val fps = input("Replay FPS: auto or 1–10", app.replayFps?.toString() ?: "auto")
+        action("Apply connection") { app.connect(team.text.toString(), key.text.toString(), base.text.toString(), relayId.text.toString(), replay.isChecked, fps.text.toString()) }
+        action("Clear replay history") { app.clearReplay() }
+        action("Destroy replay recorder") { app.destroyReplay() }
         label("Applying a connection or changing relay cancels work and resets the retry.")
-        label("Test relay IDs: contact, diagnostic, no-screenshot, disabled, fail-once, wait, upload-fail, invalid-config.")
+        label("Test relay IDs: contact, diagnostic, fail-once, wait, upload-fail. Replay replaces PNG capture; there are no settings requests.")
         label("fail-once rejects the first attempt per submission ID; wait delays acceptance for cancellation.")
         label("Data")
         val payload = Spinner(this).apply {
@@ -57,7 +61,7 @@ class MainActivity : Activity() {
         }
         content.addView(payload)
         val noHost = Switch(this).apply { text = "Omit Activity" }; content.addView(noHost)
-        val screenshot = Switch(this).apply { text = "Request screenshot for this send"; isChecked = true }; content.addView(screenshot)
+        val screenshot = Switch(this).apply { text = "Allow screenshot or replay for this send"; isChecked = true }; content.addView(screenshot)
         val overrideContext = Switch(this).apply { text = "Replace context for this send" }; content.addView(overrideContext)
         send = action("Send data") {
             app.sendExample(if (noHost.isChecked) null else this, payload.selectedItemPosition, screenshot.isChecked, overrideContext.isChecked,
@@ -69,6 +73,7 @@ class MainActivity : Activity() {
         }
         label("Retry keeps the failed ID, relay ID, data and context. You can turn off its screenshot before retrying.")
         cancel = action("Cancel pending send") { app.cancel() }
+        action("Destroy client") { app.destroyClient() }
         action("Read server submissions") { app.readServerSubmissions() }
         action("Set demo context") { app.contextAction("set") }
         action("Clear context") { app.contextAction("clear") }
@@ -82,7 +87,7 @@ class MainActivity : Activity() {
             }
         })
         status = TextView(this).apply { accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE }; content.addView(status)
-        label("Receipt or test server submissions and request history (image bytes excluded)")
+        label("The receipt confirms the event. Replay video uploads later; read server submissions for completion or omission. Bytes are excluded.")
         result = TextView(this).apply { textSize = 12f; typeface = Typeface.MONOSPACE; setTextIsSelectable(true) }; content.addView(result)
         val scroll = ScrollView(this).apply { isFillViewport = true; addView(content) }
         scroll.setOnApplyWindowInsetsListener { view, insets ->

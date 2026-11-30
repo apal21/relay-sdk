@@ -6,9 +6,9 @@ One app tests the packed React Native SDK on Android/iOS and its web adapter in 
 
 The app pins Expo 57.0.34, React Native 0.86.3 and React 19.2.3 with New Architecture. Use Node.js 26/npm.
 
-- **Android:** Android Studio/JDK 17, Platform 36, Build-Tools 36.0.0, NDK 27.1.12297006, CMake 3.22.1 and one emulator. Android Studio's SDK Manager installs these versions.
+- **Android:** an API 24+ target (API 26+ for replay recording), Android Studio/JDK 17, Platform 36, Build-Tools 36.0.0, NDK 27.1.12297006, CMake 3.22.1 and one emulator. Android Studio's SDK Manager installs these versions.
 - **iOS:** macOS/Xcode, an installed iOS 16.4+ simulator and CocoaPods.
-- **Web:** a desktop browser; native tools are not needed for that target.
+- **Web:** a desktop browser; native tools are not needed. Use the [browser API floors](../README.md#1-prepare-only-the-tools-you-need); replay additionally requires a working H.264 encoder. The pinned Expo host can have higher requirements than the standalone SDK.
 
 Start the [local endpoint](../server/README.md) in a separate Terminal. Stop other runtimes/builds before running this app. Replace checkout paths with your own.
 
@@ -19,7 +19,7 @@ cd "/path/to/relay-sdk/test-apps/expo"
 npm run setup
 ```
 
-Setup sequentially packs the current React Native and web SDKs, then installs both local archives. The web dependency is required by this host's `relay.web.ts` adapter. No registry publication occurs. Do not install a standalone Swift/Kotlin SDK separately.
+Setup sequentially packs the core React Native SDK, optional native replay add-on and web SDK, then installs all three local archives. The web dependency is required by this host's `relay.web.ts` adapter. No registry publication occurs. Do not install a standalone Swift/Kotlin SDK separately.
 
 ## 3. Android
 
@@ -64,10 +64,12 @@ Expo Web also shows a real HTML POST action and an optional SDK enhancement for 
 1. Keep the default local URL and relay `contact`; Apply connection. It binds a new client to the selected relay, cancels old work and clears retry state.
 2. Fill the app's own form and Send form data. The same `send` automatically normalizes errors/circular/special objects and preserves exact JSON.
 3. Send multipart text/files, then check that oversized JSON, unreadable files and reserved fields fail. Use two independent clients for the two-relay control and test the per-client four-send limit, then Cancel waiting work.
-4. Test `small-files`/`uploads-disabled`, then `no-screenshot`, `disabled`, `invalid-config`, `fail-once`, `wait` and `upload-fail`. Retry same submission retains original input/ID; fresh sends get new IDs.
+4. Test `fail-once`, `wait` and, with replay off, `upload-fail`. Retry same submission retains original input/ID; fresh sends get new IDs.
 5. Test client-wide capture on Apply, per-send screenshot prohibition, context Replace/Clear, Destroy and Read server submissions.
 
-Follow [TESTING.md](../TESTING.md) for expected behavior and limits. Settings load on each send; there is no refresh, shake integration, SDK modal or dynamic form renderer. Web capture can use `data-relay-private`; native images have no automatic redaction.
+Enable Record local replay, choose auto or fixed 1–10 FPS, then Apply connection. Move or scroll before Send. The optional recorder is shared by the two-relay control, keeps at most 10 seconds and replaces PNG capture. Clear replay history and Destroy replay recorder are separate controls. Video uploads after event acceptance. Inspect replay separately from the event receipt. The fixture reports pending/ready/omitted states; failed best-effort requests can leave pending or no record. See the [state checklist](../TESTING.md#optional-local-replay). Use replay-upload-fail/replay-complete-fail for background failure. Native uses @feedbackrelay/react-native-replay; Expo Web uses @feedbackrelay/web/replay. The separate HTML action never records replay.
+
+Follow [TESTING.md](../TESTING.md) for expected behavior and limits. Options are local and sends do not fetch settings. There is no refresh, shake integration, SDK modal or dynamic form renderer. Web capture can use `data-relay-private`; native images have no automatic redaction.
 
 ## 7. Pick up SDK changes
 
@@ -79,9 +81,11 @@ npm run prebuild
 
 This disposable test host's script uses `--clean --no-install`, recreating its ignored native folders. Do not use clean prebuild indiscriminately in a real app with hand-edited native projects. Then repeat the appropriate native run command. Do not edit node_modules or generated native files as a permanent fix. JavaScript-only SDK edits still require repacking/restarting Metro.
 
-`npm run typecheck` checks the host. Native bridge changes require both native builds, tested one at a time. See [verification](../../sdk/VALIDATION.md) for executed checks; see the record for the tested versions.
+`npm run typecheck` checks the host. Native bridge changes require both native builds, tested one at a time. The current revision has compilation/package checks only; no current emulator, Simulator app, browser or UI tests were executed. See [verification](../../sdk/VALIDATION.md) for exact versions and historical runtime checks.
 
 ## 8. Repeat automated checks
+
+These runtime checks are deferred for the current revision; the commands describe a future verification pass.
 
 Use the native iOS UI runner only after the current Expo iOS app is built and installed with bundle ID `app.feedbackrelay.test.expo`. Keep its Metro server on port 8081 and the local endpoint on 8787 running. Stop Android and select one installed/booted iOS simulator. From this app folder:
 
@@ -89,7 +93,7 @@ Use the native iOS UI runner only after the current Expo iOS app is built and in
 RELAY_IOS_DESTINATION='platform=iOS Simulator,id=YOUR_SIMULATOR_UUID' npm run test:ios-ui
 ```
 
-Replace the UUID with one from `xcrun simctl list devices available`. The default destination is iPhone 17 Pro if you omit the variable. The runner creates a temporary native test host, uses two Xcode jobs and ad-hoc signing, launches the installed Expo app and verifies endpoint receipts. It does not build the Expo app or start Metro/the endpoint. Its ten cases cover data/screenshots, errors/cycles, multipart files, URI objects, settings, relay replacement, retry and cancellation.
+Replace the UUID with one from `xcrun simctl list devices available`. The default destination is iPhone 17 Pro if you omit the variable. The runner creates a temporary native test host, uses two Xcode jobs and ad-hoc signing, launches the installed Expo app and verifies endpoint receipts. It does not build the Expo app or start Metro/the endpoint. The cases cover data/screenshots, errors/cycles, multipart files, URI objects, local restrictions, relay replacement, retry, cancellation and replay lifecycle.
 
 For the production web export and browser flows, stop Metro so port 8081 is free, keep the local endpoint running, and run serially:
 
@@ -108,7 +112,7 @@ See the [consumer results](../README.md#verification) and [SDK record](../../sdk
 | Problem | Action |
 | --- | --- |
 | Native module missing | Use an installed development/production native build, not Expo Go; setup and rebuild. |
-| Web package missing | Run setup; both SDK archives are required. |
+| Web package missing | Run setup; the core, replay add-on and web archives are required. |
 | Metro busy/bundle unavailable | Keep one instance/port for this project, or use no-bundler. |
 | Local endpoint unreachable | Start it; Android also needs adb reverse. |
 | Slow/blank emulator | Stop other runtimes, use enough guest RAM and automatic graphics. |

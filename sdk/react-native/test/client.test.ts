@@ -2,12 +2,11 @@ import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import { createClient, type NativeBridge } from '../src/client';
 import { RelaySendError } from '../src/errors';
-import type { RelayConfiguration } from '../src/types';
+import type { RelayConfiguration, RelayReceipt, RelayReplayProvider, RelayReplayLease } from '../src/types';
 import { runtime, uriTransport, URIFormData } from './form-data';
 
-const configuration: RelayConfiguration = { appId: 'app.example', teamId: 'team', relayId: 'contact', publishableKey: 'pk_example' };
-const settings = { schemaVersion: 2, enabled: true, screenshotEnabled: false };
-const fileSettings = { ...settings, uploadLimits: { maxFiles: 10, maxFileBytes: 3 * 1024 * 1024, maxTotalFileBytes: 3 * 1024 * 1024 } };
+const configuration: RelayConfiguration = { appId: 'app.example', teamId: 'team', relayId: 'contact', publishableKey: 'pk_example', screenshot: false };
+const defaultLimits = { maxFiles: 10, maxFileBytes: 3 * 1024 * 1024, maxTotalFileBytes: 3 * 1024 * 1024 };
 const tick = () => new Promise(resolve => setImmediate(resolve));
 function mock() {
   let index = 0;
@@ -21,11 +20,11 @@ function mock() {
   };
   return { native, calls };
 }
-function network(t: TestContext, value: unknown = settings) {
+function network(t: TestContext) {
   const calls: { url: string; init: RequestInit }[] = [];
   t.mock.method(globalThis, 'fetch', async (url: unknown, init: RequestInit) => {
     calls.push({ url: String(url), init });
-    if (init.method === 'GET') return Response.json(value);
+    assert.equal(init.method, 'POST');
     const submission = JSON.parse(init.body instanceof URIFormData ? init.body.parts.find(([name]) => name === '_relay_metadata')![1] as string : init.body as string);
     return Response.json({ receipt: { id: 'event-1', submissionId: submission.submissionId, receivedAt: '2026-11-30T00:00:00Z' } });
   });
@@ -44,28 +43,68 @@ function nativeFormData(t: TestContext) {
   t.after(() => { globalThis.FormData = original; });
   return new URIFormData();
 }
+function replayMock(onAccepted?: (receipt: RelayReceipt) => void) {
+  const scopes: Parameters<RelayReplayProvider['attach']>[0][] = [];
+  const frozen: { submissionId: string; isRetry: boolean; allowed: boolean }[] = [];
+  const accepted: RelayReceipt[] = [], cancelled: string[] = [];
+  const leases = new Map<string, RelayReplayLease>();
+  let detached = 0, cleared = 0, destroyed = 0;
+  const provider: RelayReplayProvider = {
+    attach(scope) {
+      scopes.push(scope);
+      return {
+        freeze(submissionId, isRetry, allowed) {
+          frozen.push({ submissionId, isRetry, allowed });
+          let lease = leases.get(submissionId);
+          if (!lease) {
+            lease = {
+              accepted(receipt) { accepted.push(receipt); return onAccepted?.(receipt); },
+              cancel() { cancelled.push(submissionId); },
+            };
+            leases.set(submissionId, lease);
+          }
+          return lease;
+        },
+        detach() { detached++; },
+      };
+    },
+    clear() { cleared++; },
+    destroy() { destroyed++; },
+  };
+  return { provider, scopes, frozen, accepted, cancelled, leases,
+    get detached() { return detached; }, get cleared() { return cleared; }, get destroyed() { return destroyed; } };
+}
 
 test('factory validates configuration and requires the native module', () => {
   assert.throws(() => createClient(null, configuration), /native module/);
   const m = mock();
-  for (const changes of [{ appId: '' }, { teamId: undefined }, { teamId: '' }, { teamId: '.' }, { teamId: '..' }, { relayId: undefined }, { relayId: '' }, { relayId: '.' }, { relayId: '..' }, { relayId: 'x'.repeat(129) }, { publishableKey: 'two words' }, { screenshot: 'yes' }, { baseUrl: 'file:///tmp' }, { context: { bad: NaN } }]) {
+  for (const changes of [{ appId: '' }, { teamId: undefined }, { teamId: '' }, { teamId: '.' }, { teamId: '..' }, { relayId: undefined }, { relayId: '' }, { relayId: '.' }, { relayId: '..' }, { relayId: 'x'.repeat(129) }, { publishableKey: 'two words' }, { screenshot: 'yes' }, { baseUrl: 'file:///tmp' }, { context: { bad: NaN } }, { replay: {} }]) {
     assert.throws(() => createClient(m.native, { ...configuration, ...changes } as never), TypeError);
   }
   assert.equal(m.calls.length, 0);
 });
 
-test('two configured clients use their own fixed relay URL and fresh settings', async t => {
+test('base URLs reject empty delimiters without rejecting encoded path characters', async t => {
+  const calls = network(t); const m = mock();
+  for (const baseUrl of ['https://api.example.test/?', 'https://api.example.test/#', 'https:api.example.test']) {
+    assert.throws(() => createClient(m.native, { ...configuration, baseUrl }), TypeError);
+  }
+  assert.equal(m.calls.length, 0); assert.equal(calls.length, 0);
+  await createClient(m.native, { ...configuration, baseUrl: 'https://api.example.test/prefix%3F%23/' }).send({});
+  assert.equal(calls[0].url, 'https://api.example.test/prefix%3F%23/v1/sdk/teams/team/relays/contact');
+});
+
+test('two configured clients post directly to their own immutable relay URL', async t => {
   const calls = network(t); const m = mock(); const initial = { ...configuration, relayId: ' contact ' };
   const relay = createClient(m.native, initial); const diagnostic = createClient(m.native, { ...configuration, relayId: 'diagnostic' });
   initial.relayId = 'changed-after-creation';
   await relay.send({ count: 0, consent: false, password: 'explicit user data', tags: ['a', 'b'] });
   await diagnostic.send('another value');
-  assert.deepEqual(calls.map(call => call.init.method), ['GET', 'POST', 'GET', 'POST']);
+  assert.deepEqual(calls.map(call => call.init.method), ['POST', 'POST']);
   assert.equal(calls[0].url, 'https://api.feedbackrelay.app/v1/sdk/teams/team/relays/contact');
-  assert.equal(calls[1].url, calls[0].url); assert.equal(calls[2].url, calls[3].url);
-  assert.equal(calls[2].url, 'https://api.feedbackrelay.app/v1/sdk/teams/team/relays/diagnostic');
-  assert.deepEqual(calls[0].init.headers, { 'X-Relay-Key': 'pk_example', 'Cache-Control': 'no-cache' });
-  const body = JSON.parse(calls[1].init.body as string);
+  assert.equal(calls[1].url, 'https://api.feedbackrelay.app/v1/sdk/teams/team/relays/diagnostic');
+  assert.deepEqual(calls[0].init.headers, { 'Content-Type': 'application/json', 'X-Relay-Key': 'pk_example' });
+  const body = JSON.parse(calls[0].init.body as string);
   assert.equal(body.schemaVersion, 2); assert.equal(body.kind, 'data'); assert.equal(body.app.id, configuration.appId);
   assert.deepEqual(body.data, { count: 0, consent: false, password: 'explicit user data', tags: ['a', 'b'] });
   assert.equal(body.sdk.platform, 'react-native'); assert.equal(body.screenshot, undefined);
@@ -76,13 +115,13 @@ test('diagnostics normalize errors, circular objects and secrets without changin
   const calls = network(t); const m = mock(); const relay = createClient(m.native, configuration);
   const error = Object.assign(new Error('Problem', { cause: new Error('Cause') }), { accessToken: 'private' });
   await relay.send(error);
-  const body = JSON.parse(calls[1].init.body as string);
+  const body = JSON.parse(calls[0].init.body as string);
   assert.equal(body.kind, 'diagnostic'); assert.equal(body.data.type, 'error');
   assert.equal(body.data.value.message, 'Problem'); assert.equal(body.data.value.cause.message, 'Cause');
   assert.deepEqual(body.data.value.accessToken, { $type: 'redacted' });
   const object: Record<string, unknown> = {}; object.self = object;
   await relay.send(object);
-  assert.deepEqual(JSON.parse(calls[3].init.body as string).data.value.self, { $ref: '#' });
+  assert.deepEqual(JSON.parse(calls[1].init.body as string).data.value.self, { $ref: '#' });
 });
 
 test('unsupported values normalize automatically without invoking getters; JSON limits hard-fail', async t => {
@@ -91,9 +130,9 @@ test('unsupported values normalize automatically without invoking getters; JSON 
   for (const value of [cycle, new Error('No'), { get value() { getters++; return 1; } }, { value: undefined }]) {
     await relay.send(value);
   }
-  assert.equal(getters, 0); assert.equal(calls.length, 8);
+  assert.equal(getters, 0); assert.equal(calls.length, 4);
   for (const value of [{ text: 'x'.repeat(65536) }, Array.from({ length: 10001 }, () => 0)]) await assert.rejects(relay.send(value), code('invalid-data'));
-  assert.equal(calls.length, 8); assert.equal(m.calls.filter(call => call.method === 'collect').length, 4);
+  assert.equal(calls.length, 4); assert.equal(m.calls.filter(call => call.method === 'collect').length, 4);
 });
 test('oversize arrays reject before own-key allocation, normalization or native inspection', async t => {
   const calls = network(t); const m = mock(); let enumerated = false;
@@ -102,25 +141,23 @@ test('oversize arrays reject before own-key allocation, normalization or native 
   assert.equal(enumerated, false); assert.equal(calls.length, 0); assert.equal(m.calls.length, 0);
 });
 
-test('invocation snapshots native diagnostics and context before configuration resolves', async t => {
-  const calls = network(t); const m = mock(); let resolve!: (value: Response) => void;
-  t.mock.method(globalThis, 'fetch', (url: unknown, init: RequestInit) => init.method === 'GET'
-    ? new Promise<Response>(finish => { resolve = finish; })
-    : Promise.resolve(Response.json({ receipt: { id: 'accepted', submissionId: JSON.parse(init.body as string).submissionId, receivedAt: '2026-11-30T00:00:00Z' } })));
+test('invocation snapshots data and context before deferred native diagnostics resolve', async t => {
+  const calls = network(t); const m = mock(); let resolve!: (value: string) => void;
+  m.native.collect = value => {
+    m.calls.push({ method: 'collect', value });
+    return new Promise<string>(finish => { resolve = finish; });
+  };
   const context = { user: { id: 'original' } }; const data = { nested: { text: 'original' } };
   const relay = createClient(m.native, { ...configuration, context });
   const sending = relay.send(data); await tick();
-  assert.equal(m.calls[0].method, 'collect'); assert.equal(typeof resolve, 'function');
+  assert.equal(m.calls[0].method, 'collect'); assert.equal(typeof resolve, 'function'); assert.equal(calls.length, 0);
   context.user.id = 'changed'; data.nested.text = 'changed'; relay.setContext({ replaced: true });
-  resolve(Response.json(settings));
-  // Inspect a separate POST spy while keeping the deferred GET above.
-  let accepted: Record<string, unknown> | undefined;
-  const current = globalThis.fetch;
-  t.mock.method(globalThis, 'fetch', async (url: unknown, init: RequestInit) => { if (init.method === 'POST') accepted = JSON.parse(init.body as string); return current(url as RequestInfo, init); });
+  resolve(JSON.stringify({ app: { id: 'app.example' }, device: { memoryTotalBytes: 1234 } }));
   await sending;
-  assert.deepEqual(accepted?.context, { user: { id: 'original' } });
-  assert.deepEqual(accepted?.data, { nested: { text: 'original' } });
-  assert.deepEqual(accepted?.device, { memoryTotalBytes: 1234 }); assert.equal(calls.length, 0);
+  const accepted = JSON.parse(calls[0].init.body as string);
+  assert.deepEqual(accepted.context, { user: { id: 'original' } });
+  assert.deepEqual(accepted.data, { nested: { text: 'original' } });
+  assert.deepEqual(accepted.device, { memoryTotalBytes: 1234 }); assert.equal(calls.length, 1);
 });
 
 test('context replacement, per-send override and clearing are detached and do not merge', async t => {
@@ -132,29 +169,39 @@ test('context replacement, per-send override and clearing are detached and do no
   assert.throws(() => relay.setContext({ value: NaN }), TypeError);
 });
 
-test('invalid or disabled backend configuration never uploads or posts', async t => {
-  for (const value of [{ ...settings, schemaVersion: 1 }, { enabled: true }, { ...settings, screenshotEnabled: 'yes' }, { ...settings, enabled: false }]) {
-    const calls = network(t, value); const m = mock(); const relay = createClient(m.native, configuration);
-    await assert.rejects(relay.send({}), code((value as { enabled?: boolean }).enabled === false ? 'disabled' : 'configuration'));
-    assert.equal(calls.length, 1); assert.equal(m.calls.at(-1)?.method, 'release');
+test('factory rejects malformed local upload limits without collection or network', async t => {
+  const calls = network(t); const m = mock();
+  for (const uploadLimits of [null, [], {}, { maxFiles: 1, maxFileBytes: 1 },
+    { ...defaultLimits, maxFiles: -1 }, { ...defaultLimits, maxFileBytes: 1.5 },
+    { ...defaultLimits, maxTotalFileBytes: Number.MAX_SAFE_INTEGER + 1 }, { ...defaultLimits, maxFiles: Infinity }]) {
+    assert.throws(() => createClient(m.native, { ...configuration, uploadLimits } as never), TypeError);
+  }
+  assert.doesNotThrow(() => createClient(m.native, { ...configuration, uploadLimits: { maxFiles: 0, maxFileBytes: 0, maxTotalFileBytes: 0 } }));
+  assert.equal(calls.length, 0); assert.equal(m.calls.length, 0);
+});
+
+test('screenshot capture respects local client and per-send restrictions independently', async t => {
+  network(t);
+  for (const [host, invocation] of [[false, true], [true, false], [true, true]]) {
+    const m = mock(); const relay = createClient(m.native, { ...configuration, screenshot: host });
+    await relay.send({}, { screenshot: invocation });
+    assert.equal(m.calls.filter(call => call.method === 'capture').length, host && invocation ? 1 : 0);
   }
 });
 
-test('screenshot capture needs backend, client and per-send permission independently', async t => {
-  for (const [backend, host, invocation] of [[false, true, true], [true, false, true], [true, true, false], [true, true, true]]) {
-    network(t, { ...settings, screenshotEnabled: backend }); const m = mock();
-    const relay = createClient(m.native, { ...configuration, screenshot: host });
-    await relay.send({}, { screenshot: invocation });
-    assert.equal(m.calls.filter(call => call.method === 'capture').length, backend && host && invocation ? 1 : 0);
-  }
+test('omitted local screenshot settings allow capture without a configuration request', async t => {
+  const calls = network(t); const m = mock(); const defaults = { ...configuration }; delete defaults.screenshot;
+  await createClient(m.native, defaults).send({});
+  assert.equal(m.calls.filter(call => call.method === 'capture').length, 1);
+  assert.equal(calls.length, 1);
 });
 
 test('diagnostic or capture failure still permits a data-only submission', async t => {
-  const calls = network(t, { ...settings, screenshotEnabled: true }); const m = mock();
+  const calls = network(t); const m = mock();
   m.native.collect = async () => { throw new Error('Unavailable'); };
   m.native.capture = async () => { throw new Error('Unavailable'); };
-  await createClient(m.native, configuration).send({ message: 'Useful' });
-  const body = JSON.parse(calls[1].init.body as string);
+  await createClient(m.native, { ...configuration, screenshot: true }).send({ message: 'Useful' });
+  const body = JSON.parse(calls[0].init.body as string);
   assert.deepEqual(body.device, {}); assert.deepEqual(body.app, { id: configuration.appId }); assert.equal(body.screenshot, undefined);
 });
 
@@ -177,28 +224,60 @@ test('already aborted sends do no collection or network work', async t => {
   assert.equal(calls.length, 0); assert.equal(m.calls.length, 0);
 });
 
-test('late configuration responses after cancellation never capture or submit', async t => {
-  let complete!: (value: Response) => void;
-  const calls: RequestInit[] = [];
-  t.mock.method(globalThis, 'fetch', async (_url: unknown, init: RequestInit) => { calls.push(init); return new Promise<Response>(resolve => { complete = resolve; }); });
-  const m = mock(); const relay = createClient(m.native, configuration); const controller = new AbortController();
-  const pending = relay.send({}, { signal: controller.signal }); await tick(); controller.abort(); complete(Response.json(settings));
+test('late native diagnostics after cancellation never capture or submit', async t => {
+  const calls = network(t); const m = mock(); let complete!: (value: string) => void;
+  m.native.collect = value => {
+    m.calls.push({ method: 'collect', value });
+    return new Promise<string>(resolve => { complete = resolve; });
+  };
+  const relay = createClient(m.native, { ...configuration, screenshot: true }); const controller = new AbortController();
+  const pending = relay.send({}, { signal: controller.signal }); await tick(); controller.abort();
+  complete(JSON.stringify({ app: { id: 'app.example' }, device: {} }));
   await assert.rejects(pending, code('cancelled'));
-  assert.equal(calls.length, 1); assert.equal(m.calls.filter(call => call.method === 'capture').length, 0);
-  assert.equal(m.calls.at(-1)?.method, 'release');
+  assert.equal(calls.length, 0); assert.equal(m.calls.filter(call => call.method === 'capture').length, 0);
+  assert.equal(m.calls.filter(call => call.method === 'release').length, 2);
 });
 
 test('failed delivery exposes its ID for explicit retry and never retries automatically', async t => {
-  const calls = network(t); const standard = globalThis.fetch; let rejected = false;
+  const calls = network(t); const standard = globalThis.fetch; let attempts = 0;
   t.mock.method(globalThis, 'fetch', async (url: unknown, init: RequestInit) => {
-    if (init.method === 'POST' && !rejected) { rejected = true; return new Response('', { status: 503 }); }
+    if (++attempts === 1) return new Response('', { status: 503 });
     return standard(url as RequestInfo, init);
   });
   const m = mock(); const relay = createClient(m.native, configuration); let submissionId = '';
   try { await relay.send({ value: true }); assert.fail(); }
   catch (error) { assert.ok(error instanceof RelaySendError); assert.equal(error.code, 'delivery'); submissionId = error.submissionId; }
+  assert.equal(attempts, 1);
   const receipt = await relay.send({ value: true }, { submissionId });
-  assert.equal(receipt.submissionId, submissionId); assert.equal(calls.length, 3);
+  assert.equal(receipt.submissionId, submissionId); assert.equal(attempts, 2); assert.equal(calls.length, 1);
+});
+
+test('ignored operational failures are handled internally and still reject for a later caller', async t => {
+  network(t); const standard = globalThis.fetch; let unavailable = true;
+  t.mock.method(globalThis, 'fetch', async (url: unknown, init: RequestInit) => unavailable ? new Response('', { status: 503 }) : standard(url as RequestInfo, init));
+  let unhandled = 0; const observe = () => { unhandled++; };
+  process.on('unhandledRejection', observe); t.after(() => { process.off('unhandledRejection', observe); });
+  const relay = createClient(mock().native, configuration);
+  const pending = relay.send({ message: 'Report without blocking the app' });
+  await tick(); await tick();
+  assert.equal(unhandled, 0); await assert.rejects(pending, code('delivery'));
+  unavailable = false; assert.equal((await relay.send({ recovered: true })).id, 'event-1');
+});
+test('native ID failures stay contained before any resource allocation', async t => {
+  const calls = network(t); let unhandled = 0; const observe = () => { unhandled++; };
+  process.on('unhandledRejection', observe); t.after(() => { process.off('unhandledRejection', observe); });
+  for (const failingCall of [1, 2]) {
+    const m = mock(); const createId = m.native.createId; let count = 0; const failure = new Error('Native runtime unavailable');
+    m.native.createId = () => { if (++count === failingCall) throw failure; return createId(); };
+    const pending = createClient(m.native, configuration).send({}); await tick(); await tick();
+    await assert.rejects(pending, failingCall === 1 ? error => error === failure : code('delivery'));
+    assert.equal(m.calls.length, 0);
+  }
+  const m = mock(); m.native.createId = () => { throw new Error('Runtime unavailable'); };
+  const submissionId = 'ABCDEFAB-CDEF-4ABC-8DEF-ABCDEFABCDEF'; let reads = 0;
+  const pending = createClient(m.native, configuration).send({}, { get submissionId() { reads++; return submissionId; } });
+  await tick(); await assert.rejects(pending, error => error instanceof RelaySendError && error.code === 'delivery' && error.submissionId === submissionId);
+  assert.equal(reads, 1); assert.equal(unhandled, 0); assert.equal(calls.length, 0);
 });
 
 test('destroy is idempotent, stops active work and leaves another client usable', async t => {
@@ -230,33 +309,51 @@ test('partial legacy calls and payload-shaped options fail without collection or
   }
   assert.equal(calls.length, 0); assert.equal(m.calls.length, 0);
   await relay.send('Literal string data', { screenshot: false });
-  assert.equal(JSON.parse(calls[1].init.body as string).data, 'Literal string data');
-  assert.deepEqual(calls[1].init.headers, { 'Content-Type': 'application/json', 'X-Relay-Key': 'pk_example' });
+  assert.equal(JSON.parse(calls[0].init.body as string).data, 'Literal string data');
+  assert.deepEqual(calls[0].init.headers, { 'Content-Type': 'application/json', 'X-Relay-Key': 'pk_example' });
 });
 
 test('capture waiting stops at five seconds, cancels native work and ignores a late PNG', async t => {
-  const calls = network(t, { ...settings, screenshotEnabled: true }); const m = mock();
+  const calls = network(t); const m = mock();
   let finish!: (value: string) => void;
   m.native.capture = value => { m.calls.push({ method: 'capture', value }); return new Promise<string>(resolve => { finish = resolve; }); };
   t.mock.timers.enable({ apis: ['setTimeout'] });
-  const pending = createClient(m.native, configuration).send({});
+  const pending = createClient(m.native, { ...configuration, screenshot: true }).send({});
   await tick(); assert.equal(typeof finish, 'function');
   t.mock.timers.tick(5000); await tick();
   await pending;
   assert.equal(m.calls.filter(call => call.method === 'release').length, 2);
   assert.equal(JSON.parse(calls.at(-1)!.init.body as string).screenshot, undefined);
   finish(JSON.stringify({ uri: 'file:///late.png', mimeType: 'image/png', width: 1, height: 1, byteSize: 70 }));
-  await tick(); assert.equal(calls.length, 2); assert.equal(m.calls.at(-1)?.method, 'release');
+  await tick(); assert.equal(calls.length, 1); assert.equal(m.calls.at(-1)?.method, 'release');
 });
 
 test('destroying active sends aborts fetch and does not acknowledge a late success', async t => {
-  let complete!: (value: Response) => void;
-  t.mock.method(globalThis, 'fetch', async () => new Promise<Response>(resolve => { complete = resolve; }));
+  let complete!: (value: Response) => void; let submissionId = '';
+  t.mock.method(globalThis, 'fetch', async (_url: unknown, init: RequestInit) => {
+    submissionId = JSON.parse(init.body as string).submissionId;
+    return new Promise<Response>(resolve => { complete = resolve; });
+  });
   const m = mock(); const relay = createClient(m.native, configuration);
-  const pending = relay.send({}); await tick(); relay.destroy(); complete(Response.json(settings));
+  const pending = relay.send({}); await tick(); relay.destroy();
+  complete(Response.json({ receipt: { id: 'accepted-too-late', submissionId, receivedAt: '2026-11-30T00:00:00Z' } }));
   await assert.rejects(pending, code('cancelled'));
   assert.equal(m.calls.filter(call => call.method === 'release').length, 2);
   assert.equal(m.calls.at(-1)?.method, 'release');
+});
+
+test('cancellation failures cannot escape destroy or skip native cleanup', async t => {
+  network(t); t.mock.method(globalThis, 'fetch', async (_url: unknown, init: RequestInit) => new Promise<Response>((_resolve, reject) => {
+    init.signal!.addEventListener('abort', () => reject(new Error('Cancelled')), { once: true });
+  }));
+  const OriginalController = globalThis.AbortController;
+  globalThis.AbortController = class extends OriginalController {
+    override abort(reason?: unknown) { super.abort(reason); throw new Error('Device cancellation failed'); }
+  };
+  t.after(() => { globalThis.AbortController = OriginalController; });
+  const m = mock(); const relay = createClient(m.native, configuration); const pending = relay.send({}); await tick();
+  assert.doesNotThrow(() => relay.destroy()); await assert.rejects(pending, code('cancelled'));
+  assert.equal(m.calls.filter(call => call.method === 'release').length, 2);
 });
 
 
@@ -285,7 +382,7 @@ test('timestamp and context precede custom diagnostic reflection', async t => {
   const calls = network(t); const relay = createClient(mock().native, { ...configuration, context: { before: true } });
   const input = new Proxy({}, { ownKeys() { t.mock.timers.tick(1000); relay.setContext({ after: true }); return []; } });
   await relay.send(input);
-  const body = JSON.parse(calls[1].init.body as string);
+  const body = JSON.parse(calls[0].init.body as string);
   assert.equal(body.invokedAt, new Date(now).toISOString()); assert.deepEqual(body.context, { before: true });
 });
 
@@ -295,31 +392,31 @@ test('one send API preserves JSON sensitive keys and automatically redacts diagn
   const input = { password: 'explicit form value', token: 'explicit token', count: 0 };
   await relay.send(input);
   await relay.send(Object.assign(new Error('Diagnostic'), input));
-  const raw = JSON.parse(calls[1].init.body as string); const diagnostic = JSON.parse(calls[3].init.body as string);
+  const raw = JSON.parse(calls[0].init.body as string); const diagnostic = JSON.parse(calls[1].init.body as string);
   assert.equal(raw.kind, 'data'); assert.deepEqual(raw.data, input);
   assert.equal(diagnostic.kind, 'diagnostic'); assert.deepEqual(diagnostic.data.value.password, { $type: 'redacted' });
   assert.deepEqual(diagnostic.data.value.token, { $type: 'redacted' }); assert.equal(diagnostic.data.value.count, 0);
 });
 
 test('native FormData validates URI sizes and preserves repeated fields/files in final multipart', async t => {
-  const form = nativeFormData(t); const calls = network(t, fileSettings); const m = mock();
+  const form = nativeFormData(t); const calls = network(t); const m = mock();
   form.append('tag', 'one'); form.append('tag', 'two'); form.append('file', { uri: 'file:///cache/local.txt', name: 'local.txt', type: 'text/plain' });
   form.append('photo', { uri: 'content://host.granted/photo', name: '雪.png', type: 'image/png' });
   await createClient(m.native, configuration).send(form);
   assert.equal(m.calls[0].method, 'collect'); assert.equal(m.calls[1].method, 'inspectFiles');
   assert.deepEqual(JSON.parse(m.calls[1].value).attachmentURIs, ['file:///cache/local.txt', 'content://host.granted/photo']);
-  assert.deepEqual(JSON.parse(m.calls[1].value).uploadLimits, fileSettings.uploadLimits);
-  const body = calls[1].init.body as unknown as URIFormData;
+  assert.deepEqual(JSON.parse(m.calls[1].value).uploadLimits, defaultLimits);
+  const body = calls[0].init.body as unknown as URIFormData;
   assert.deepEqual(body.parts.slice(0, 4), form.parts);
   const metadata = JSON.parse(body.parts.at(-1)![1] as string);
   assert.equal(body.parts.at(-1)![0], '_relay_metadata'); assert.equal(metadata.kind, 'data'); assert.equal(Object.hasOwn(metadata, 'data'), false);
   assert.equal(Object.hasOwn(metadata, 'attachments'), false); assert.equal(Object.hasOwn(metadata.device, 'attachments'), false);
-  assert.deepEqual(calls[1].init.headers, { 'X-Relay-Key': 'pk_example' });
+  assert.deepEqual(calls[0].init.headers, { 'X-Relay-Key': 'pk_example' });
   assert.equal(m.calls.at(-1)?.method, 'release');
 });
 
 test('explicit native file validation failures never degrade into diagnostic or data-only delivery', async t => {
-  const form = nativeFormData(t); const calls = network(t, fileSettings); form.append('file', { uri: 'file:///missing.txt' });
+  const form = nativeFormData(t); const calls = network(t); form.append('file', { uri: 'file:///missing.txt' });
   for (const attachments of [undefined, [], [-1], [3 * 1024 * 1024 + 1], ['12'], [null]]) {
     const m = mock(); m.native.inspectFiles = async () => JSON.stringify({ attachments });
     await assert.rejects(createClient(m.native, configuration).send(form), code('invalid-data'));
@@ -327,58 +424,62 @@ test('explicit native file validation failures never degrade into diagnostic or 
   }
   const m = mock(); m.native.inspectFiles = async () => { throw new Error('No URI grant'); };
   await assert.rejects(createClient(m.native, configuration).send(form), code('invalid-data'));
-  assert.equal(calls.length, 7); assert.ok(calls.every(call => call.init.method === 'GET')); assert.equal(m.calls.at(-1)?.method, 'release');
+  assert.equal(calls.length, 0); assert.equal(m.calls.at(-1)?.method, 'release');
 });
 
 test('stalled URI metadata validation releases native work at five seconds and ignores late results', async t => {
-  const form = nativeFormData(t); const calls = network(t, fileSettings); const m = mock(); form.append('file', { uri: 'content://provider/stalled' });
+  const form = nativeFormData(t); const calls = network(t); const m = mock(); form.append('file', { uri: 'content://provider/stalled' });
   let complete!: (value: string) => void;
   m.native.inspectFiles = async () => new Promise<string>(resolve => { complete = resolve; });
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const pending = createClient(m.native, configuration).send(form);
   const rejection = assert.rejects(pending, code('invalid-data')); await tick(); t.mock.timers.tick(5000); await rejection;
-  assert.equal(calls.length, 1); assert.equal(m.calls.filter(call => call.method === 'release').length, 2);
-  complete(JSON.stringify({ attachments: [1] })); await tick(); assert.equal(calls.length, 1);
+  assert.equal(calls.length, 0); assert.equal(m.calls.filter(call => call.method === 'release').length, 2);
+  complete(JSON.stringify({ attachments: [1] })); await tick(); assert.equal(calls.length, 0);
 });
 test('bounded native worker contention exposes a retryable busy result and releases its slot', async t => {
   const form = nativeFormData(t); const calls = network(t); const m = mock(); form.append('file', { uri: 'file:///cache/local.txt' });
   m.native.inspectFiles = async () => { throw Object.assign(new Error('Worker is occupied'), { code: 'E_BUSY' }); };
   await assert.rejects(createClient(m.native, configuration).send(form), code('busy'));
-  assert.equal(calls.length, 1); assert.equal(m.calls.at(-1)?.method, 'release');
+  assert.equal(calls.length, 0); assert.equal(m.calls.at(-1)?.method, 'release');
 });
 
-test('file limits come from each GET, allow larger files, and reject before capture/upload', async t => {
+test('local file limits permit overrides and reject excess before capture or upload', async t => {
   const form = nativeFormData(t); form.append('file', { uri: 'file:///cache/large.bin' });
-  const larger = 4 * 1024 * 1024;
-  const calls = network(t, { ...fileSettings, uploadLimits: { maxFiles: 1, maxFileBytes: larger, maxTotalFileBytes: larger } });
+  const larger = 4 * 1024 * 1024; const calls = network(t);
+  const limits = { maxFiles: 1, maxFileBytes: larger, maxTotalFileBytes: larger };
   const m = mock(); m.native.inspectFiles = async () => JSON.stringify({ attachments: [larger] });
-  await createClient(m.native, configuration).send(form); assert.equal(calls.length, 2);
-  for (const value of [{ ...fileSettings, uploadLimits: { maxFiles: 0, maxFileBytes: 0, maxTotalFileBytes: 0 } }, { ...fileSettings, uploadLimits: { maxFiles: 1, maxFileBytes: 10, maxTotalFileBytes: 20 } }]) {
-    const requests = network(t, value); const next = mock();
-    await assert.rejects(createClient(next.native, configuration).send(form), code('invalid-data'));
-    assert.equal(requests.length, 1); assert.equal(next.calls.filter(call => call.method === 'capture').length, 0);
+  const relay = createClient(m.native, { ...configuration, uploadLimits: limits });
+  limits.maxFileBytes = 0;
+  await relay.send(form); assert.equal(calls.length, 1);
+  assert.equal(JSON.parse(m.calls.find(call => call.method === 'inspectFiles')!.value).uploadLimits.maxFileBytes, larger);
+  for (const uploadLimits of [{ maxFiles: 0, maxFileBytes: 0, maxTotalFileBytes: 0 }, { maxFiles: 1, maxFileBytes: 10, maxTotalFileBytes: 20 }]) {
+    const next = mock(); const before: number = calls.length;
+    await assert.rejects(createClient(next.native, { ...configuration, screenshot: true, uploadLimits }).send(form), code('invalid-data'));
+    assert.equal(calls.length, before); assert.equal(next.calls.filter(call => call.method === 'capture').length, 0);
   }
-  const fallback = network(t); await createClient(mock().native, configuration).send(form); assert.equal(fallback.length, 2);
+  const fallback = mock(); await createClient(fallback.native, configuration).send(form); assert.equal(calls.length, 2);
+  assert.deepEqual(JSON.parse(fallback.calls.find(call => call.method === 'inspectFiles')!.value).uploadLimits, defaultLimits);
   const oversize = mock(); oversize.native.inspectFiles = async () => JSON.stringify({ attachments: [larger] });
-  const fallbackRejected = network(t); await assert.rejects(createClient(oversize.native, configuration).send(form), code('invalid-data')); assert.equal(fallbackRejected.length, 1);
+  await assert.rejects(createClient(oversize.native, configuration).send(form), code('invalid-data')); assert.equal(calls.length, 2);
 });
 
-test('defaults limit file count while explicit backend limits may exceed ten', async t => {
+test('defaults limit file count while explicit local limits may exceed ten', async t => {
   const form = nativeFormData(t); for (let index = 0; index < 11; index++) form.append('file', { uri: `file:///cache/${index}.txt` });
   const calls = network(t); const m = mock();
   await assert.rejects(createClient(m.native, configuration).send(form), code('invalid-data'));
-  assert.equal(calls.length, 1); assert.equal(m.calls.filter(call => call.method === 'inspectFiles').length, 0);
-  const overridden = network(t, { ...fileSettings, uploadLimits: { maxFiles: 11, maxFileBytes: 100, maxTotalFileBytes: 1000 } });
-  await createClient(mock().native, configuration).send(form); assert.equal(overridden.length, 2);
+  assert.equal(calls.length, 0); assert.equal(m.calls.filter(call => call.method === 'inspectFiles').length, 0);
+  await createClient(mock().native, { ...configuration, uploadLimits: { maxFiles: 11, maxFileBytes: 100, maxTotalFileBytes: 1000 } }).send(form);
+  assert.equal(calls.length, 1);
 });
 
-test('any zero backend file limit disables even an empty native file', async t => {
+test('any zero local file limit disables even an empty native file before inspection', async t => {
   const form = nativeFormData(t); form.append('file', { uri: 'file:///cache/empty.txt' });
+  const calls = network(t);
   for (const name of ['maxFiles', 'maxFileBytes', 'maxTotalFileBytes'] as const) {
-    const calls = network(t, { ...fileSettings, uploadLimits: { ...fileSettings.uploadLimits, [name]: 0 } }); const m = mock();
-    m.native.inspectFiles = async () => JSON.stringify({ attachments: [0] });
-    await assert.rejects(createClient(m.native, configuration).send(form), code('invalid-data'));
-    assert.equal(calls.length, 1); assert.equal(m.calls.filter(call => call.method === 'inspectFiles').length, 0);
+    const m = mock(); m.native.inspectFiles = async () => JSON.stringify({ attachments: [0] });
+    await assert.rejects(createClient(m.native, { ...configuration, uploadLimits: { ...defaultLimits, [name]: 0 } }).send(form), code('invalid-data'));
+    assert.equal(calls.length, 0); assert.equal(m.calls.filter(call => call.method === 'inspectFiles').length, 0);
   }
 });
 
@@ -386,7 +487,7 @@ test('text-only native FormData can still submit when optional native diagnostic
   const form = nativeFormData(t); const calls = network(t); const m = mock(); form.append('message', 'Useful');
   m.native.collect = async () => { throw new Error('No diagnostics'); };
   await createClient(m.native, configuration).send(form);
-  const body = calls[1].init.body as unknown as URIFormData; assert.deepEqual(body.parts[0], ['message', 'Useful']);
+  const body = calls[0].init.body as unknown as URIFormData; assert.deepEqual(body.parts[0], ['message', 'Useful']);
   assert.deepEqual(JSON.parse(body.parts.at(-1)![1] as string).device, {});
 });
 
@@ -433,8 +534,7 @@ test('throwing signal cleanup preserves acceptance and always releases native fi
 });
 
 test('throwing signal cleanup cannot replace a delivery failure or skip native release', async t => {
-  network(t); t.mock.method(globalThis, 'fetch', async (_url: unknown, init: RequestInit) => init.method === 'GET'
-    ? Response.json(settings) : new Response('', { status: 503 }));
+  network(t); t.mock.method(globalThis, 'fetch', async () => new Response('', { status: 503 }));
   const m = mock(); const relay = createClient(m.native, configuration);
   const signal = { aborted: false, addEventListener() {}, removeEventListener() { throw new Error('Secret cleanup failure'); } } as unknown as AbortSignal;
   await assert.rejects(relay.send({}, { signal }), code('delivery'));
@@ -446,5 +546,140 @@ test('a caller-supplied uppercase retry ID is preserved exactly', async t => {
   const submissionId = 'ABCDEFAB-CDEF-4ABC-8DEF-ABCDEFABCDEF';
   const receipt = await relay.send({ retry: true }, { submissionId });
   assert.equal(receipt.submissionId, submissionId);
-  assert.equal(JSON.parse(calls[1].init.body as string).submissionId, submissionId);
+  assert.equal(JSON.parse(calls[0].init.body as string).submissionId, submissionId);
+});
+
+test('combined local file sizes reject before capture and text-only forms still allow zero file limits', async t => {
+  const form = nativeFormData(t); const calls = network(t); const m = mock();
+  form.append('file', { uri: 'file:///cache/one.txt' }); form.append('file', { uri: 'file:///cache/two.txt' });
+  await assert.rejects(createClient(m.native, { ...configuration, screenshot: true,
+    uploadLimits: { maxFiles: 2, maxFileBytes: 20, maxTotalFileBytes: 20 } }).send(form), code('invalid-data'));
+  assert.equal(calls.length, 0); assert.equal(m.calls.filter(call => call.method === 'inspectFiles').length, 1);
+  assert.equal(m.calls.filter(call => call.method === 'capture').length, 0);
+  const text = new URIFormData(); text.append('message', 'No files');
+  const next = mock();
+  await createClient(next.native, { ...configuration, uploadLimits: { maxFiles: 0, maxFileBytes: 0, maxTotalFileBytes: 0 } }).send(text);
+  assert.equal(calls.length, 1); assert.equal(next.calls.filter(call => call.method === 'inspectFiles').length, 0);
+});
+
+test('replay freezes before diagnostics and returns the event receipt without waiting for media or taking a PNG', async t => {
+  const calls = network(t); const m = mock();
+  let finishMedia!: () => void;
+  const replay = replayMock(() => new Promise<void>(resolve => { finishMedia = resolve; }));
+  const collect = m.native.collect; let frozenAtCollection: string | undefined;
+  m.native.collect = value => { frozenAtCollection = replay.frozen[0]?.submissionId; return collect(value); };
+  const relay = createClient(m.native, { ...configuration, screenshot: true, replay: replay.provider });
+  const receipt = await relay.send({ message: 'Accepted before optional media' });
+  assert.equal(calls.length, 1); assert.equal(frozenAtCollection, receipt.submissionId);
+  assert.deepEqual(replay.frozen, [{ submissionId: receipt.submissionId, isRetry: false, allowed: true }]);
+  assert.deepEqual(replay.accepted, [receipt]); assert.equal(typeof finishMedia, 'function');
+  assert.equal(m.calls.filter(call => call.method === 'capture').length, 0);
+  assert.equal(m.calls.at(-1)?.method, 'release');
+  const body = JSON.parse(calls[0].init.body as string);
+  assert.equal(body.screenshot, undefined); assert.equal(body.replay, undefined);
+  assert.deepEqual(replay.scopes, [{ baseUrl: 'https://api.feedbackrelay.app', teamId: 'team', relayId: 'contact',
+    appId: 'app.example', publishableKey: 'pk_example', enabled: true }]);
+  finishMedia();
+});
+
+test('replay freezes before caller inspection and rejected data releases its history', async t => {
+  const calls = network(t); const replay = replayMock(); const m = mock();
+  const relay = createClient(m.native, { ...configuration, replay: replay.provider });
+  const input = new Proxy({}, { ownKeys() { assert.equal(replay.frozen.length, 1); return []; } });
+  await relay.send(input);
+  await assert.rejects(relay.send({ text: 'x'.repeat(65 * 1024) }), code('invalid-data'));
+  assert.equal(calls.length, 1);
+  assert.deepEqual(replay.cancelled, [replay.frozen.at(-1)!.submissionId]);
+});
+
+test('ordinary delivery failure retains the replay lease for an explicit same-ID retry', async t => {
+  network(t); const standard = globalThis.fetch; let attempts = 0;
+  t.mock.method(globalThis, 'fetch', async (url: unknown, init: RequestInit) => {
+    if (++attempts === 1) return new Response('', { status: 503 });
+    return standard(url as RequestInfo, init);
+  });
+  const replay = replayMock(); const m = mock();
+  const relay = createClient(m.native, { ...configuration, screenshot: true, replay: replay.provider });
+  let submissionId = '';
+  await assert.rejects(relay.send({ failed: true }), error => {
+    assert.ok(error instanceof RelaySendError); assert.equal(error.code, 'delivery'); submissionId = error.submissionId; return true;
+  });
+  assert.equal(attempts, 1); assert.equal(replay.leases.size, 1);
+  assert.equal(replay.cancelled.length, 0); assert.equal(replay.accepted.length, 0);
+  const receipt = await relay.send({ failed: true }, { submissionId });
+  assert.deepEqual(replay.frozen, [{ submissionId, isRetry: false, allowed: true }, { submissionId, isRetry: true, allowed: true }]);
+  assert.equal(replay.leases.size, 1); assert.deepEqual(replay.accepted, [receipt]);
+  assert.equal(replay.cancelled.length, 0); assert.equal(m.calls.filter(call => call.method === 'capture').length, 0);
+});
+
+test('replay uses local capture ceilings without clearing history for context changes', async t => {
+  network(t);
+  for (const [host, invocation] of [[false, true], [true, false], [true, true]]) {
+    const replay = replayMock(); const m = mock();
+    const relay = createClient(m.native, { ...configuration, screenshot: host, replay: replay.provider });
+    relay.setContext({ user: 'one' }); relay.clearContext();
+    await relay.send({}, { screenshot: invocation });
+    assert.equal(replay.scopes[0].enabled, host); assert.equal(replay.frozen[0].allowed, host && invocation);
+    assert.equal(replay.cleared, 0); assert.equal(m.calls.filter(call => call.method === 'capture').length, 0);
+  }
+});
+
+test('optional replay hook failures cannot replace event acceptance or cause PNG fallback', async t => {
+  network(t);
+  for (const phase of ['attach', 'attach-type', 'freeze', 'accepted']) {
+    const m = mock(); const provider: RelayReplayProvider = {
+      attach() {
+        if (phase === 'attach') throw new Error('Recorder temporarily unavailable');
+        if (phase === 'attach-type') throw new TypeError('Recorder belongs to another scope');
+        return {
+          freeze() {
+            if (phase === 'freeze') throw new Error('No history');
+            return { accepted() { throw new Error('Media worker unavailable'); }, cancel() {} };
+          },
+          detach() { throw new Error('Recorder already released'); },
+        };
+      }, clear() {}, destroy() {},
+    };
+    const relay = createClient(m.native, { ...configuration, screenshot: true, replay: provider });
+    assert.equal((await relay.send({ phase })).id, 'event-1');
+    assert.equal(m.calls.filter(call => call.method === 'capture').length, 0);
+    assert.doesNotThrow(() => relay.destroy());
+  }
+});
+
+test('aborting replay work cancels its lease and never acknowledges a late event', async t => {
+  network(t); let complete!: (value: Response) => void; let submissionId = '';
+  t.mock.method(globalThis, 'fetch', async (_url: unknown, init: RequestInit) => {
+    submissionId = JSON.parse(init.body as string).submissionId;
+    return new Promise<Response>(resolve => { complete = resolve; });
+  });
+  const replay = replayMock(); const m = mock(); const controller = new AbortController();
+  const relay = createClient(m.native, { ...configuration, replay: replay.provider });
+  const pending = relay.send({}, { signal: controller.signal }); await tick(); controller.abort();
+  complete(Response.json({ receipt: { id: 'accepted-too-late', submissionId, receivedAt: '2026-11-30T00:00:00Z' } }));
+  await assert.rejects(pending, code('cancelled'));
+  assert.ok(replay.cancelled.includes(submissionId)); assert.equal(replay.accepted.length, 0);
+  assert.equal(m.calls.filter(call => call.method === 'release').length, 2);
+});
+
+test('destroy cancels its replay work, detaches once and leaves a shared recorder usable', async t => {
+  network(t); const standard = globalThis.fetch; let complete!: (value: Response) => void; let submissionId = '';
+  t.mock.method(globalThis, 'fetch', async (url: unknown, init: RequestInit) => {
+    if (String(url).endsWith('/contact')) {
+      submissionId = JSON.parse(init.body as string).submissionId;
+      return new Promise<Response>(resolve => { complete = resolve; });
+    }
+    return standard(url as RequestInfo, init);
+  });
+  const replay = replayMock(); const m = mock();
+  const first = createClient(m.native, { ...configuration, screenshot: true, replay: replay.provider });
+  const second = createClient(m.native, { ...configuration, relayId: 'another', replay: replay.provider });
+  const pending = first.send({}); await tick();
+  first.destroy(); first.destroy();
+  complete(Response.json({ receipt: { id: 'accepted-too-late', submissionId, receivedAt: '2026-11-30T00:00:00Z' } }));
+  await assert.rejects(pending, code('cancelled')); assert.ok(replay.cancelled.includes(submissionId));
+  assert.equal(replay.detached, 1); assert.equal(replay.destroyed, 0); assert.equal(replay.cleared, 0);
+  await assert.rejects(first.send({}), code('destroyed'));
+  const receipt = await second.send({ active: true }); assert.deepEqual(replay.accepted, [receipt]);
+  second.destroy(); assert.equal(replay.detached, 2); assert.equal(replay.destroyed, 0);
 });

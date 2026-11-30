@@ -1,0 +1,177 @@
+import assert from 'node:assert/strict';
+import { test, type TestContext } from 'node:test';
+import { registerHooks } from 'node:module';
+import { createRecorder, type NativeBridge } from '../src/client';
+import { sendReplay, type ReplayVideo } from '../src/delivery';
+const transport = Symbol.for('relay.replay.test.transport');
+const runtime = globalThis as typeof globalThis & { [transport]?: typeof fetch };
+registerHooks({
+  resolve(specifier, context, next) { return specifier === 'react-native/Libraries/Network/fetch' ? { url: 'relay-replay:test-transport', shortCircuit: true } : next(specifier, context); },
+  load(url, context, next) { return url === 'relay-replay:test-transport' ? { format: 'commonjs', shortCircuit: true, source: 'exports.fetch=(...args)=>globalThis[Symbol.for("relay.replay.test.transport")](...args)' } : next(url, context); },
+});
+class URIFormData { parts: [string, unknown][] = []; append(name: string, value: unknown) { this.parts.push([name, value]); } }
+const scope = { baseUrl: 'https://api.example.test', teamId: 'team', relayId: 'contact', appId: 'app', publishableKey: 'pk_test', enabled: true };
+const video: ReplayVideo = { uri: 'file:///private/clip.mp4', byteSize: 100, width: 720, height: 400, durationMs: 1000, startedBeforeEventMs: 1100, endedBeforeEventMs: 100 };
+const ticket = { id: 'media', status: 'pending', upload: { url: 'https://storage.example.test/', fields: { key: 'clip', policy: 'signed' } } };
+const receipt = (submissionId: string) => ({ id: 'event', submissionId, receivedAt: '2026-11-30T00:00:00Z' });
+async function flush() { for (let index = 0; index < 4; index++) await new Promise(resolve => setImmediate(resolve)); }
+function native() {
+  const calls: { method: string; value: string }[] = []; let index = 0;
+  const bridge: NativeBridge = {
+    create(value) { calls.push({ method: 'create', value }); return 'recorder'; },
+    attach(value) { calls.push({ method: 'attach', value }); return `owner-${++index}`; },
+    freeze(value) { calls.push({ method: 'freeze', value }); return `lease-${++index}`; },
+    async materialize(value) { calls.push({ method: 'materialize', value }); return JSON.stringify(video); },
+    release(value) { calls.push({ method: 'release', value }); return true; },
+    detach(value) { calls.push({ method: 'detach', value }); return true; },
+    clear(value) { calls.push({ method: 'clear', value }); return true; },
+    destroy(value) { calls.push({ method: 'destroy', value }); return true; },
+  };
+  return { bridge, calls };
+}
+function network(t: TestContext, responses: (unknown | (() => Promise<Response>))[]) {
+  const calls: { url: string; init: RequestInit }[] = [];
+  const original = globalThis.FormData; globalThis.FormData = URIFormData as unknown as typeof FormData;
+  t.after(() => { globalThis.FormData = original; delete runtime[transport]; });
+  t.mock.method(globalThis, 'fetch', async (url: unknown, init: RequestInit) => {
+    calls.push({ url: String(url), init }); const result = responses.shift();
+    if (result instanceof Error) throw result;
+    return typeof result === 'function' ? result() : Response.json(result ?? {});
+  });
+  runtime[transport] = globalThis.fetch; return calls;
+}
+test('automatic FPS fallback and fixed FPS use no configuration request', t => {
+  const calls = network(t, []);
+  for (const fps of [undefined, 'auto', 0, 11, NaN, 1.2]) {
+    const m = native(); const recorder = createRecorder(m.bridge, { fps } as never);
+    assert.deepEqual(JSON.parse(m.calls[0].value), {}); recorder.destroy();
+  }
+  const m = native(); const recorder = createRecorder(m.bridge, { fps: 3 });
+  assert.deepEqual(JSON.parse(m.calls[0].value), { fps: 3 }); assert.equal(calls.length, 0); recorder.destroy();
+  assert.throws(() => createRecorder(null), /native module/);
+});
+test('freeze is synchronous and export/upload begin only after the event receipt', async t => {
+  const calls = network(t, [ticket, {}, { id: 'media', status: 'ready' }]); const m = native(); const recorder = createRecorder(m.bridge); t.after(() => recorder.destroy());
+  const attachment = recorder.attach(scope); const lease = attachment.freeze('one', false, true);
+  await flush(); assert.equal(calls.length, 0); assert.equal(m.calls.filter(call => call.method === 'materialize').length, 0);
+  lease.accepted(receipt('one')); await flush();
+  assert.deepEqual(calls.map(call => call.url), [`${scope.baseUrl}/v1/sdk/teams/team/relays/contact/replays`, ticket.upload.url, `${scope.baseUrl}/v1/sdk/teams/team/relays/contact/replays/media/complete`]);
+  assert.deepEqual(JSON.parse(calls[0].init.body as string), { protocolVersion: 1, submissionId: 'one', video: { mimeType: 'video/mp4', byteSize: 100, width: 720, height: 400, durationMs: 1000, startedBeforeEventMs: 1100, endedBeforeEventMs: 100 } });
+  assert.deepEqual(calls[0].init.headers, { 'Content-Type': 'application/json', 'X-Relay-Key': 'pk_test' });
+  assert.equal(calls[1].init.headers, undefined);
+  assert.deepEqual((calls[1].init.body as unknown as URIFormData).parts.at(-1), ['file', { uri: video.uri, type: 'video/mp4', name: 'one.mp4' }]);
+  assert.equal(calls[2].init.body, '{}'); assert.equal(m.calls.filter(call => call.method === 'release').length, 1);
+});
+test('failed sidechannel work keeps the original artifact for explicit retry without automatic retries', async t => {
+  const calls = network(t, [ticket, new Error('Storage unavailable'), ticket, {}, { id: 'media', status: 'ready' }]); const m = native(); const recorder = createRecorder(m.bridge); t.after(() => recorder.destroy());
+  const owner = recorder.attach(scope); const lease = owner.freeze('same', false, true); lease.accepted(receipt('same')); await flush();
+  assert.equal(calls.length, 2); assert.equal(m.calls.filter(call => call.method === 'release').length, 0);
+  await flush(); assert.equal(calls.length, 2); assert.equal(owner.freeze('same', true, true), lease);
+  lease.accepted(receipt('same')); await flush();
+  assert.equal(calls.length, 5); assert.equal(m.calls.filter(call => call.method === 'materialize').length, 1); assert.equal(m.calls.filter(call => call.method === 'release').length, 1);
+});
+test('cancelled uploads retain worker/file ownership until the underlying request settles', async t => {
+  let finish!: (value: Response) => void;
+  const calls = network(t, [ticket, () => new Promise(resolve => { finish = resolve; }), { id: 'second', status: 'ready' }]);
+  const m = native(); const recorder = createRecorder(m.bridge); t.after(() => recorder.destroy()); const owner = recorder.attach(scope);
+  const first = owner.freeze('first', false, true); first.accepted(receipt('first')); await flush(); assert.equal(typeof finish, 'function');
+  first.cancel(); const second = owner.freeze('second', false, true); second.accepted(receipt('second')); await flush();
+  assert.equal(m.calls.filter(call => call.method === 'release').length, 0); assert.equal(m.calls.filter(call => call.method === 'materialize').length, 1);
+  finish(Response.json({})); await flush();
+  assert.equal(m.calls.filter(call => call.method === 'materialize').length, 2); assert.equal(m.calls.filter(call => call.method === 'release').length, 2);
+  assert.equal(calls.some(call => call.url.includes('/complete')), false);
+});
+test('retry capture prohibition downgrades a retained lease without renewing its lifetime', async t => {
+  const calls = network(t, []); const m = native(); const recorder = createRecorder(m.bridge); t.after(() => recorder.destroy());
+  t.mock.timers.enable({ apis: ['setTimeout'] }); const owner = recorder.attach(scope); const lease = owner.freeze('same', false, true);
+  t.mock.timers.tick(59_000); assert.equal(owner.freeze('same', true, false), lease); assert.equal(m.calls.filter(call => call.method === 'release').length, 1);
+  t.mock.timers.tick(1000); lease.accepted(receipt('same')); await flush(); assert.equal(calls.length, 0); assert.equal(m.calls.filter(call => call.method === 'freeze').length, 1);
+});
+test('four leases, destination binding and owner detach are bounded and isolated', t => {
+  network(t, []); const m = native(); const recorder = createRecorder(m.bridge); t.after(() => recorder.destroy());
+  const a = recorder.attach(scope); const b = recorder.attach({ ...scope, relayId: 'other' });
+  assert.throws(() => recorder.attach({ ...scope, teamId: 'another-team' }), /same backend/);
+  for (let index = 0; index < 4; index++) (index % 2 ? a : b).freeze(String(index), false, true);
+  a.freeze('fifth', false, true); assert.equal(m.calls.filter(call => call.method === 'freeze').length, 4);
+  a.detach(); assert.equal(m.calls.filter(call => call.method === 'release').length, 2); assert.equal(m.calls.filter(call => call.method === 'detach').length, 1);
+  recorder.clear(); assert.equal(m.calls.filter(call => call.method === 'release').length, 4); recorder.destroy(); recorder.destroy();
+  assert.equal(m.calls.filter(call => call.method === 'destroy').length, 1);
+});
+for (const [index, pair] of [
+  [{ teamId: 'a\0b', appId: 'c' }, { teamId: 'a', appId: 'b\0c' }],
+  [{ teamId: 'a', appId: 'b\0c' }, { teamId: 'a\0b', appId: 'c' }],
+].entries()) test(`scope binding rejects embedded-NUL identity collision ${index + 1}`, t => {
+  const recorder = createRecorder(native().bridge); t.after(() => recorder.destroy());
+  recorder.attach({ ...scope, ...pair[0] });
+  assert.throws(() => recorder.attach({ ...scope, ...pair[1] }), /same backend/);
+});
+test('unknown retries and disabled capture send an omission without native export', async t => {
+  const calls = network(t, [{ id: 'omitted', status: 'omitted' }, { id: 'disabled', status: 'omitted' }]); const m = native(); const recorder = createRecorder(m.bridge); t.after(() => recorder.destroy());
+  const owner = recorder.attach(scope); owner.freeze('retry', true, true).accepted(receipt('retry')); await flush();
+  owner.freeze('disabled', false, false).accepted(receipt('disabled')); await flush();
+  assert.deepEqual(calls.map(call => JSON.parse(call.init.body as string).omitted), ['retry', 'capture-disabled']);
+  assert.equal(m.calls.filter(call => call.method === 'freeze' || call.method === 'materialize').length, 0);
+});
+test('one active recorder owns native capture; another can attach after it is destroyed', async t => {
+  const calls = network(t, [{ id: 'busy', status: 'omitted' }, { id: 'ready', status: 'ready' }]);
+  const a = native(); const first = createRecorder(a.bridge); const b = native(); const second = createRecorder(b.bridge);
+  t.after(() => { first.destroy(); second.destroy(); }); first.attach(scope); const owner = second.attach(scope);
+  owner.freeze('busy', false, true).accepted(receipt('busy')); await flush();
+  assert.equal(b.calls.filter(call => call.method === 'attach' || call.method === 'freeze').length, 0);
+  assert.equal(JSON.parse(calls[0].init.body as string).omitted, 'recorder-in-use');
+  first.destroy(); owner.freeze('next', false, true).accepted(receipt('next')); await flush();
+  assert.equal(b.calls.filter(call => call.method === 'attach').length, 1); assert.equal(b.calls.filter(call => call.method === 'freeze').length, 1);
+});
+test('a disabled-only recorder does not reserve native capture when attaching or freezing', t => {
+  const a = native(); const disabled = createRecorder(a.bridge); const b = native(); const enabled = createRecorder(b.bridge);
+  t.after(() => { disabled.destroy(); enabled.destroy(); });
+  disabled.attach({ ...scope, enabled: false }).freeze('disabled', false, true);
+  enabled.attach(scope).freeze('enabled', false, true);
+  assert.equal(a.calls.filter(call => call.method === 'attach' || call.method === 'freeze').length, 0);
+  assert.equal(b.calls.filter(call => call.method === 'attach').length, 1);
+  assert.equal(b.calls.filter(call => call.method === 'freeze').length, 1);
+});
+test('malformed storage URLs never receive credentials or video', async t => {
+  for (const url of ['https://storage.example.test/#', 'https:storage.example.test', 'https://user:password@storage.example.test/']) {
+    const calls = network(t, [{ ...ticket, upload: { ...ticket.upload, url } }]);
+    await assert.rejects(sendReplay(scope, 'one', video, new AbortController().signal));
+    assert.equal(calls.length, 1); assert.equal(calls[0].url, `${scope.baseUrl}/v1/sdk/teams/team/relays/contact/replays`);
+  }
+});
+
+test('invalid native media cannot obtain an upload ticket', async t => {
+  const calls = network(t, []);
+  for (const change of [{ width: 721 }, { width: 719 }, { byteSize: 2 * 1024 * 1024 + 1 }, { endedBeforeEventMs: 500 }, { durationMs: 0 }, { uri: 'https://not-local.test/file' }]) {
+    await assert.rejects(sendReplay(scope, 'id', { ...video, ...change }, new AbortController().signal));
+  }
+  assert.equal(calls.length, 0);
+});
+
+test('elapsed leases cannot resume after suspension even before timer callbacks run', async t => {
+  let now = 1000; t.mock.method(Date, 'now', () => now);
+  const calls = network(t, [{ id: 'expired', status: 'omitted' }]); const m = native(); const recorder = createRecorder(m.bridge); t.after(() => recorder.destroy());
+  const owner = recorder.attach(scope); owner.freeze('old', false, true);
+  now += 60_001;
+  owner.freeze('old', true, true).accepted(receipt('old')); await flush();
+  assert.equal(m.calls.filter(call => call.method === 'freeze').length, 1);
+  assert.equal(JSON.parse(calls[0].init.body as string).omitted, 'retry');
+});
+
+test('a suspended media job cannot begin its next network step after its deadline', async t => {
+  let now = 1000; t.mock.method(Date, 'now', () => now);
+  const calls = network(t, [async () => { now += 30_001; return Response.json(ticket); }]);
+  const m = native(); const recorder = createRecorder(m.bridge); t.after(() => recorder.destroy());
+  recorder.attach(scope).freeze('one', false, true).accepted(receipt('one')); await flush();
+  assert.equal(calls.length, 1);
+  assert.equal(m.calls.filter(call => call.method === 'release').length, 0);
+});
+
+test('unconfirmed completion retains the same artifact for an explicit retry', async t => {
+  const calls = network(t, [ticket, {}, { id: 'wrong', status: 'ready' }, { id: 'media', status: 'ready' }]);
+  const m = native(); const recorder = createRecorder(m.bridge); t.after(() => recorder.destroy()); const owner = recorder.attach(scope);
+  const lease = owner.freeze('one', false, true); lease.accepted(receipt('one')); await flush();
+  assert.equal(m.calls.filter(call => call.method === 'release').length, 0);
+  owner.freeze('one', true, true).accepted(receipt('one')); await flush();
+  assert.equal(calls.length, 4); assert.equal(m.calls.filter(call => call.method === 'materialize').length, 1);
+  assert.equal(m.calls.filter(call => call.method === 'release').length, 1);
+});

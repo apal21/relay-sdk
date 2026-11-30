@@ -15,6 +15,7 @@ try {
   execFileSync("tar", ["-xzf", tarball, "-C", temporary]);
   writeFileSync(join(temporary, "check.mjs"), `
     import { createRelayClient } from './package/dist/index.js';
+    import { createReplayRecorder } from './package/dist/replay.js';
     // Also load the lazy renderer in an isolated directory with no node_modules.
     for (const filename of ${JSON.stringify(output[0].files.filter((file) => file.path.endsWith(".js")).map((file) => file.path))}) await import('./package/' + filename);
     const client = createRelayClient({ appId: 'example.package', teamId: 'team', relayId: 'contact', publishableKey: 'pk_example' });
@@ -22,12 +23,14 @@ try {
     try { await client.send({}); } catch (error) { failed = /browser/.test(error.message); }
     if (!failed) throw new Error('SSR send should fail predictably');
     client.destroy();
+    const replay = createReplayRecorder(); replay.clear(); replay.destroy();
     console.log('Packed package imports in Node without DOM globals.');
   `);
   execFileSync(process.execPath, [join(temporary, "check.mjs")], { cwd: temporary, stdio: "inherit" });
   if (!output[0].files.some((file) => /html2canvas.*\.js$/.test(file.path))) throw new Error("Packed package is missing its lazy capture chunk.");
   if (output[0].files.some((file) => /(^|\/)(src|tests|example|node_modules)\/|\.map$/.test(file.path))) throw new Error("Packed package includes development files.");
   if (!output[0].files.some((file) => file.path === "THIRD_PARTY_NOTICES")) throw new Error("Packed renderer needs third-party notices.");
+  for (const path of ["dist/replay.js", "dist/replay.d.ts"]) if (!output[0].files.some(file => file.path === path)) throw new Error("Packed package is missing optional replay exports.");
   const manifest = JSON.parse(readFileSync(join(temporary, "package/package.json"), "utf8"));
   if (Object.keys(manifest.dependencies ?? {}).length) throw new Error("The self-contained package should not install duplicate external runtime code.");
   for (const file of output[0].files.filter((file) => file.path.endsWith(".js"))) {

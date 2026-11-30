@@ -47,7 +47,7 @@ class MainActivity : Activity() {
         val relayId = input("Relay ID", app.relayId)
         action("Apply connection") { app.connect(team.text.toString(), key.text.toString(), base.text.toString(), relayId.text.toString()) }
         label("Applying a connection or changing relay cancels work and resets the retry.")
-        label("Test relay IDs: contact, diagnostic, no-screenshot, disabled, fail-once, wait, upload-fail, invalid-config.")
+        label("Test relay IDs: contact, diagnostic, fail-once, wait, upload-fail.")
         label("fail-once rejects the first attempt per submission ID; wait delays acceptance for cancellation.")
         label("Data")
         val payload = Spinner(this).apply {
@@ -57,7 +57,12 @@ class MainActivity : Activity() {
         }
         content.addView(payload)
         val noHost = Switch(this).apply { text = "Omit Activity" }; content.addView(noHost)
-        val screenshot = Switch(this).apply { text = "Request screenshot for this send"; isChecked = true }; content.addView(screenshot)
+        val screenshot = Switch(this).apply { text = "Allow capture for this send (PNG or replay)"; isChecked = true }; content.addView(screenshot)
+        content.addView(Switch(this).apply {
+            text = "Enable video replay (previous 10 seconds; replaces PNG)"; isChecked = app.replayEnabled
+            setOnCheckedChangeListener { _, enabled -> app.setReplayEnabled(enabled) }
+        })
+        label("Replay is optional. Enabling it resets the connection and retry; capture starts on the next foreground window.")
         val overrideContext = Switch(this).apply { text = "Replace context for this send" }; content.addView(overrideContext)
         send = action("Send data") {
             app.sendExample(if (noHost.isChecked) null else this, payload.selectedItemPosition, screenshot.isChecked, overrideContext.isChecked,
@@ -67,14 +72,14 @@ class MainActivity : Activity() {
             app.sendExample(if (noHost.isChecked) null else this, payload.selectedItemPosition, screenshot.isChecked, overrideContext.isChecked,
                 selectedRelayId = relayId.text.toString(), retryLast = true)
         }
-        label("Retry keeps the failed ID, relay ID, data and context. You can turn off its screenshot before retrying.")
+        label("Retry keeps the failed ID, relay ID, data and context. You can turn off its capture before retrying.")
         cancel = action("Cancel pending send") { app.cancel() }
         action("Read server submissions") { app.readServerSubmissions() }
         action("Set demo context") { app.contextAction("set") }
         action("Clear context") { app.contextAction("clear") }
         action("Test non-finite context") { app.contextAction("invalid") }
         content.addView(Switch(this).apply {
-            text = "Secure window (prevents screenshot capture)"; isChecked = app.secureWindow
+            text = "Secure window (prevents capture)"; isChecked = app.secureWindow
             setOnCheckedChangeListener { _, enabled ->
                 app.secureWindow = enabled
                 if (enabled) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)

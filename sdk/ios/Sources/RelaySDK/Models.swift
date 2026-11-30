@@ -21,7 +21,7 @@ public struct RelayReceipt: Codable, Equatable, Sendable {
 public struct RelaySendError: Error, LocalizedError, Sendable {
     public enum Code: String, Sendable {
         case invalidData = "invalid-data", invalidOptions = "invalid-options", configuration
-        case disabled, busy, cancelled, destroyed, delivery, screenshotTooLarge = "screenshot-too-large"
+        case busy, cancelled, destroyed, delivery, screenshotTooLarge = "screenshot-too-large"
     }
     public let code: Code
     public let submissionID: String?

@@ -1,0 +1,244 @@
+package app.feedbackrelay.example
+
+import android.app.Application
+import android.graphics.Color
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.view.WindowManager
+import android.widget.FrameLayout
+import androidx.test.core.app.ActivityScenario
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import app.feedbackrelay.replay.RelayReplayCapture
+import app.feedbackrelay.replay.RelayReplayMedia
+import app.feedbackrelay.sdk.RelayReplayDestination
+import app.feedbackrelay.sdk.RelayReplayAttachment
+import app.feedbackrelay.sdk.RelayReplayLease
+import org.junit.Assert.*
+import org.junit.Assume.assumeTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.io.File
+import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
+
+@RunWith(AndroidJUnit4::class)
+class RelayReplayTest {
+    private val instrumentation get() = InstrumentationRegistry.getInstrumentation()
+    private val application get() = instrumentation.targetContext.applicationContext as Application
+
+    @Test fun foregroundSamplingProducesPrivateAvcMp4AndClearDeletesItsFile() = withHost { host ->
+        assumeTrue(Build.VERSION.SDK_INT >= 26)
+        val capture = RelayReplayCapture(application, fps = 5)
+        val attachment = attachWhenAvailable(capture)
+        var file: File? = null
+        try {
+            main { capture.observe(host) }
+            instrumentation.waitForIdleSync(); SystemClock.sleep(2_200)
+            lateinit var lease: RelayReplayLease
+            main { lease = attachment.freeze(UUID.randomUUID().toString(), host, true, false) }
+            val media = materialize(capture, lease)
+            assertNull("Foreground replay was omitted: ${media.omitted}", media.omitted)
+            val output = requireNotNull(media.file); file = output
+            assertEquals(File(application.cacheDir, "relay-replay").canonicalFile, output.parentFile?.canonicalFile)
+            assertTrue(output.exists()); assertTrue(output.length() > 0)
+            assertTrue(media.width in 2..720 && media.width % 2 == 0)
+            assertTrue(media.height in 2..720 && media.height % 2 == 0)
+            assertTrue(media.durationMs > 0 && media.durationMs <= 10_000)
+            assertTrue(media.startedBeforeEventMs >= 0 && media.endedBeforeEventMs >= 0)
+
+            val extractor = MediaExtractor()
+            try {
+                extractor.setDataSource(output.absolutePath)
+                assertEquals(1, extractor.trackCount)
+                val format = extractor.getTrackFormat(0)
+                assertEquals("video/avc", format.getString(MediaFormat.KEY_MIME))
+                assertEquals(media.width, format.getInteger(MediaFormat.KEY_WIDTH))
+                assertEquals(media.height, format.getInteger(MediaFormat.KEY_HEIGHT))
+                assertTrue("MP4 video duration must be positive", format.getLong(MediaFormat.KEY_DURATION) > 0)
+                extractor.selectTrack(0)
+                assertTrue((extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0)
+                var samples = 0
+                var previous = -1L
+                while (extractor.sampleTime >= 0) {
+                    assertTrue("Replay sample timestamps must increase", extractor.sampleTime > previous)
+                    previous = extractor.sampleTime; samples++
+                    if (!extractor.advance()) break
+                }
+                assertTrue("Two seconds of sampling must produce multiple frames", samples >= 2)
+            } finally { extractor.release() }
+
+            val otherCapture = RelayReplayCapture(application, fps = 5)
+            val otherAttachment = otherCapture.attach(destination())
+            try {
+                main { otherCapture.observe(host) }
+                instrumentation.waitForIdleSync()
+                lateinit var otherLease: RelayReplayLease
+                main { otherLease = otherAttachment.freeze(UUID.randomUUID().toString(), host, true, false) }
+                val otherMedia = materialize(otherCapture, otherLease)
+                assertEquals("configuration-conflict", otherMedia.omitted); assertNull(otherMedia.file)
+                assertEquals(0, otherMedia.width); assertEquals(0, otherMedia.height)
+                assertTrue("Another scope must leave the original replay intact", output.isFile)
+            } finally { otherAttachment.detach(); otherCapture.destroy() }
+
+            main { capture.clear() }
+            val deadline = SystemClock.uptimeMillis() + 2_000
+            while (output.exists() && SystemClock.uptimeMillis() < deadline) SystemClock.sleep(20)
+            assertFalse("Clearing replay must delete its private materialized file", output.exists())
+        } finally {
+            attachment.detach(); capture.destroy(); file?.delete()
+        }
+    }
+
+    @Test fun repeatedObservationOfTheSameHostCannotExceedOneFramePerSecond() = withHost { host ->
+        assumeTrue(Build.VERSION.SDK_INT >= 26)
+        val capture = RelayReplayCapture(application, fps = 1)
+        val attachment = attachWhenAvailable(capture)
+        var file: File? = null
+        try {
+            main { capture.observe(host) }
+            instrumentation.waitForIdleSync(); SystemClock.sleep(2_000)
+            val observeUntil = SystemClock.uptimeMillis() + 1_500
+            while (SystemClock.uptimeMillis() < observeUntil) {
+                main { capture.observe(host) }
+                SystemClock.sleep(50)
+            }
+            instrumentation.waitForIdleSync()
+            lateinit var lease: RelayReplayLease
+            main { lease = attachment.freeze(UUID.randomUUID().toString(), host, true, false) }
+            val media = materialize(capture, lease)
+            assertNull("Fixed-rate replay was omitted: ${media.omitted}", media.omitted)
+            val output = requireNotNull(media.file); file = output
+            val extractor = MediaExtractor()
+            try {
+                extractor.setDataSource(output.absolutePath); extractor.selectTrack(0)
+                val timestamps = mutableListOf<Long>()
+                while (extractor.sampleTime >= 0) {
+                    timestamps.add(extractor.sampleTime)
+                    if (!extractor.advance()) break
+                }
+                assertTrue("Sampling must produce actual encoded frames", timestamps.size >= 2)
+                assertTrue("Repeated observe calls must preserve the configured capture cadence: $timestamps",
+                    timestamps.zipWithNext().all { (first, second) -> second - first >= 900_000 })
+            } finally { extractor.release() }
+        } finally { attachment.detach(); capture.destroy(); file?.delete() }
+    }
+
+    @Test fun secureWindowReturnsProtectedContentOmissionWithoutAMediaFile() = withHost { host ->
+        assumeTrue(Build.VERSION.SDK_INT >= 26)
+        val capture = RelayReplayCapture(application, fps = 5)
+        val attachment = attachWhenAvailable(capture)
+        try {
+            main { host.window.addFlags(WindowManager.LayoutParams.FLAG_SECURE); capture.observe(host) }
+            instrumentation.waitForIdleSync(); SystemClock.sleep(300)
+            lateinit var lease: RelayReplayLease
+            main { lease = attachment.freeze(UUID.randomUUID().toString(), host, true, false) }
+            val media = materialize(capture, lease)
+            assertEquals("protected-content", media.omitted); assertNull(media.file)
+            assertEquals(0, media.width); assertEquals(0, media.height); assertEquals(0L, media.durationMs)
+        } finally {
+            main { host.window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE) }
+            attachment.detach(); capture.destroy()
+        }
+    }
+
+    @Test fun disabledDestinationNeverProducesFramesOrAMediaFile() = withHost { host ->
+        val capture = RelayReplayCapture(application, fps = 5)
+        val attachment = capture.attach(destination().copy(captureEnabled = false))
+        try {
+            main { capture.observe(host) }
+            instrumentation.waitForIdleSync()
+            lateinit var lease: RelayReplayLease
+            main { lease = attachment.freeze(UUID.randomUUID().toString(), host, true, false) }
+            val media = materialize(capture, lease)
+            assertEquals("capture-disabled", media.omitted); assertNull(media.file)
+            assertEquals(0, media.width); assertEquals(0, media.height); assertEquals(0L, media.durationMs)
+        } finally { attachment.detach(); capture.destroy() }
+    }
+
+    @Test fun detachedRecorderRetainsItsGlobalSlotUntilInFlightPixelCopyReleasesItsBitmap() = withHost { host ->
+        assumeTrue(Build.VERSION.SDK_INT >= 26)
+        val first = RelayReplayCapture(application, fps = 5)
+        val firstAttachment = attachWhenAvailable(first)
+        val second = AtomicReference<RelayReplayCapture>()
+        val secondAttachment = AtomicReference<RelayReplayAttachment>()
+        val result = AtomicReference<RelayReplayMedia>()
+        val failure = AtomicReference<Throwable>()
+        val done = CountDownLatch(1)
+        try {
+            main {
+                first.observe(host)
+                val handler = Handler(Looper.getMainLooper())
+                handler.post {
+                    // observe -> this post -> capture tick -> next post -> PixelCopy callback.
+                    handler.post {
+                        try {
+                            firstAttachment.detach(); first.destroy()
+                            val capture = RelayReplayCapture(application, fps = 5).also(second::set)
+                            val attachment = capture.attach(destination()).also(secondAttachment::set)
+                            val lease = attachment.freeze(UUID.randomUUID().toString(), host, true, false)
+                            capture.materialize(lease) { media ->
+                                try { assertEquals(Looper.getMainLooper(), Looper.myLooper()); result.set(media) }
+                                catch (error: Throwable) { failure.set(error) }
+                                finally { done.countDown() }
+                            }
+                        } catch (error: Throwable) { failure.set(error); done.countDown() }
+                    }
+                }
+            }
+            assertTrue("Retirement result did not arrive", done.await(12, TimeUnit.SECONDS))
+            failure.get()?.let { throw AssertionError("Retirement callback failed", it) }
+            val media = requireNotNull(result.get())
+            assertEquals("configuration-conflict", media.omitted); assertNull(media.file)
+            assertEquals(0, media.width); assertEquals(0, media.height)
+        } finally {
+            secondAttachment.get()?.detach(); second.get()?.destroy()
+            firstAttachment.detach(); first.destroy()
+        }
+    }
+
+    private fun destination() = RelayReplayDestination("http://127.0.0.1:1", "replay-test-team", "replay-test-relay", "pk_test", "${application.packageName}.${UUID.randomUUID()}")
+    private fun main(action: () -> Unit) = instrumentation.runOnMainSync(action)
+    private fun attachWhenAvailable(capture: RelayReplayCapture): RelayReplayAttachment {
+        val deadline = SystemClock.uptimeMillis() + 12_000
+        while (true) {
+            val attachment = capture.attach(destination())
+            val probe = attachment.freeze(UUID.randomUUID().toString(), null, true, false)
+            val media = try { materialize(capture, probe) } finally { attachment.cancel(probe) }
+            if (media.omitted != "configuration-conflict") return attachment
+            attachment.detach()
+            assertTrue("Previous replay resources did not retire", SystemClock.uptimeMillis() < deadline)
+            SystemClock.sleep(20)
+        }
+    }
+    private fun materialize(capture: RelayReplayCapture, lease: RelayReplayLease): RelayReplayMedia {
+        val result = AtomicReference<RelayReplayMedia>(); val done = CountDownLatch(1)
+        capture.materialize(lease) { assertEquals(Looper.getMainLooper(), Looper.myLooper()); result.set(it); done.countDown() }
+        assertTrue("Replay materialization did not finish", done.await(12, TimeUnit.SECONDS))
+        return result.get()
+    }
+    private fun withHost(action: (MainActivity) -> Unit) {
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            lateinit var host: MainActivity
+            scenario.onActivity {
+                host = it
+                it.window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                it.setContentView(FrameLayout(it).apply { setBackgroundColor(Color.rgb(36, 108, 220)) })
+            }
+            instrumentation.waitForIdleSync()
+            val deadline = SystemClock.uptimeMillis() + 12_000
+            while (true) {
+                var focused = false; main { focused = host.hasWindowFocus() }
+                if (focused) break
+                assertTrue("Replay host did not gain focus", SystemClock.uptimeMillis() < deadline); SystemClock.sleep(40)
+            }
+            action(host)
+        }
+    }
+}

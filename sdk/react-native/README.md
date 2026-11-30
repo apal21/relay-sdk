@@ -10,7 +10,7 @@ A client always sends to its configured team/relay. Reuse it for repeated sends;
 
 ## 1. Check compatibility and install
 
-This source targets React Native `>=0.86.3 <0.87` with New Architecture and compatible React `^19.2.3`. Native minimums are iOS 15.1 and Android API 24; your host can require higher versions. Expo needs a development/production native build. Expo Go cannot load the native module.
+This source targets React Native `>=0.86.3 <0.87` with New Architecture and compatible React `^19.2.3`. Core minimums are iOS 15.1 and Android API 24; replay recording needs Android API 26+. The iOS toolchain for RN 0.86.3 requires Xcode 16.1+. Your host can require higher OS versions. Expo needs a development/production native build. Expo Go and Legacy Architecture are unsupported. Native bindings support only iOS and Android; React Native Windows/macOS are unsupported. Web targets use the separate web SDK, not this native package.
 
 Use Node.js 26/npm and the complete repository checkout to pack the SDK; packaging includes its shared native sources:
 
@@ -71,7 +71,7 @@ async function sendRelay(message: string): Promise<void> {
 }
 ```
 
-Call `void sendRelay(message)` from your form's Submit handler. Keep the client in your app object or React ref and destroy it when that app object is permanently removed. There is no singleton initialization or startup fetch to await. Optional `appVersion` and `appBuild` override the native bundle/package values; `context` supplies initial custom values.
+Call `void sendRelay(message)` from your form's Submit handler. Keep the client in your app object or React ref and destroy it when that app object is permanently removed. There is no singleton initialization or settings request. Capture and file allowances are configured locally. Optional `appVersion` and `appBuild` override the native bundle/package values; `context` supplies initial custom values.
 
 `send` accepts input directly: finite JSON is exact; Errors, dates, bigint, circular/custom objects become size-limited diagnostic summaries automatically. Oversized/deep valid JSON fails rather than truncating. There is no diagnostic flag or converter.
 
@@ -140,13 +140,17 @@ Connect `sendCancelable` and `cancelActiveSend` to your Send/Cancel controls; ca
 
 Retry only on the same client/relay with the saved input/files and ID; a new occurrence gets a new ID. Clear saved retries when replacing the client. A server may have accepted a request before cancellation or a lost response, so it must return the original receipt for that ID.
 
+## Failure behavior
+
+For quiet background reporting, use `void relay.send(error)`. The SDK observes an ignored send promise internally without showing UI or logging a failure. The original promise still rejects: use try/catch when awaiting it, and catch failures in any promise chain you create. Invalid client configuration or context updates still throw synchronously; handle those in your setup/action code. A bridge failure before ID assignment may have no submission ID.
+
 ## Context
 
 Use `relay.setContext({ screen: 'Checkout' })` to replace stored context, or `relay.clearContext()` to empty it. The per-send `context` option replaces it for one send. Context must be valid JSON; invalid values leave the previous context unchanged. Values are copied when sending; later changes affect future sends. Cancel old-user sends before clearing identity context on logout.
 
 ## Capture and privacy
 
-The backend decides whether capture is allowed. Client/per-send `screenshot: false` prohibits it. Native capture uses the active app window/Activity; no host means no image. Android protected windows are respected. Native screenshots are not automatically redacted.
+Capture defaults to enabled. Client/per-send `screenshot: false` prohibits it. The SDK does not fetch capture settings from the backend. Native capture uses the active app window/Activity; no host means no image. Android protected windows are respected. Native screenshots are not automatically redacted.
 
 Native capture returns a private temporary PNG URI to the SDK. JavaScript uploads that URI through the installed React Native fetch transport and waits for final acceptance before native cleanup. Image bytes are not read into JavaScript or bridged as base64; no file-reading, image or HTTP library is added. The iOS privacy resource and Android normal networking permissions are staged with the package. No window or gesture setup is needed.
 
@@ -156,32 +160,41 @@ Capture failure, no foreground host or an expired capture budget sends without a
 
 Device details are one-time snapshots such as OS/model, viewport, language, RAM and network hints. No persistent device ID, location, clipboard, logs or disk scan is collected. See the [field reference](https://github.com/apal21/relay-sdk/blob/main/sdk/CONTRACT.md#device-information-and-units) for exact readings and units.
 
-## Service configuration
+## Local settings and service requests
 
-HTTP Content-Type follows the request body: strings, JSON and automatic diagnostics travel inside a JSON envelope as `application/json`. FormData uses `multipart/form-data` with a boundary added by the SDK or transport. File parts keep their own MIME type, such as `text/plain` or `image/png`. Do not override the multipart header yourself.
+Configure file allowances when creating the client:
 
-Every send uses `GET` and final `POST` at `/v1/sdk/teams/{teamId}/relays/{relayId}`, with header `X-Relay-Key`. The default service base is configurable. GET must return:
-
-```json
-{
-  "schemaVersion": 2,
-  "enabled": true,
-  "screenshotEnabled": true,
-  "uploadLimits": {
-    "maxFiles": 2,
-    "maxFileBytes": 1048576,
-    "maxTotalFileBytes": 2097152
-  }
-}
+```ts
+const relay = createRelayClient({
+  appId: 'com.example.app', teamId: 'your-team-id', relayId: 'your-relay-id',
+  publishableKey: 'your-publishable-key',
+  screenshot: false,
+  uploadLimits: { maxFiles: 2, maxFileBytes: 1048576, maxTotalFileBytes: 2097152 },
+});
 ```
 
-`schemaVersion`, `enabled` and `screenshotEnabled` are required. The optional `uploadLimits` example allows two files, 1 MiB each and 2 MiB combined. All three limit values must be nonnegative safe whole numbers.
+Omitted `uploadLimits` use 10 files, 3 MiB (3,145,728 bytes) each and 3 MiB combined. A supplied object needs all three values as nonnegative safe whole numbers. Any zero disables file parts, including empty files. Limits may be raised or lowered. The SDK checks count/readable size before upload; the service must enforce its own limits independently.
 
-If a valid, enabled response omits limits, defaults are 10 files, 3 MiB (3,145,728 bytes) each and 3 MiB combined. Backend limits can raise or lower these defaults. Any zero disables file parts, including empty files. Null/incomplete/invalid limits reject the response. Failed requests and disabled relays never permit a fallback submission.
+Each event uses `POST /v1/sdk/teams/{teamId}/relays/{relayId}` with `X-Relay-Key`. There is no GET settings request. A screenshot first obtains a ticket at `/uploads`, uploads its PNG binary and then finalizes the event.
 
-After GET, the SDK checks file count and sizes before reading contents, capturing or uploading. The service must also check the received bytes; client checks are not abuse protection.
+Strings, JSON and automatic diagnostics use a JSON envelope with `Content-Type: application/json`. FormData uses multipart with a generated boundary, preserves file MIME types and adds `_relay_metadata`. Do not set the multipart header yourself. The result is `{ id, submissionId, receivedAt }`; see the [service contract](https://github.com/apal21/relay-sdk/blob/main/sdk/CONTRACT.md).
 
-The send result is a receipt with `id`, `submissionId` and `receivedAt` (Swift spells the second field `submissionID`). The [API reference](https://github.com/apal21/relay-sdk/blob/main/sdk/CONTRACT.md) defines the full server contract.
+## Optional video replay
+
+The core package only captures a PNG. Install [@feedbackrelay/react-native-replay](https://github.com/apal21/relay-sdk/tree/main/sdk/react-native-replay) to record up to the preceding ten seconds as an optional MP4:
+
+```ts
+import { createReplayRecorder } from '@feedbackrelay/react-native-replay';
+const recorder = createReplayRecorder({ fps: 'auto' });
+const relay = createRelayClient({
+  appId: 'com.example.app', teamId: 'your-team-id', relayId: 'your-relay-id',
+  publishableKey: 'your-publishable-key', replay: recorder,
+});
+```
+
+A replay client uses video instead of PNG; it never falls back to a screenshot. The event receipt does not wait for video export/upload. Media failures stay in the background and cannot turn an accepted event into a failure. Client/per-send `screenshot: false` also prohibits replay for that send.
+
+A recorder may be shared by clients using the same backend, team and app. `relay.destroy()` detaches one client; `recorder.destroy()` stops the shared recorder. Context updates do not clear video history. At a user identity boundary, cancel old-user work, call `recorder.clear()`, then replace or clear context and saved retries. Read the addon guide for installation, lifetime and resource limits.
 
 ## Limits and data handling
 
@@ -194,11 +207,13 @@ The send result is a receipt with `id`, `submissionId` and `receivedAt` (Swift s
 | Field name / filename / MIME | 128 / 255 / 127 UTF-8 bytes |
 | Screenshot | 8 MiB; five-second capture budget, late images ignored |
 
-Sizes use encoded UTF-8 bytes; KiB/MiB use 1,024-byte units. These resource limits are separate from backend file allowances. Custom objects can run app code during inspection; the time budget cannot forcibly stop that code.
+Sizes use encoded UTF-8 bytes; KiB/MiB use 1,024-byte units. These resource limits are separate from configured file allowances. Custom objects can run app code during inspection; the time budget cannot forcibly stop that code.
 
 Only diagnostic summaries redact common credential keys. Exact JSON, form fields/files and context are not redacted. Secrets inside strings, stacks or screenshots are not detected. Send only data your app intends to share.
 
-Publishable keys identify submission scope, not app authenticity. The service must enforce access, size and rate limits. Licensing stays `UNLICENSED`.
+Publishable keys identify submission scope, not app authenticity. The service must enforce access, size and rate limits. Licensing stays `UNLICENSED`; no open-source license has been selected.
+
+After a receipt, cancelling the completed send does not stop its separate media job. Destroy that client to cancel its media, or clear the recorder to discard all retained history and media.
 
 ## Development checks
 

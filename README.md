@@ -2,7 +2,9 @@
 
 Small SDKs for sending app data and diagnostics directly to a compatible Relay API. Available for iOS, Android, React Native and web. Your app owns its screens and forms; the SDK does not display UI.
 
-Call `send` with JSON, errors, custom objects or multipart form data. JSON stays exact; errors and non-JSON objects are automatically turned into size-limited diagnostic summaries. Forms can include real files. Optional screenshots and inexpensive device details accompany SDK submissions.
+Call `send` with JSON, errors, custom objects or multipart form data. JSON stays exact; errors and non-JSON objects become size-limited diagnostic summaries. Forms can include real files. Optional screenshots and inexpensive device details accompany SDK submissions.
+
+An optional replay module can attach up to the preceding ten seconds as a silent video. It adds no controls, gestures or audio recording. The core SDK works without this module.
 
 A [plain HTML form](sdk/web/README.md#plain-html-without-javascript) can post directly without installing a package or adding a script.
 
@@ -22,22 +24,28 @@ The checkout contains:
 
 Choose your integration guide:
 
-| Platform | Requirements | Guide |
-| --- | --- | --- |
-| iOS | iOS 15+, Swift 5.9+ | [Swift](sdk/ios/README.md) |
-| Android | API 24+, JDK 17 for builds | [Kotlin](sdk/android/README.md) |
-| React Native | RN 0.86.3, New Architecture | [React Native](sdk/react-native/README.md) |
-| Web | Modern browser; no framework required | [TypeScript / HTML](sdk/web/README.md) |
+| Platform | Core minimum | Replay minimum | Guide |
+| --- | --- | --- | --- |
+| iOS | iOS 15+, Swift 5.9+ | iOS 15+; available H.264 encoder | [Swift](sdk/ios/README.md) |
+| Android | API 24+ | Recording requires API 26+ | [Kotlin](sdk/android/README.md) |
+| React Native | RN 0.86.3 New Architecture; iOS 15.1+/API 24+ | Same RN requirements; Android recording requires API 26+ | [React Native](sdk/react-native/README.md) |
+| Web | Chrome/Edge 93+, Firefox 92+, Safari/iOS Safari 15.4+ | Chrome/Edge 94+, desktop Firefox 130+, Safari/iOS Safari 16.4+ with H.264 support | [TypeScript / HTML](sdk/web/README.md) |
+
+See the [compatibility details](sdk/README.md#choose-a-platform) for host/build requirements and unsupported environments. These are source/API minimums; new replay runtime checks remain deferred. Firefox Android replay and Expo Go/React Native Legacy Architecture are unsupported. Plain HTML submission needs no SDK or JavaScript.
 
 Each integration follows the same steps:
 
 1. Install the package in your app.
 2. Create a client with your team ID, relay ID and publishable key. The default API address is `https://api.feedbackrelay.app`; set `baseUrl` for another compatible service.
-3. Call `send(data)` from your own action. There is no diagnostic flag or converter. Each client sends to its configured relay; create separate clients for separate destinations.
+3. Call `send(data)` from your own action. Optional screenshot/file settings stay in your app; there is no settings request, diagnostic flag or converter. Each client sends to its configured relay; create separate clients for separate destinations.
 4. Await the receipt and show success or failure in your app. Retry a failed submission only when requested, using its original input and submission ID.
 5. Destroy the client when retiring its owner.
 
-Each send fetches current settings before capture or submission. The app chooses when to send; the SDK installs no UI, automatic error handler or background queue.
+SDK options belong to your app. The service still validates credentials and enforces its own limits when accepting data. The SDK installs no UI, global error interception or persistent queue.
+
+Replay is opt-in and uses a rolling ten-second history. When selected, video replaces the PNG screenshot; unavailable video does not fall back to a PNG. The event is accepted first and its receipt stays unchanged while video delivery runs as a best-effort follow-up. Replay failure cannot turn an accepted event into a failed send.
+
+Operational failures stay in the send result. Web/RN also handle ignored send promises internally for quiet background reporting; await inside try/catch when your app needs the result. Optional device/capture failures omit unavailable details. See [failure behavior](sdk/README.md#failure-behavior) for setup errors and platform boundaries.
 
 ## Develop and test
 
@@ -45,8 +53,8 @@ Use the [test-app guide](test-apps/README.md) to run one platform at a time. Its
 
 - [SDK overview](sdk/README.md): shared behavior and choosing an API.
 - [API reference](sdk/CONTRACT.md): endpoints, payloads, limits, diagnostics and HTML submissions.
-- [Verification record](sdk/VALIDATION.md): completed checks and measurement limits.
+- [Verification record](sdk/VALIDATION.md): completed checks, checks still required for replay, and historical size measurements.
 
 React Native packages the shared Swift and Kotlin sources. Edit those sources under `sdk/ios` and `sdk/android`, not generated package copies. Tests, examples and build tools do not ship as SDK runtime code.
 
-The packages are not published to registries. Licensing remains `UNLICENSED`; no open-source license has been selected.
+The packages are not published to registries. The source is visible, but packages remain `UNLICENSED`; no open-source reuse license has been selected.

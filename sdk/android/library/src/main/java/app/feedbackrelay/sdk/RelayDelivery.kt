@@ -40,14 +40,6 @@ internal class RelayDelivery(private val configuration: RelayConfiguration, priv
 
     fun shutdown() { worker.shutdownNow() }
 
-    fun loadConfiguration(callback: (Result<RelayRuntimeConfiguration>) -> Unit): () -> Unit = execute(callback) { attempt ->
-        try {
-            request(URL(endpoint), attempt, null, 0, configuration.publishableKey, null,
-                { RelayRuntimeConfiguration.fromJson(JSONObject(readResponse(it))) }, "GET")
-        } catch (error: CancellationException) { throw error }
-        catch (_: Exception) { throw RelayDeliveryError("configuration", "Could not load relay configuration. Please try again.") }
-    }
-
     fun submit(envelope: RelayEnvelope, callback: (Result<RelayReceipt>) -> Unit): () -> Unit = execute(callback) { attempt ->
         deliver(endpoint, envelope, attempt)
     }
@@ -74,7 +66,7 @@ internal class RelayDelivery(private val configuration: RelayConfiguration, priv
         val metadata = envelope.toJson()
         if (JsonSnapshot.utf8(metadata.toString()).size > 128 * 1024) throw RelayDeliveryError("invalid-data", "Submission exceeds 128 KiB. Reduce the data and try again.")
         val parts = envelope.multipart?.let { value ->
-            if (!value.prepared) throw RelayDeliveryError("configuration", "Prepare multipart data after loading this relay's settings.")
+            if (!value.prepared) throw RelayDeliveryError("invalid-data", "Prepare multipart data using this client's upload limits before sending.")
             value.parts.map { part -> when (part) {
                 is RelayPart.Text -> Part(part.name, part.value.toByteArray(Charsets.UTF_8), wipe = true)
                 is RelayPart.Binary -> Part(part.name, (part.source as RelaySource.Bytes).value, part.filename, part.contentType)
@@ -112,7 +104,7 @@ internal class RelayDelivery(private val configuration: RelayConfiguration, priv
     }
 
     private fun prepareParts(value: RelayMultipart, configuredLimits: RelayUploadLimits?, attempt: Attempt): RelayMultipart {
-        val limits = configuredLimits ?: RelayUploadLimits()
+        val limits = configuredLimits ?: configuration.uploadLimits
         val files = value.parts.count { it is RelayPart.Binary }
         if (files > 0 && (limits.maxFiles == 0L || limits.maxFileBytes == 0L || limits.maxTotalFileBytes == 0L || files > limits.maxFiles))
             throw RelayDeliveryError("invalid-data", "Attachments exceed the file limits configured for this relay.")
@@ -238,12 +230,12 @@ internal class RelayDelivery(private val configuration: RelayConfiguration, priv
             }, receive)
     }
 
-    private fun <T> request(url: URL, attempt: Attempt, contentType: String?, size: Long, key: String?, write: ((OutputStream) -> Unit)?, receive: (HttpURLConnection) -> T, method: String = "POST"): T {
+    private fun <T> request(url: URL, attempt: Attempt, contentType: String?, size: Long, key: String?, write: ((OutputStream) -> Unit)?, receive: (HttpURLConnection) -> T): T {
         attempt.check()
         val connection = url.openConnection() as HttpURLConnection
         attempt.install(connection)
         try {
-            connection.requestMethod = method; connection.instanceFollowRedirects = false
+            connection.requestMethod = "POST"; connection.instanceFollowRedirects = false
             connection.connectTimeout = configuration.connectTimeoutMillis; connection.readTimeout = configuration.readTimeoutMillis
             connection.useCaches = false
             if (write != null) { connection.doOutput = true; connection.setFixedLengthStreamingMode(size) }

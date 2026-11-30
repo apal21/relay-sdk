@@ -7,6 +7,26 @@ import org.junit.Test
 import java.math.BigInteger
 
 class RelayModelsTest {
+    @Test fun localUploadSettingsKeepDefaultsAndAllowExplicitSafeLimits() {
+        val configuration = RelayConfiguration("team", "relay", "key")
+        assertEquals(RelayUploadLimits(10, 3 * 1024 * 1024L, 3 * 1024 * 1024L), configuration.uploadLimits)
+        assertNull(configuration.replay)
+        for (limits in listOf(RelayUploadLimits(0, 0, 0), RelayUploadLimits(11, 8 * 1024 * 1024L, 16 * 1024 * 1024L),
+            RelayUploadLimits(9_007_199_254_740_991L, 9_007_199_254_740_991L, 9_007_199_254_740_991L))) {
+            assertEquals(limits, configuration.copy(uploadLimits = limits).uploadLimits)
+        }
+    }
+
+    @Test fun localUploadSettingsRejectNegativeAndUnsafeValuesAtInitialization() {
+        for (value in listOf(-1L, Long.MIN_VALUE, 9_007_199_254_740_992L, Long.MAX_VALUE)) {
+            for (create in listOf<() -> RelayUploadLimits>(
+                { RelayUploadLimits(maxFiles = value) }, { RelayUploadLimits(maxFileBytes = value) }, { RelayUploadLimits(maxTotalFileBytes = value) },
+            )) {
+                try { create(); fail("Invalid local upload limit was accepted") } catch (_: IllegalArgumentException) { }
+            }
+        }
+    }
+
     @Test fun finiteJsonPreservesScalarTypesAndExplicitNulls() {
         val input = linkedMapOf<String, Any?>(
             "string" to "hello", "integer" to 42, "long" to Long.MAX_VALUE,

@@ -1,49 +1,45 @@
 # Android agent guide
 
-Read the host instructions and [README.md](README.md). Reuse its Application/Activity and UI.
+Read the host instructions and [README.md](README.md). Reuse the app's Application, Activity and UI.
 
 ## Integrate
 
-Include the whole library module, namespace app.feedbackrelay.sdk, API 24+. This checkout uses compile SDK 36, JDK 17, AGP 8.13.2 and Kotlin 2.2.0; inspect host plugins before changing versions. Keep normal INTERNET/ACCESS_NETWORK_STATE declarations; no runtime prompt is needed.
+The `library` module is the core SDK, namespace `app.feedbackrelay.sdk`, API 24+ (Android 7). Replay can install on API 24–25 but records only on API 26+; unsupported encoders produce omissions, not event failure. This checkout uses compile SDK 36, JDK 17, AGP 8.13.2 and Kotlin 2.2.0. Inspect host plugins before changing versions. Keep normal INTERNET/ACCESS_NETWORK_STATE declarations; add no runtime permissions or dependencies.
 
-Retain RelayClient(application,RelayConfiguration(teamId,relayId,publishableKey,...)). `send(data, activity?, options, callback)` returns RelayOperation with submissionId/cancel; its Result<RelayReceipt> callback runs once on main. Char/CharSequence/native arrays are exact JSON-compatible values. Errors/cycles/custom objects normalize automatically; oversized valid JSON fails. Missing Activity omits capture/window readings.
+Retain `RelayClient(application, RelayConfiguration(teamId, relayId, publishableKey, ...))`. `send(data, activity?, options, callback)` returns a cancellable operation with `submissionId`; its `Result<RelayReceipt>` callback runs once on main. There is no SDK UI, trigger, error hook or settings GET. Client destination and local settings stay fixed.
 
-## Errors, objects and retry
+## Data, errors and files
 
-With relay in the retained owner:
+`send` preserves finite JSON, Char/CharSequence, string-keyed maps, lists, JSONObject/JSONArray and native arrays. Errors, cycles and other non-JSON values become bounded diagnostic summaries automatically. Oversized valid JSON must fail rather than silently truncate. Do not add another send method, converter or diagnostic flag.
 
-```kotlin
-import app.feedbackrelay.sdk.*
-var failed: Pair<Any?, String>? = null
-fun report(input: Any?, submissionId: String? = null) {
-    failed = null
-    relay.send(input, options = RelaySendOptions(submissionId = submissionId)) { result ->
-        val error = result.exceptionOrNull()
-        if (error is RelaySendException) failed = input to error.submissionId
-        // Update the host UI.
-    }
-}
-```
+Pass caught Throwable directly. Reporting must not replace app recovery. Throwable captures available type/message/stack/cause/suppressed errors. App-defined stored fields, including private backing fields, are best effort; skip getters and private platform internals. R8 can rename or strip fields, so maps provide stable names. Only diagnostic summaries redact common credential keys; exact JSON, context, form data and media are not masked.
 
-Pass caughtThrowable directly; keep app recovery separate. Throwable includes message/stack/cause/suppressed errors. App stored fields, including private backing fields, are best effort; getters/private platform internals are skipped. R8 may rename/strip fields, so maps keep stable names. Manual Retry copies/checks failed input/ID; new work omits the ID.
+RelayFormData append supports text, copied ByteArray, File or Uri with filename/type. Preserve order, repeated names and binary bytes. Reject caller `_relay_` fields; append `_relay_metadata` JSON with `kind: data` and no `data`. Use generated multipart boundaries and per-file MIME types. Keep caller files and existing URI grants readable/unchanged through completion and retry; never delete caller files.
 
-## Files, lifetime and changes
+Local `RelayUploadLimits` default to 10 files, 3 MiB each and combined. Validate safe nonnegative integers; any zero disables files, including empty files. Check counts and sizes before reads or media capture. The server must enforce its own limits.
 
-RelayFormData append supports text, copied ByteArray, File or Uri with filename/type. Keep File/Uri readable/unchanged and existing grants active through completion/retry. Native arrays are JSON unless appended as files. Never delete caller files. Multipart bodies are buffered; backend allowances must suit target devices.
+## Delivery and lifecycle
 
-Cancel screen operations when retired; do not destroy an Application-owned client on rotation. Honor FLAG_SECURE before/after capture; keep PixelCopy/API 24–25 fallback and late-result cleanup.
+POST to `/v1/sdk/teams/{teamId}/relays/{relayId}` with `X-Relay-Key`. JSON envelopes use application/json; form data uses multipart. PNG screenshots keep the separate `/uploads` flow. Keep UUID submission IDs, four active sends per client, cancellation, late-result cleanup and immutable receipt validation.
 
-Edit library/src/main/java/app/feedbackrelay/sdk; RN stages shared helpers. Run the README's unit/lint/AAR checks with two workers, then one device for capture/lifecycle changes. Keep tests/development outputs out of runtime packages.
+Save original input/context/files and ID for manual retry on the same client. New occurrences omit the ID. Clear saved retries when replacing a client. Retire screen operations when needed, but do not destroy an Application-owned client on rotation. Backgrounding does not cancel ordinary network delivery. `destroy()` cancels owned work and permanently retires that client.
 
-## Contract and safety rules
+Collect diagnostics best effort. Honor FLAG_SECURE before/after capture. Preserve the five-second capture budget and actual bitmap resource gate: cancelling a callback does not release a still-running PixelCopy/PNG allocation. Contain ordinary operational/callback failures in the existing result path; never fabricate a successful receipt. Invalid configuration/context remains explicit. Add no logs, error UI or automatic retries.
 
-- Bind `teamId`/`relayId` at creation. Use one client per destination, at most four active sends per client. When replacing a client, clear its owner's saved retry state.
-- `send` preserves ordinary JSON. Errors, cycles and other non-JSON values get a size-limited diagnostic summary. Valid JSON over a byte/depth/node limit must fail, never silently truncate. No diagnostic flag, converter or extra send method.
-- GET current settings, then POST to `/v1/sdk/teams/{teamId}/relays/{relayId}` with `X-Relay-Key`. Use the actual body type: JSON envelope is `application/json`; form data is multipart with a generated boundary. Each file part has its own MIME type.
-- Preserve form order/repeats/binary. Reject caller `_relay_` names; append `_relay_metadata` JSON with `kind: data` and no `data` member. Captured screenshots use their separate `/uploads` flow.
-- Apply valid backend uploadLimits after GET, before file reads/capture/upload. Omitted limits on a valid enabled response use 10 files/3 MiB each/total; backend values may raise/lower them. Any zero disables file parts. Null/malformed limits or a failed/disabled GET never authorize fallback sends.
-- Keep the README's resource bounds: JSON/context 64 KiB each, metadata 128 KiB, diagnostics 32 KiB, multipart 1,000 caller parts/64 KiB names+text and screenshot 8 MiB/5-second capture budget. These are separate from file policy.
-- Context replaces rather than merges and is copied per send. Cancel old-user work before clearing identity context. Global/backend capture restrictions win over per-send enabling.
-- Only diagnostic summaries redact common credential keys. Exact JSON, context, fields/files and screenshots are not automatically redacted. Keep app error recovery separate from reporting failure.
+## Optional replay
 
-The app owns all UI and file selection. Add no UI, automatic error interception, polling, gestures, queue, permissions or runtime dependency. Preserve required resources/notices. Licensing stays UNLICENSED; do not publish unless requested.
+The separate `replay` module, package `app.feedbackrelay.replay`, depends on core. It installs on API 24 but records only on API 26+. `RelayReplayRecorder(application, fps = null)` implements the tiny core provider interface. Null or invalid fps uses automatic 1–5 FPS; valid fixed fps is 1–10. History is fixed at ten seconds. Public `clear()` erases owned history/media/jobs; `destroy()` also releases resources permanently.
+
+Replay replaces PNG when configured. Freeze media at invocation; submit the event first. Only a validated event receipt starts the asynchronous `/replays`, direct binary upload and `/replays/{id}/complete` side channel. Media failure never changes the receipt. Ordinary event or media-delivery failure retains its original lease for the original 60 elapsed seconds; explicit retry without a live lease omits replay instead of recording a new screen. Local screenshot restrictions also prohibit replay.
+
+Keep PixelCopy -> GLES -> platform H.264 encoder -> encoded ring -> MediaMuxer MP4. Use actual timestamps, Baseline/no B frames and observed keyframes. Clips can be shorter than ten seconds. No MediaProjection, gestures, audio, new assets, libraries or permissions. Stop/reset rolling capture on background, window change or protection; preserve already-frozen safe submissions. Ignore late captures.
+
+Share recording only within the same Application/backend/team/app identity and FPS policy. Keep the 2 MiB ring, 8 MiB SDK-controlled retained budget, four media leases, one codec thread and one bounded upload worker. Encoder/GPU allocations are additional. Jobs have 30 seconds total; leases have 60 elapsed seconds from invocation with no extension. Cancel readers before deleting SDK files, and keep resources reserved until running jobs release them. Clear frames/file references and timer callbacks on cleanup. Keep clips in the private relay-replay cache with expiry/UUID names; startup pruning deletes only expired SDK names there, without file timestamp reads.
+
+Context changes alone do not erase shared recording. At logout, the host cancels old-user work, calls `recorder.clear()`, clears identity context and discards saved retries.
+
+React Native stages `RelayReplayCapture.kt`, `ReplayEncoder.kt`, `ReplayBuffer.kt` and core `RelayReplayProvider.kt`; keep those independent of the native HTTP facade. `RelayReplayRecorder.kt` and `ReplayDelivery.kt` provide Kotlin-side media delivery.
+
+## Verify changes
+
+Edit canonical sources in library/replay, preserving notices and resources. Follow the README's serial unit/lint/AAR and single-device checks. Use real MP4 extraction tests for encoder changes, plus secure-window, cancellation, retry and cleanup coverage. Keep tests/examples/build output outside runtime packages. Licensing remains UNLICENSED; no open-source license has been selected. Do not publish unless requested.

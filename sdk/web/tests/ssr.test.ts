@@ -13,6 +13,9 @@ it("imports and constructs without browser globals, requests or UI exports", asy
   await expect(client.send({ message: "SSR" })).rejects.toMatchObject({ message: expect.stringContaining("browser"), submissionId: expect.any(String) });
   await expect(client.send(new Error("SSR"))).rejects.toMatchObject({ message: expect.stringContaining("browser"), submissionId: expect.any(String) });
   expect(fetcher).not.toHaveBeenCalled(); client.destroy(); client.destroy();
+  const { createReplayRecorder } = await import("../src/replay");
+  const replay = createReplayRecorder(); replay.clear(); replay.destroy();
+  expect(fetcher).not.toHaveBeenCalled();
 });
 
 it("keeps server-side validation and context changes local", async () => {

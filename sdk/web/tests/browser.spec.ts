@@ -1,34 +1,37 @@
 import { expect, test } from "@playwright/test";
 import { createServer } from "node:http";
-import type {} from "./fixture";
+import type { BrowserFixture } from "./fixture";
 
 let images: Buffer[];
 let submissions: Record<string, unknown>[];
 let parts: [string, string | { name: string; type: string; bytes: number[] }][];
-let configuration: { schemaVersion: number; enabled: boolean; screenshotEnabled: boolean; uploadLimits?: { maxFiles: number; maxFileBytes: number; maxTotalFileBytes: number } };
 let failUpload: boolean;
 let settingsRequests: number;
 let relayRequests: string[];
 let serviceURL: string;
+let videos: Buffer[];
+let replayDescriptors: Record<string, unknown>[];
 const service = createServer((request, response) => {
   response.setHeader("Access-Control-Allow-Origin", "*");
   response.setHeader("Access-Control-Allow-Headers", "Content-Type,X-Relay-Key");
   response.setHeader("Access-Control-Allow-Methods", "GET,POST,OPTIONS");
   if (request.method === "OPTIONS") { response.writeHead(204).end(); return; }
-  if (request.url !== "/object") expect(request.headers["x-relay-key"]).toBe("pk_browser_fixture");
+  if (request.url !== "/object" && request.url !== "/replay-object") expect(request.headers["x-relay-key"]).toBe("pk_browser_fixture");
   else expect(request.headers["x-relay-key"]).toBeUndefined();
-  if (request.url !== "/object") relayRequests.push(`${request.method} ${request.url}`);
-  if (request.method === "GET") { settingsRequests++; response.setHeader("Content-Type", "application/json"); response.end(JSON.stringify(configuration)); return; }
+  if (request.url !== "/object" && request.url !== "/replay-object") relayRequests.push(`${request.method} ${request.url}`);
+  if (request.method === "GET") { settingsRequests++; response.setHeader("Content-Type", "application/json"); response.writeHead(405).end(); return; }
   const chunks: Buffer[] = [];
   request.on("data", chunk => chunks.push(chunk));
   request.on("end", () => { void (async () => {
     const bytes = Buffer.concat(chunks);
     const contentType = request.headers["content-type"] ?? "";
     if (contentType.startsWith("multipart/form-data")) expect(contentType).toMatch(/^multipart\/form-data;\s*boundary=.+/i);
-    if (request.url === "/object") {
+    if (request.url === "/object" || request.url === "/replay-object") {
       if (failUpload) { response.writeHead(503).end(); return; }
       const fields = await new Response(bytes, { headers: { "Content-Type": contentType } }).formData();
-      const file = fields.get("file") as File; expect(file.type).toBe("image/png"); images.push(Buffer.from(await file.arrayBuffer()));
+      const file = fields.get("file") as File;
+      if (request.url === "/replay-object") { expect(file.type).toBe("video/mp4"); videos.push(Buffer.from(await file.arrayBuffer())); }
+      else { expect(file.type).toBe("image/png"); images.push(Buffer.from(await file.arrayBuffer())); }
       response.writeHead(204).end(); return;
     }
     let body: Record<string, unknown>;
@@ -38,6 +41,11 @@ const service = createServer((request, response) => {
       for (const [name, value] of form) if (name !== "_relay_metadata") parts.push([name, typeof value === "string" ? value : { name: value.name, type: value.type, bytes: Array.from(new Uint8Array(await value.arrayBuffer())) }]);
     } else body = JSON.parse(bytes.toString());
     response.setHeader("Content-Type", "application/json");
+    if (request.url?.endsWith("/replays")) {
+      replayDescriptors.push(body);
+      response.end(JSON.stringify(body.omitted ? { id: "browser-replay", status: "omitted" } : { id: "browser-replay", status: "pending", upload: { url: `${serviceURL}/replay-object`, fields: { key: "clip.mp4" } } })); return;
+    }
+    if (request.url?.endsWith("/replays/browser-replay/complete")) { expect(body).toEqual({}); response.end(JSON.stringify({ id: "browser-replay", status: "ready" })); return; }
     if (request.url?.endsWith("/uploads")) {
       response.end(JSON.stringify({ uploadId: "browser-upload", url: `${serviceURL}/object`, fields: { key: "capture.png" }, expiresAt: "2026-12-01T00:00:00Z" })); return;
     }
@@ -54,29 +62,43 @@ test.beforeAll(async () => {
 test.afterAll(async () => { service.closeAllConnections(); await new Promise<void>(resolve => service.close(() => resolve())); });
 
 test.beforeEach(async ({ page }) => {
-  images = []; submissions = []; parts = []; settingsRequests = 0; relayRequests = []; failUpload = false;
-  configuration = { schemaVersion: 2, enabled: true, screenshotEnabled: true, uploadLimits: { maxFiles: 10, maxFileBytes: 3 * 1024 * 1024, maxTotalFileBytes: 3 * 1024 * 1024 } };
+  images = []; videos = []; replayDescriptors = []; submissions = []; parts = []; settingsRequests = 0; relayRequests = []; failUpload = false;
   await page.goto(`/tests/fixture.html?baseUrl=${encodeURIComponent(serviceURL)}`); await page.waitForFunction(() => Boolean(window.fixture));
 });
 
 test("sends custom forms and multiple relays without UI or automatic event listeners", async ({ page }) => {
-  configuration.screenshotEnabled = false;
   await page.evaluate(async () => {
     const values = new FormData(); values.append("topic", "one"); values.append("topic", "two"); values.append("count", "0");
-    await window.fixture.client.send(values);
+    await window.fixture.client.send(values, { screenshot: false });
     const other = window.fixture.createClient("other");
-    try { await other.send({ count: 0, active: false }); } finally { other.destroy(); }
+    try { await other.send({ count: 0, active: false }, { screenshot: false }); } finally { other.destroy(); }
   });
   expect(submissions[0]).not.toHaveProperty("data");
   expect(parts).toEqual([["topic", "one"], ["topic", "two"], ["count", "0"]]);
   expect(submissions[1]!.data).toEqual({ count: 0, active: false });
   expect(relayRequests).toEqual([
-    "GET /v1/sdk/teams/browser-fixture/relays/contact", "POST /v1/sdk/teams/browser-fixture/relays/contact",
-    "GET /v1/sdk/teams/browser-fixture/relays/other", "POST /v1/sdk/teams/browser-fixture/relays/other",
+    "POST /v1/sdk/teams/browser-fixture/relays/contact",
+    "POST /v1/sdk/teams/browser-fixture/relays/other",
   ]);
   expect(submissions[0]).toMatchObject({ schemaVersion: 2, kind: "data", sdk: { name: "@feedbackrelay/web" }, app: { id: "com.example.browser-fixture" } });
   await page.keyboard.press("Control+Alt+h"); await expect(page.getByRole("dialog")).toHaveCount(0);
   expect(images).toHaveLength(0);
+});
+
+test("contains ignored send failures without converting awaited failures into success", async ({ page }) => {
+  const result = await page.evaluate(async () => {
+    let unhandled = 0;
+    const onUnhandled = () => { unhandled++; };
+    window.addEventListener("unhandledrejection", onUnhandled);
+    const pending = window.fixture.client.send("x".repeat(64 * 1024));
+    try {
+      for (let turn = 0; turn < 2; turn++) await new Promise(resolve => setTimeout(resolve, 0));
+      try { await pending; return { unhandled, code: "unexpected-success" }; }
+      catch (error) { return { unhandled, code: (error as { code: string }).code }; }
+    } finally { window.removeEventListener("unhandledrejection", onUnhandled); }
+  });
+  expect(result).toEqual({ unhandled: 0, code: "invalid-data" });
+  expect(settingsRequests).toBe(0); expect(submissions).toHaveLength(0);
 });
 
 test("sends repeated binary files and direct Blobs without converting them to JSON", async ({ page }) => {
@@ -100,12 +122,11 @@ test("sends repeated binary files and direct Blobs without converting them to JS
 });
 
 test("preserves browser-encoded backslashes and quotes in multipart field and file names", async ({ page }) => {
-  configuration.screenshotEnabled = false;
   await page.evaluate(async () => {
     const form = new FormData();
     for (const name of ['slash\\name', 'trailing\\', 'paired\\\\name', 'quoted"name']) form.append(name, "text");
     for (const name of ['part\\name.txt', 'trailing\\', 'paired\\\\name.txt', 'quoted"name.txt']) form.append("attachment", new File(["x"], name, { type: "text/plain" }));
-    await window.fixture.client.send(form);
+    await window.fixture.client.send(form, { screenshot: false });
   });
   expect(parts).toEqual([
     ...['slash\\name', 'trailing\\', 'paired\\\\name', 'quoted"name'].map(name => [name, "text"]),
@@ -113,16 +134,15 @@ test("preserves browser-encoded backslashes and quotes in multipart field and fi
   ]);
 });
 
-test("automatically normalizes unusual values but rejects oversized JSON before fetching settings", async ({ page }) => {
-  configuration.screenshotEnabled = false;
+test("automatically normalizes unusual values but rejects oversized JSON before networking", async ({ page }) => {
   const rejected = await page.evaluate(async () => {
     const circular: Record<string, unknown> = { value: 42 }; circular.self = circular;
-    await window.fixture.client.send(circular);
-    await window.fixture.client.send({ secret: "Exact JSON" });
+    await window.fixture.client.send(circular, { screenshot: false });
+    await window.fixture.client.send({ secret: "Exact JSON" }, { screenshot: false });
     try { await window.fixture.client.send("x".repeat(64 * 1024)); }
     catch (error) { return (error as { code: string }).code; }
   });
-  expect(rejected).toBe("invalid-data"); expect(submissions).toHaveLength(2); expect(settingsRequests).toBe(2);
+  expect(rejected).toBe("invalid-data"); expect(submissions).toHaveLength(2); expect(settingsRequests).toBe(0);
   expect(submissions[0]).toMatchObject({ kind: "diagnostic", data: { type: "object", value: { value: 42, self: { $ref: "#" } } } });
   expect(submissions[1]).toMatchObject({ kind: "data", data: { secret: "Exact JSON" } });
 });
@@ -217,6 +237,52 @@ test("honors screenshot restrictions and does not finalize after an upload failu
   failUpload = false;
   await page.evaluate(id => window.fixture.client.send({ message: "retry" }, { submissionId: id!, screenshot: false }), failed!.submissionId);
   expect(submissions[1]!.submissionId).toBe(failed!.submissionId); expect(submissions[1]).not.toHaveProperty("screenshot");
+});
+
+test("uploads a real, privacy-filtered MP4 after the event and keeps the receipt unchanged", async ({ page }) => {
+  const supported = await page.evaluate(async () => {
+    if (typeof VideoEncoder === "undefined" || typeof VideoFrame === "undefined") return false;
+    const scale = Math.min(1, 720 / Math.max(innerWidth, innerHeight));
+    const width = Math.floor(innerWidth * scale / 2) * 2, height = Math.floor(innerHeight * scale / 2) * 2;
+    try { return (await VideoEncoder.isConfigSupported({ codec: "avc1.42E01F", width, height, bitrate: 500_000, framerate: 1, latencyMode: "realtime", hardwareAcceleration: "prefer-hardware", avc: { format: "avc" } })).supported; }
+    catch { return false; }
+  });
+  await page.evaluate(() => {
+    const replay = window.fixture.createReplayRecorder({ fps: 1 });
+    const client = window.fixture.createClient("video", { replay });
+    Object.assign(window, { replayCheck: { replay, client } });
+  });
+  try {
+    if (supported) await page.waitForTimeout(3_000);
+    const receipt = await page.evaluate(() => (window as unknown as { replayCheck: { client: BrowserFixture["client"] } }).replayCheck.client.send({ message: "video" }));
+    expect(Object.keys(receipt).sort()).toEqual(["id", "receivedAt", "submissionId"]);
+    expect(submissions).toHaveLength(1); expect(submissions[0]).not.toHaveProperty("screenshot"); expect(images).toHaveLength(0); expect(settingsRequests).toBe(0);
+    await expect.poll(() => replayDescriptors.length).toBe(1);
+    expect(relayRequests[0]).toBe("POST /v1/sdk/teams/browser-fixture/relays/video");
+    if (!supported) { expect(replayDescriptors[0]).toHaveProperty("omitted", "unsupported"); return; }
+    await expect.poll(() => videos.length).toBe(1);
+    await expect.poll(() => relayRequests.some(url => url.endsWith("/replays/browser-replay/complete"))).toBe(true);
+    const decoded = await page.evaluate(async bytes => {
+      const url = URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: "video/mp4" }));
+      const video = document.createElement("video"); video.muted = true; video.preload = "auto";
+      try {
+        const loaded = new Promise<void>((resolve, reject) => { video.onloadeddata = () => resolve(); video.onerror = () => reject(new Error("MP4 could not be decoded")); });
+        video.src = url; await loaded;
+        const canvas = document.createElement("canvas"); canvas.width = video.videoWidth; canvas.height = video.videoHeight;
+        const context = canvas.getContext("2d")!; context.drawImage(video, 0, 0);
+        const scale = canvas.width / innerWidth;
+        const pixel = (x: number, y: number) => Array.from(context.getImageData(Math.floor(x * scale), Math.floor(y * scale), 1, 1).data).slice(0, 3);
+        return { width: video.videoWidth, height: video.videoHeight, duration: video.duration, public: pixel(40, 30), private: pixel(40, 90), password: pixel(40, 150) };
+      } finally { video.removeAttribute("src"); video.load(); URL.revokeObjectURL(url); }
+    }, Array.from(videos[0]!));
+    expect(Math.max(decoded.width, decoded.height)).toBeLessThanOrEqual(720); expect(decoded.duration).toBeGreaterThan(0); expect(decoded.duration).toBeLessThanOrEqual(10);
+    expect(decoded.public[1]).toBeGreaterThan(decoded.public[0]! + 100);
+    expect(decoded.private[0]! - decoded.private[1]!).toBeLessThan(100); expect(decoded.password[0]! - decoded.password[1]!).toBeLessThan(100);
+    const descriptor = replayDescriptors[0]!.video as { durationMs: number; startedBeforeEventMs: number; endedBeforeEventMs: number; byteSize: number };
+    expect(descriptor.byteSize).toBe(videos[0]!.length); expect(descriptor.durationMs).toBe(descriptor.startedBeforeEventMs - descriptor.endedBeforeEventMs);
+  } finally {
+    await page.evaluate(() => { const value = (window as unknown as { replayCheck: { client: BrowserFixture["client"]; replay: { destroy(): void } } }).replayCheck; value.client.destroy(); value.replay.destroy(); });
+  }
 });
 
 test("plain cross-origin HTML forms submit with JavaScript disabled", async ({ browser }) => {

@@ -4,7 +4,9 @@ Read the host instructions and [README.md](README.md). Use the host's UI.
 
 ## Integrate
 
-Use @feedbackrelay/react-native on RN >=0.86.3 <0.87, New Architecture and compatible React ^19.2.3. SDK minimums are iOS 15.1/API 24; hosts may require more. Install the archive, pods and rebuild. Expo needs a native build; Expo Go is unsupported.
+Use Node.js 26/npm for this checkout's build and packaging commands; Node is a development tool, not a device/browser requirement.
+
+Use @feedbackrelay/react-native on RN >=0.86.3 <0.87, New Architecture and compatible React ^19.2.3. Core minimums are iOS 15.1/API 24; replay recording needs Android API 26+. RN 0.86.3 iOS tooling needs Xcode 16.1+; hosts may require higher OS versions. Install the archive, pods and rebuild. Expo needs a native build; Expo Go and Legacy Architecture are unsupported. Native bindings support only iOS/Android; React Native Windows/macOS are unsupported.
 
 `createRelayClient({appId,teamId,relayId,publishableKey,...})` returns immediately; `send(input, options?)` returns a receipt Promise. No singleton/startup call is needed. Web screens use a host relay.web.ts adapter importing @feedbackrelay/web, not native bindings or a WebView.
 
@@ -35,15 +37,25 @@ AbortSignal cancels one send; destroy retires a client. Native screenshot files 
 
 The spec is src/NativeRelaySDK.ts, Codegen name RelaySDKSpec, native module `RelaySDK`. Edit shared Swift/Kotlin sources, then stage into native/; do not fork implementations. Run build, test, Codegen and pack. Bridge changes need both native builds from an archive without sibling source/symlinks, one platform at a time. Use README commands test:ios-bridge and test:android; Android provider fixtures belong only to the test APK. Check the host web adapter separately. Codegen alone is not device validation.
 
+## Failure isolation
+
+Keep ignored send promises internally handled without changing await/catch rejection; do not create a second rejected promise or install global error listeners. Host-created chains/tasks still need their own catch. Invalid setup validation remains explicit. Add no error UI, console logging, automatic retries or blanket suppression of host errors.
+
 ## Contract and safety rules
 
 - Bind `teamId`/`relayId` at creation. Use one client per destination, at most four active sends per client. When replacing a client, clear its owner's saved retry state.
 - `send` preserves ordinary JSON. Errors, cycles and other non-JSON values get a size-limited diagnostic summary. Valid JSON over a byte/depth/node limit must fail, never silently truncate. No diagnostic flag, converter or extra send method.
-- GET current settings, then POST to `/v1/sdk/teams/{teamId}/relays/{relayId}` with `X-Relay-Key`. Use the actual body type: JSON envelope is `application/json`; form data is multipart with a generated boundary. Each file part has its own MIME type.
+- POST to `/v1/sdk/teams/{teamId}/relays/{relayId}` with `X-Relay-Key`. Use the actual body type: JSON envelope is `application/json`; form data is multipart with a generated boundary. Each file part has its own MIME type.
 - Preserve form order/repeats/binary. Reject caller `_relay_` names; append `_relay_metadata` JSON with `kind: data` and no `data` member. Captured screenshots use their separate `/uploads` flow.
-- Apply valid backend uploadLimits after GET, before file reads/capture/upload. Omitted limits on a valid enabled response use 10 files/3 MiB each/total; backend values may raise/lower them. Any zero disables file parts. Null/malformed limits or a failed/disabled GET never authorize fallback sends.
+- Use local uploadLimits at creation: all three nonnegative safe integers when supplied; defaults 10 files/3 MiB each/total. Any zero disables file parts. No GET settings, backend-trigger configuration or automatic transport retry. The service validates independently.
 - Keep the README's resource bounds: JSON/context 64 KiB each, metadata 128 KiB, diagnostics 32 KiB, multipart 1,000 caller parts/64 KiB names+text and screenshot 8 MiB/5-second capture budget. These are separate from file policy.
-- Context replaces rather than merges and is copied per send. Cancel old-user work before clearing identity context. Global/backend capture restrictions win over per-send enabling.
+- Context replaces rather than merges and is copied per send. Cancel old-user work before clearing identity context. Client screenshot prohibition wins over per-send enabling and also applies to replay.
 - Only diagnostic summaries redact common credential keys. Exact JSON, context, fields/files and screenshots are not automatically redacted. Keep app error recovery separate from reporting failure.
 
-The app owns all UI and file selection. Add no UI, automatic error interception, polling, gestures, queue, permissions or runtime dependency. Preserve required resources/notices. Licensing stays UNLICENSED; do not publish unless requested.
+The app owns all UI and file selection. Add no UI, global error interception, polling, gestures, queue, permissions or runtime dependency. Preserve required resources/notices. Licensing stays UNLICENSED; no open-source license has been selected. Do not publish unless requested.
+
+## Optional replay
+
+Core has only opaque RelayReplayProvider/attachment/lease interfaces. Never import encoders into core. A config replay provider replaces PNG completely. Attach once at creation with normalized backend/team/app and destination relay/key, enabled by the global screenshot ceiling. Freeze before inspecting supplied data or awaiting native work; `accepted(receipt)` transfers to the addon only after durable event receipt. Invalid data releases its lease. Do not await replay export/upload. Ordinary main delivery failure retains the original lease for up to 60 seconds for explicit same-ID retry. Explicit abort/destroy cancels/detaches; context changes do not clear history. The host calls recorder.clear at identity boundaries.
+
+The separate @feedbackrelay/react-native-replay package owns one background media worker, native compressed recording/MP4 URI leases and its sidechannel requests. Stage canonical recorder/encoder sources only, excluding native SDK delivery. No images/base64/bytes cross JS. Build/install both independent archives to check autolinking.

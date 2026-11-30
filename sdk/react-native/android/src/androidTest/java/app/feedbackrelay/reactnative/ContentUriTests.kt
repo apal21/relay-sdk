@@ -23,7 +23,7 @@ class ContentUriTests : Instrumentation() {
         try {
             val module = RelaySDKModule(BridgeReactContext(targetContext.applicationContext))
             val base = "content://app.feedbackrelay.reactnative.inspection-tests/"
-            val cases = listOf("known-pipe", "regular", "empty-pipe")
+            val cases = listOf("known-pipe", "regular", "empty-pipe", "throwing-resolve", "throwing-inspection-reject", "throwing-collect")
             try {
                 cases.forEachIndexed { index, path ->
                     val status = Bundle().apply {
@@ -33,18 +33,20 @@ class ContentUriTests : Instrumentation() {
                     sendStatus(1, status)
                     val id = UUID.randomUUID().toString()
                     try {
+                        if (path == "throwing-collect") check(request(true) { module.collect("invalid-json", it) }.error == "E_RELAY")
                         check(request { module.collect(JSONObject().put("operationId", id).put("appId", "app.feedbackrelay.inspection.test").toString(), it) }.error == null)
-                        val options = JSONObject().put("operationId", id).put("attachmentURIs", JSONArray(listOf(base + path)))
+                        val source = when (path) { "throwing-inspection-reject" -> "known-pipe"; "throwing-resolve", "throwing-collect" -> "regular"; else -> path }
+                        val options = JSONObject().put("operationId", id).put("attachmentURIs", JSONArray(listOf(base + source)))
                             .put("uploadLimits", JSONObject().put("maxFiles", 1).put("maxFileBytes", 100).put("maxTotalFileBytes", 100))
-                        val reply = request { module.inspectFiles(options.toString(), it) }
-                        if (path == "known-pipe") check(reply.error == "E_ATTACHMENTS") { "A known-size pipe with unavailable bytes must reject: $reply" }
+                        val reply = request(path == "throwing-resolve" || path == "throwing-inspection-reject") { module.inspectFiles(options.toString(), it) }
+                        if (source == "known-pipe") check(reply.error == "E_ATTACHMENTS") { "A known-size pipe with unavailable bytes must reject: $reply" }
                         else {
                             check(reply.error == null) { "Readable test file rejected: $reply" }
-                            check(JSONObject(requireNotNull(reply.value)).getJSONArray("attachments").getLong(0) == if (path == "regular") 19L else 0L)
+                            check(JSONObject(requireNotNull(reply.value)).getJSONArray("attachments").getLong(0) == if (source == "regular") 19L else 0L)
                         }
-                        check(request { module.release(id, it) }.error == null)
+                        check(request(path == "throwing-resolve") { module.release(id, it) }.error == null)
                         val resolver = targetContext.contentResolver
-                        check(resolver.call(Uri.parse(base), if (path == "regular") "regularClosed" else "pipeClosed", null, null)?.getBoolean("ok") == true) { "User file descriptor was not closed." }
+                        check(resolver.call(Uri.parse(base), if (source == "regular") "regularClosed" else "pipeClosed", null, null)?.getBoolean("ok") == true) { "User file descriptor was not closed." }
                         check(resolver.call(Uri.parse(base), "filesIntact", null, null)?.getBoolean("ok") == true) { "SDK changed a host-owned file." }
                         sendStatus(0, status)
                     } catch (error: Throwable) {
@@ -56,7 +58,7 @@ class ContentUriTests : Instrumentation() {
         } catch (error: Throwable) { failures++; result.putString("stream", error.stackTraceToString()) }
         finish(if (failures == 0) Activity.RESULT_OK else Activity.RESULT_CANCELED, result)
     }
-    private fun request(action: (Promise) -> Unit): Reply {
+    private fun request(throwOnCallback: Boolean = false, action: (Promise) -> Unit): Reply {
         val done = CountDownLatch(1)
         var value: String? = null; var error: String? = null
         val promise = Proxy.newProxyInstance(Promise::class.java.classLoader, arrayOf(Promise::class.java)) { _, method, arguments ->
@@ -64,10 +66,12 @@ class ContentUriTests : Instrumentation() {
                 "resolve" -> { value = arguments?.get(0) as? String; done.countDown() }
                 "reject" -> { error = arguments?.get(0) as? String; done.countDown() }
             }
+            if (throwOnCallback && (method.name == "resolve" || method.name == "reject")) throw IllegalStateException("Retiring test runtime")
             null
         } as Promise
         action(promise)
         check(done.await(10, TimeUnit.SECONDS)) { "Native promise did not settle." }
+        if (throwOnCallback) waitForIdleSync()
         return Reply(value, error)
     }
 }

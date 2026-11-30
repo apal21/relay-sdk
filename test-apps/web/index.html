@@ -14,9 +14,14 @@
         <h2 id="connection-title">Connection</h2>
         <label for="base-url">Local test server URL</label>
         <input id="base-url" type="url" value="http://127.0.0.1:8787">
-        <label class="check"><input id="allow-screenshot" type="checkbox" checked> Allow backend-configured screenshots</label>
+        <label class="check"><input id="allow-screenshot" type="checkbox" checked> Allow screenshot or replay media</label>
+        <label class="check"><input id="enable-replay" type="checkbox"> Record a local replay (last 10 seconds)</label>
+        <label for="replay-fps">Replay frames per second</label>
+        <select id="replay-fps"><option value="auto">Auto (1–5)</option><option>1</option><option>2</option><option>3</option><option>4</option><option>5</option><option>6</option><option>7</option><option>8</option><option>9</option><option>10</option></select>
+        <button id="clear-replay" type="button">Clear replay history</button>
+        <button id="destroy-replay" type="button">Destroy replay recorder</button>
         <button id="apply" type="button">Apply connection</button>
-        <p class="hint">Apply creates a new client and cancels the previous client's work. The team and public key use the local server defaults.</p>
+        <p class="hint">Apply creates clients and, if enabled, a new shared recorder. Replay replaces PNG capture; unavailable video is reported as an omission. Plain HTML never records.</p>
       </section>
       <section aria-labelledby="html-title">
         <h2 id="html-title">Plain HTML form</h2>
@@ -40,7 +45,7 @@
       </section>
       <section aria-labelledby="enhanced-title">
         <h2 id="enhanced-title">Form with SDK delivery</h2>
-        <p>This app handles Submit and sends its FormData through the SDK. Repeated names become arrays. Without JavaScript, the form uses normal HTML delivery.</p>
+        <p>This app handles Submit and sends its FormData through the SDK. Repeated names and binary files stay separate parts. Without JavaScript, the form uses normal HTML delivery.</p>
         <form id="enhanced-form" action="http://127.0.0.1:8787/v1/sdk/teams/local-team/relays/contact" method="post" enctype="multipart/form-data" accept-charset="UTF-8" data-relay-example>
           <input type="hidden" name="_relay_key" value="pk_local_test">
           <label for="enhanced-email">Email</label>
@@ -63,9 +68,10 @@
         <input id="relay-id" value="contact" list="relays">
         <p class="hint">Changing the Relay ID creates a new client and clears the old retry. The HTML form examples keep their own contact relay.</p>
         <datalist id="relays">
-          <option value="contact"></option><option value="diagnostic"></option><option value="no-screenshot"></option>
-          <option value="disabled"></option><option value="invalid-config"></option><option value="fail-once"></option>
-          <option value="wait"></option><option value="upload-fail"></option><option value="small-files"></option><option value="uploads-disabled"></option>
+          <option value="contact"></option><option value="diagnostic"></option><option value="fail-once"></option>
+          <option value="wait"></option><option value="upload-fail"></option>
+          <option value="replay-upload-fail"></option><option value="replay-complete-fail"></option>
+          <option value="small-files"></option><option value="uploads-disabled"></option><option value="disabled"></option>
         </datalist>
         <label for="payload">Input</label>
         <select id="payload">
@@ -79,8 +85,8 @@
         <input id="sample-files" type="file" multiple>
         <label for="json">Custom JSON</label>
         <textarea id="json" spellcheck="false">{"message":"Synthetic custom data","count":2,"active":true,"tags":["one","two"]}</textarea>
-        <p class="hint">Send detects JSON, text, errors, circular objects and files. FormData stays multipart. Ordinary JSON stays exact; unusual objects use bounded normalization. File limits come from the backend, with fallback defaults when omitted.</p>
-        <label class="check"><input id="skip-screenshot" type="checkbox"> Skip screenshot for this send</label>
+        <p class="hint">Send detects JSON, text, errors, circular objects and files. FormData stays multipart. Ordinary JSON stays exact; unusual objects use bounded normalization. Sends do not fetch settings.</p>
+        <label class="check"><input id="skip-screenshot" type="checkbox"> Skip screenshot or replay for this send</label>
         <label class="check"><input id="override-context" type="checkbox"> Replace context for this send</label>
         <button id="send" type="button">Send input</button>
         <button id="retry" type="button" disabled>Retry last failure with the same ID</button>
@@ -91,7 +97,7 @@
         <button id="set-context" type="button">Set demo context</button>
         <button id="clear-context" type="button">Clear context</button>
         <button id="server-results" type="button">Read server records</button>
-        <p class="hint">Use fail-once to test retry, wait to test cancellation, and upload-fail to test screenshot upload errors. Start five waiting sends to check the four-send limit, then cancel them.</p>
+        <p class="hint">Use fail-once for retry and wait for cancellation. Replay video uploads after the event receipt; use replay-upload-fail or replay-complete-fail and Read server records to inspect its state. Without replay, upload-fail exercises PNG failure. With media off, small-files/uploads-disabled test server file rejection. Start five waiting sends to check the four-send limit, then cancel them.</p>
         <p id="status" role="status" aria-live="polite">JavaScript is disabled or loading. The plain HTML forms still work.</p>
       </section>
       <section aria-labelledby="capture-title">

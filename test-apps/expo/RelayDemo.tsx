@@ -1,11 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Platform, Pressable, ScrollView, StatusBar, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
-import { createRelayClient, RelaySendError, type JSONValue, type RelayClient } from './relay';
+import { createRelayClient, createReplayRecorder, RelaySendError, type JSONValue, type RelayClient } from './relay';
 import { fileFormData } from './fixtures';
 
 type Retry = { data: unknown; submissionId: string; screenshot: boolean; context: Record<string, JSONValue> };
 const team = { appId: 'app.feedbackrelay.test.expo', teamId: 'local-team', publishableKey: 'pk_local_test' };
-const relays = ['contact', 'diagnostic', 'no-screenshot', 'small-files', 'uploads-disabled', 'disabled', 'fail-once', 'wait', 'upload-fail', 'invalid-config'];
+const relays = ['contact', 'diagnostic', 'fail-once', 'wait', 'upload-fail', 'replay-upload-fail', 'replay-complete-fail', 'small-files', 'uploads-disabled', 'disabled'];
 function Button({ title, onPress, disabled = false, id }: { title: string; onPress: () => void; disabled?: boolean; id?: string }) {
   return <Pressable testID={id} accessibilityRole="button" accessibilityLabel={title} disabled={disabled}
     accessibilityState={{ disabled }} style={[styles.button, disabled && styles.disabled]} onPress={onPress}>
@@ -16,12 +16,15 @@ function Button({ title, onPress, disabled = false, id }: { title: string; onPre
 export default function App() {
   const client = useRef<RelayClient | null>(null);
   const controllers = useRef(new Set<AbortController>());
-  const temporaryClients = useRef(new Set<RelayClient>());
+  const temporaryClients = useRef(new Map<string, RelayClient>());
   const retry = useRef<Retry | null>(null);
+  const recorder = useRef<ReturnType<typeof createReplayRecorder> | null>(null);
   const context = useRef<Record<string, JSONValue>>({ source: 'expo-test-app', platform: Platform.OS });
   const [baseUrl, setBaseUrl] = useState('http://127.0.0.1:8787');
-  const [connection, setConnection] = useState({ baseUrl, screenshot: true, revision: 0 });
+  const [connection, setConnection] = useState({ baseUrl, screenshot: true, replay: false, fps: 'auto' as number | 'auto', revision: 0 });
   const [hostCapture, setHostCapture] = useState(true);
+  const [replayEnabled, setReplayEnabled] = useState(false);
+  const [replayFPS, setReplayFPS] = useState('auto');
   const [relayId, setRelayId] = useState('contact');
   const [message, setMessage] = useState('A message from my own form');
   const [email, setEmail] = useState('developer@example.test');
@@ -33,13 +36,24 @@ export default function App() {
   const [ready, setReady] = useState(false);
 
   useEffect(() => {
+    let owner: ReturnType<typeof createReplayRecorder> | null = null;
+    try { owner = connection.replay ? createReplayRecorder({ fps: connection.fps }) : null; recorder.current = owner; }
+    catch (error) { recorder.current = null; setStatus(`Replay unavailable: ${String(error)}`); }
+    return () => { owner?.destroy(); if (recorder.current === owner) recorder.current = null; };
+  }, [connection]);
+
+  useEffect(() => {
     let owner: RelayClient;
     retry.current = null; setCanRetry(false); setReady(false);
-    try { owner = createRelayClient({ ...team, relayId, baseUrl: connection.baseUrl, screenshot: connection.screenshot, context: context.current }); }
+    try {
+      if (connection.replay && !recorder.current) throw new Error('Could not create the replay recorder. Check the native build.');
+      owner = createRelayClient({ ...team, relayId, baseUrl: connection.baseUrl, screenshot: connection.screenshot, context: context.current,
+        ...(recorder.current ? { replay: recorder.current } : {}) });
+    }
     catch (error) { client.current = null; setStatus(`Configuration error: ${String(error)}`); return; }
     client.current = owner; setReady(true); setStatus('Ready');
     return () => {
-      owner.destroy(); for (const peer of temporaryClients.current) peer.destroy(); temporaryClients.current.clear();
+      owner.destroy(); for (const peer of temporaryClients.current.values()) peer.destroy(); temporaryClients.current.clear();
       for (const controller of controllers.current) controller.abort(); controllers.current.clear();
       if (client.current === owner) client.current = null;
     };
@@ -72,9 +86,15 @@ export default function App() {
   const circular = () => { const value: Record<string, unknown> = { screen: 'Checkout', password: 'synthetic-secret' }; value.self = value; return value; };
   const sendToTwoRelays = async () => {
     const owner = client.current; if (!owner) return;
-    const peers = ['contact', 'diagnostic'].map(relayId => createRelayClient({ ...team, relayId, baseUrl: connection.baseUrl,
-      screenshot: connection.screenshot, context: context.current }));
-    for (const peer of peers) temporaryClients.current.add(peer);
+    const peers = ['contact', 'diagnostic'].map(relayId => {
+      let peer = temporaryClients.current.get(relayId);
+      if (!peer) {
+        peer = createRelayClient({ ...team, relayId, baseUrl: connection.baseUrl, screenshot: connection.screenshot,
+          context: context.current, ...(recorder.current ? { replay: recorder.current } : {}) });
+        temporaryClients.current.set(relayId, peer);
+      }
+      return peer;
+    });
     const controller = new AbortController(); controllers.current.add(controller);
     retry.current = null; setCanRetry(false); setStatus('Sending to contact and diagnostic…');
     try {
@@ -85,7 +105,7 @@ export default function App() {
     } catch (error) {
       if (client.current === owner) setStatus(error instanceof RelaySendError ? `Error [${error.code}]: ${error.message} Submission: ${error.submissionId}` : String(error));
     } finally {
-      for (const peer of peers) { peer.destroy(); temporaryClients.current.delete(peer); }
+      // Owners survive the receipt so background replay can finish. Cleanup retires them.
       controllers.current.delete(controller);
     }
   };
@@ -104,15 +124,25 @@ export default function App() {
     <Text testID="test.status" selectable accessibilityLiveRegion="polite" style={styles.status}>{status}</Text>
     <Text>Test server URL</Text>
     <TextInput accessibilityLabel="Test server URL" style={styles.input} value={baseUrl} onChangeText={setBaseUrl} autoCapitalize="none" autoCorrect={false} />
-    <View style={styles.row}><Text>Allow screenshots in this client</Text><Switch testID="test.hostScreenshot" accessibilityLabel="Allow screenshots in this client" value={hostCapture} onValueChange={setHostCapture} /></View>
-    <Button title="Apply connection" onPress={() => setConnection({ baseUrl: baseUrl.trim(), screenshot: hostCapture, revision: connection.revision + 1 })} />
+    <View style={styles.row}><Text>Allow screenshot or replay media</Text><Switch testID="test.hostScreenshot" accessibilityLabel="Allow screenshot or replay media" value={hostCapture} onValueChange={setHostCapture} /></View>
+    <View style={styles.row}><Text>Record local replay (last 10 seconds)</Text><Switch testID="test.replay" accessibilityLabel="Record local replay" value={replayEnabled} onValueChange={setReplayEnabled} /></View>
+    <Text>Replay FPS: auto (1–5) or a fixed number from 1 to 10</Text>
+    <TextInput testID="test.replayFPS" accessibilityLabel="Replay FPS" style={styles.input} value={replayFPS} onChangeText={setReplayFPS} autoCapitalize="none" autoCorrect={false} />
+    <Button title="Apply connection" onPress={() => {
+      const fps = replayFPS.trim() === 'auto' ? 'auto' : Number(replayFPS);
+      if (fps !== 'auto' && (!Number.isInteger(fps) || fps < 1 || fps > 10)) { setStatus('Use auto or a whole FPS from 1 to 10.'); return; }
+      setConnection({ baseUrl: baseUrl.trim(), screenshot: hostCapture, replay: replayEnabled, fps, revision: connection.revision + 1 });
+    }} />
+    <Button id="test.clearReplay" title="Clear replay history" onPress={() => { recorder.current?.clear(); setStatus('Replay history cleared.'); }} />
+    <Button id="test.destroyReplay" title="Destroy replay recorder" onPress={() => { recorder.current?.destroy(); setStatus('Recorder destroyed. Data still sends; Apply connection creates a new recorder.'); }} />
+    <Text>Replay replaces PNG capture, has no audio or gestures, and stays local until Send. Replay video uploads after the event receipt; read server submissions for completion or omission.</Text>
     <Text>Relay ID</Text>
     <TextInput testID="test.relay" accessibilityLabel="Relay ID" style={styles.input} value={relayId} onChangeText={setRelayId} autoCapitalize="none" autoCorrect={false} />
     <View style={styles.choices}>{relays.map(id => <Button key={id} title={id} onPress={() => setRelayId(id)} />)}</View>
     <Text accessibilityRole="header" style={styles.heading}>My own form</Text>
     <TextInput testID="test.message" accessibilityLabel="Message" style={styles.input} multiline value={message} onChangeText={setMessage} />
     <TextInput accessibilityLabel="Email" style={styles.input} value={email} onChangeText={setEmail} autoCapitalize="none" keyboardType="email-address" />
-    <View style={styles.row}><Text>Skip screenshot for this send</Text><Switch testID="test.screenshot" accessibilityLabel="Skip screenshot for this send" value={skipScreenshot} onValueChange={setSkipScreenshot} /></View>
+    <View style={styles.row}><Text>Skip screenshot or replay for this send</Text><Switch testID="test.screenshot" accessibilityLabel="Skip screenshot or replay for this send" value={skipScreenshot} onValueChange={setSkipScreenshot} /></View>
     <View style={styles.row}><Text>Replace context for this send</Text><Switch accessibilityLabel="Replace context for this send" value={overrideContext} onValueChange={setOverrideContext} /></View>
     <Button id="test.send" title="Send form data" disabled={!ready} onPress={() => { void submit(custom()); }} />
     <Button id="test.diagnostic" title="Send an error" disabled={!ready} onPress={() => { void submit(Object.assign(new Error('Synthetic checkout error', { cause: new Error('Synthetic cause') }), { code: 'DEMO' })); }} />
@@ -131,7 +161,7 @@ export default function App() {
     <Button id="test.context" title="Replace context" disabled={!ready} onPress={() => { context.current = { userId: 'synthetic-user' }; client.current?.setContext(context.current); setStatus('Context replaced'); }} />
     <Button title="Reject invalid context" disabled={!ready} onPress={() => { try { client.current?.setContext({ invalid: NaN }); setStatus("Unexpected context acceptance"); } catch { setStatus("Invalid context rejected"); } }} />
     <Button title="Clear context" disabled={!ready} onPress={() => { context.current = {}; client.current?.clearContext(); setStatus('Context cleared'); }} />
-    <Button id="test.destroy" title="Destroy client" onPress={() => { client.current?.destroy(); for (const peer of temporaryClients.current) peer.destroy(); temporaryClients.current.clear(); client.current = null; retry.current = null; setCanRetry(false); setReady(false); setStatus('Destroyed. Apply connection to create another client.'); }} />
+    <Button id="test.destroy" title="Destroy client" onPress={() => { client.current?.destroy(); for (const peer of temporaryClients.current.values()) peer.destroy(); temporaryClients.current.clear(); client.current = null; retry.current = null; setCanRetry(false); setReady(false); setStatus('Destroyed. Apply connection to create another client.'); }} />
     <Button title="Read server submissions" onPress={() => { void readSubmissions(); }} />
     <Text testID="test.report" selectable style={styles.report}>{last}</Text>
   </ScrollView></View>;

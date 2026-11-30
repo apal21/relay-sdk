@@ -1,5 +1,6 @@
 import UIKit
 import RelaySDK
+import RelayReplay
 
 @main
 final class AppDelegate: UIResponder, UIApplicationDelegate {
@@ -20,6 +21,9 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 @MainActor
 final class RelayDemoController: UIViewController, UITextFieldDelegate {
     private var client: RelayClient?
+    private var recorder: RelayReplayRecorder?
+    private let replayEnabled = UISwitch()
+    private let replayFPS = UISegmentedControl(items: ["Auto", "1", "5", "10"])
     private var task: Task<Void, Never>?
     private var generation = UUID()
     private var retry: (baseURL: String, relayID: String, data: Any, options: RelaySendOptions)?
@@ -52,7 +56,11 @@ final class RelayDemoController: UIViewController, UITextFieldDelegate {
         label("JSON data")
         input.text = "{\"message\":\"Hello from iOS\",\"count\":2}"; input.font = .preferredFont(forTextStyle: .body); input.adjustsFontForContentSizeCategory = true; input.layer.borderWidth = 1; input.layer.borderColor = UIColor.separator.cgColor
         input.accessibilityIdentifier = "test.data"; input.heightAnchor.constraint(equalToConstant: 100).isActive = true; stack.addArrangedSubview(input)
-        label("Allow screenshot"); screenshot.isOn = true; screenshot.accessibilityIdentifier = "test.screenshot"; stack.addArrangedSubview(screenshot)
+        label("Enable video replay, then Connect"); replayEnabled.accessibilityIdentifier = "test.replay"; stack.addArrangedSubview(replayEnabled)
+        replayFPS.selectedSegmentIndex = 0; replayFPS.accessibilityIdentifier = "test.fps"; stack.addArrangedSubview(replayFPS)
+        button("Clear replay history", "test.replay.clear") { [weak self] in self?.recorder?.clear() }
+        button("Destroy recorder", "test.replay.destroy") { [weak self] in self?.recorder?.destroy() }
+        label("Allow screenshot or replay"); screenshot.isOn = true; screenshot.accessibilityIdentifier = "test.screenshot"; stack.addArrangedSubview(screenshot)
         label("Include sample custom context"); context.isOn = true; context.accessibilityIdentifier = "test.context"; stack.addArrangedSubview(context)
         button("Send JSON", "test.send") { [weak self] in self?.sendJSON() }
         button("Send error", "test.error") { [weak self] in self?.sendError() }
@@ -60,17 +68,18 @@ final class RelayDemoController: UIViewController, UITextFieldDelegate {
         button("Send form with files", "test.form") { [weak self] in self?.sendForm() }
         button("Retry last submission", "test.retry") { [weak self] in self?.retryLast() }
         button("Cancel", "test.cancel") { [weak self] in self?.task?.cancel() }
-        button("Destroy client", "test.destroy") { [weak self] in self?.generation = UUID(); self?.task?.cancel(); self?.task = nil; self?.client?.destroy(); self?.retry = nil; self?.status.text = "Destroyed. Connect to create a new client." }
+        button("Destroy client", "test.destroy") { [weak self] in self?.generation = UUID(); self?.task?.cancel(); self?.task = nil; self?.client?.destroy(); self?.recorder?.destroy(); self?.recorder = nil; self?.retry = nil; self?.status.text = "Destroyed. Connect to create a new client." }
         status.numberOfLines = 0; status.font = .preferredFont(forTextStyle: .body); status.adjustsFontForContentSizeCategory = true; status.accessibilityIdentifier = "test.status"; stack.addArrangedSubview(status)
         connect()
     }
     func textFieldShouldReturn(_ textField: UITextField) -> Bool { textField.resignFirstResponder(); return true }
 
     private func connect() {
-        view.endEditing(true); generation = UUID(); task?.cancel(); task = nil; client?.destroy(); client = nil; connection = nil; retry = nil
+        view.endEditing(true); generation = UUID(); task?.cancel(); task = nil; client?.destroy(); client = nil; recorder?.destroy(); recorder = nil; connection = nil; retry = nil
         do {
             guard let url = URL(string: baseURL.text ?? "") else { throw NSError(domain: "Invalid URL", code: 1) }
-            client = RelayClient(configuration: try .init(teamID: "YOUR_TEAM_ID", relayID: relayID.text ?? "", publishableKey: "YOUR_PUBLISHABLE_KEY", baseURL: url))
+            if replayEnabled.isOn { recorder = RelayReplayRecorder(fps: [nil, 1, 5, 10][replayFPS.selectedSegmentIndex]); recorder?.setWindow(view.window) }
+            client = RelayClient(configuration: try .init(teamID: "YOUR_TEAM_ID", relayID: relayID.text ?? "", publishableKey: "YOUR_PUBLISHABLE_KEY", baseURL: url), replay: recorder)
             connection = (baseURL.text ?? "", relayID.text ?? ""); status.text = "Ready"
         } catch { status.text = error.localizedDescription }
     }

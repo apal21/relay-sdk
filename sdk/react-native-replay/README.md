@@ -1,0 +1,109 @@
+# Relay replay for React Native
+
+Optional video history for `@feedbackrelay/react-native`. The addon records up to the previous ten seconds of your app window, freezes that history when you call `send`, and uploads an MP4 after the event is accepted. Startup, keyframe eviction and resource limits can make a clip shorter. It adds no UI, audio, gestures or automatic error handlers.
+
+The core SDK works without this package. It does not include the recorder or video encoder.
+
+## 1. Install and rebuild
+
+Use React Native `>=0.86.3 <0.87`, New Architecture and compatible React `^19.2.3`. Minimums are iOS 15.1 and Android API 24. Android recording needs API 26; older versions omit video while event delivery continues. RN 0.86.3 iOS tooling requires Xcode 16.1+. Hosts can require higher OS versions. Expo requires a native development/production build; Expo Go and Legacy Architecture are unsupported. Native bindings support only iOS/Android; React Native Windows/macOS are unsupported. Browser targets use the independent web SDK replay entry.
+
+Use Node.js 26/npm for this checkout's build tools. From a complete repository checkout, pack the core first, then this addon:
+
+```sh
+cd "/path/to/relay-sdk/sdk/react-native"
+npm ci
+npm pack
+cd "/path/to/relay-sdk/sdk/react-native-replay"
+npm ci
+npm pack
+```
+
+Install both archives in your app:
+
+```sh
+npm install "/path/to/feedbackrelay-react-native-0.1.0.tgz" "/path/to/feedbackrelay-react-native-replay-0.1.0.tgz"
+```
+
+Install pods/rebuild using your host's normal native workflow. Expo can use `npx expo run:ios` or `npx expo run:android`. JavaScript reload alone cannot install the module. The archive includes its canonical recorder sources and privacy resources; do not install separate Swift/Kotlin replay packages in the same app.
+
+## 2. Attach a recorder
+
+For iOS, your host must obtain explicit consent and provide a recording indication as required by [Apple guideline 2.5.14](https://developer.apple.com/app-store/review/guidelines/#software-requirements). The SDK supplies neither consent UI nor an indicator. Attach an enabled replay client only after your app has handled those requirements.
+
+```ts
+import { createRelayClient } from '@feedbackrelay/react-native';
+import { createReplayRecorder } from '@feedbackrelay/react-native-replay';
+
+const recorder = createReplayRecorder({ fps: 'auto' });
+const relay = createRelayClient({
+  appId: 'com.example.app',
+  teamId: 'your-team-id',
+  relayId: 'your-relay-id',
+  publishableKey: 'your-publishable-key',
+  replay: recorder,
+});
+
+function sendMessage(message: string): void {
+  void relay.send({ message });
+}
+```
+
+Call `sendMessage(message)` from your existing Submit/error action; creating the owner should not send a report. Keep both objects in an app owner or React ref. A recorder starts only when attached to an enabled, foreground app client. Share it across clients only when their backend URL, team and app ID match. Each client still has its own relay ID and key. There are no settings GET requests.
+
+Reuse one recorder object. Extra recorder instances omit capture while another owns it. Destroying the owner releases that guard after its active media job settles.
+
+`fps` defaults to automatic: it starts at 1 and adapts within 1–5 based on available resources. An integer 1–10 selects a fixed rate. Invalid values fall back to automatic. History is always ten seconds; there is no duration option.
+
+With `replay` configured, the core never captures PNG, even when video is unavailable. Client/per-send `screenshot: false` prohibits video too. A globally disabled-only client does not start recording.
+
+## 3. Understand completion and retry
+
+`await relay.send(data)` waits for the event receipt, not video export/upload. Catch the normal event failure as described in the core guide. Ignored event promises are internally handled. Video work is best effort and never changes a successful receipt or shows SDK UI.
+
+A frozen lease lasts at most 60 seconds. Ordinary event/upload failure retains its original history/artifact for an explicit same-client, same-ID retry within that window. The addon never retries automatically. A retry without surviving history reports an omission; it does not record a different moment. Turning capture off on a retry prevents use of an earlier retained clip.
+
+The addon runs one media job at a time, with a 30-second job budget and at most four leases. Cancellation holds file ownership until a running read/export settles. No media bytes or base64 are read into JavaScript; networking uploads a private native file URI.
+
+## 4. Stop or clear recording
+
+```ts
+// On logout or another user identity boundary:
+// Cancel old-user sends and remove saved retries first.
+recorder.clear();
+relay.clearContext();
+
+// When permanently removing one client:
+relay.destroy();
+// When permanently removing the shared recorder:
+recorder.destroy();
+```
+
+Context changes do not clear video. `clear()` discards history and outstanding clips but leaves attached clients able to record new history. `destroy()` is terminal. Destroying one client detaches only that client's work; other clients sharing the recorder continue.
+
+## Capture and privacy
+
+Only the app's own window is recorded. Backgrounding, unavailable/protected content, unsupported codecs and resource pressure can omit video. Android protected windows are respected. The addon does not request screen-sharing, microphone or storage permissions and records no audio.
+
+Visible app content may contain personal information. Native video is not automatically redacted. Enable it only where your app intends to share that content. No history is persisted as an ongoing recording; private MP4 files exist only for active leases and are removed on completion, expiry or cleanup. System codecs use temporary memory in addition to retained compressed media; peak RAM and CPU overhead have not been benchmarked.
+
+Clips use H.264 in MP4, even dimensions up to 720 pixels per edge and at most 2 MiB. The recorder bounds compressed history/lease reservations at 8 MiB. The iOS privacy manifest documents relative timing access; all capture/muxing uses platform frameworks, with no third-party video library.
+
+## Service requests
+
+After the event receipt, the addon sends `POST /v1/sdk/teams/{teamId}/relays/{relayId}/replays` with `X-Relay-Key`, `protocolVersion:1`, the original `submissionId` and either video metadata or an omission reason. A pending response supplies a binary upload ticket. The addon uploads multipart `video/mp4` without the key on the storage request, then sends `{}` to `/replays/{id}/complete`.
+
+The backend validates file length, dimensions and timing. Video failures stay separate from event acceptance. See the shared [service contract](https://github.com/apal21/relay-sdk/blob/main/sdk/CONTRACT.md).
+
+After a receipt, cancelling the completed send does not stop its separate media job. Destroy that client to cancel its media, or clear the recorder to discard all retained history and media.
+
+## Development checks
+
+```sh
+npm run build
+npm test
+npm run codegen
+npm pack
+```
+
+Run native consumer checks one platform at a time, installing both packed archives without sibling source folders. Verify actual MP4 upload, protected/background omission, retry expiry, cancellation, file cleanup and runtime reload. Codegen alone does not test a recorder on a device. Licensing remains `UNLICENSED`; no open-source license has been selected. These commands do not publish the package.

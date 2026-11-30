@@ -1,8 +1,8 @@
 import { cloneContext, prepareData, type PreparedData } from './data';
-import { deliver, httpURL, loadSettings, TransportError, type Envelope, type Snapshot } from './delivery';
+import { deliver, httpURL, TransportError, type Envelope, type Snapshot } from './delivery';
 import { RelaySendError } from './errors';
 import { utf8ByteSize } from './payload';
-import type { RelayClient, RelayConfiguration, RelayContext, RelayErrorCode, RelayReceipt, RelaySendOptions } from './types';
+import type { RelayClient, RelayConfiguration, RelayContext, RelayErrorCode, RelayReceipt, RelayReplayAttachment, RelayReplayLease, RelaySendOptions, UploadLimits } from './types';
 
 export interface NativeBridge {
   createId(): string;
@@ -43,19 +43,39 @@ export function createClient(native: NativeBridge | null, configuration: RelayCo
   if (typeof screenshotsAllowed !== 'boolean') throw new TypeError('screenshot must be boolean.');
   const suppliedContext = configuration.context;
   let context: RelayContext = suppliedContext === undefined ? {} : cloneContext(suppliedContext);
+  const suppliedLimits = configuration.uploadLimits;
+  let uploadLimits: UploadLimits = { maxFiles: 10, maxFileBytes: 3 * 1024 * 1024, maxTotalFileBytes: 3 * 1024 * 1024 };
+  if (suppliedLimits !== undefined) {
+    if (!suppliedLimits || typeof suppliedLimits !== 'object') throw new TypeError('uploadLimits must be an object.');
+    uploadLimits = { maxFiles: suppliedLimits.maxFiles, maxFileBytes: suppliedLimits.maxFileBytes, maxTotalFileBytes: suppliedLimits.maxTotalFileBytes };
+    if (Object.values(uploadLimits).some(value => !Number.isSafeInteger(value) || value < 0)) throw new TypeError('uploadLimits requires nonnegative safe integers for maxFiles, maxFileBytes and maxTotalFileBytes.');
+  }
+  const replay = configuration.replay;
+  if (replay !== undefined && (!replay || typeof replay.attach !== 'function')) throw new TypeError('replay must be a Relay replay recorder.');
+  let replayAttachment: RelayReplayAttachment | undefined;
+  try { replayAttachment = replay?.attach({ baseUrl, teamId, relayId, appId, publishableKey: key, enabled: screenshotsAllowed }); }
+  catch { /* Optional media must not prevent event delivery. */ }
   let destroyed = false;
   const active = new Map<string, AbortController>();
   const release = (operationId: string) => {
     try { void native.release(operationId).catch(() => {}); } catch { /* Runtime invalidation owns native cleanup. */ }
   };
 
-  async function send(input: unknown, options: RelaySendOptions = {}): Promise<RelayReceipt> {
+  async function performSend(input: unknown, options: RelaySendOptions = {}): Promise<RelayReceipt> {
     const invokedAt = new Date().toISOString();
-    let submissionId = native!.createId();
+    let submissionId: string;
+    try { submissionId = native!.createId(); }
+    catch (error) {
+      let providedId: unknown;
+      try { providedId = options?.submissionId; } catch { /* Keep the original bridge failure. */ }
+      if (typeof providedId === 'string' && uuid.test(providedId)) throw new RelaySendError('delivery', providedId, 'Could not start Relay submission. Retry when the native module is available.');
+      throw error;
+    }
     const fail = (code: RelayErrorCode, message: string): never => { throw new RelaySendError(code, submissionId, message); };
     let signal: AbortSignal | undefined;
     let localContext: RelayContext;
     let screenshot: boolean;
+    let isRetry = false;
     let wasAborted = false;
     try {
       if (arguments.length > 2 || !options || typeof options !== 'object') throw new TypeError();
@@ -65,6 +85,7 @@ export function createClient(native: NativeBridge | null, configuration: RelayCo
       if (providedId !== undefined) {
         if (typeof providedId !== 'string' || !uuid.test(providedId)) throw new TypeError();
         submissionId = providedId;
+        isRetry = true;
       }
       signal = options.signal;
       if (signal !== undefined) {
@@ -80,10 +101,13 @@ export function createClient(native: NativeBridge | null, configuration: RelayCo
     if (destroyed) return fail('destroyed', 'Relay client has been destroyed.');
     if (wasAborted) return fail('cancelled', 'Relay submission was cancelled.');
     if (active.size >= 4) return fail('busy', 'Four Relay submissions are already in progress. Try again after one finishes.');
-    const operationId = native!.createId();
+    let operationId: string;
+    try { operationId = native!.createId(); }
+    catch { return fail('delivery', 'Could not start Relay submission. Retry with the same submissionId.'); }
     const controller = new AbortController();
     active.set(operationId, controller);
-    const abort = () => { controller.abort(); release(operationId); };
+    let replayLease: RelayReplayLease | undefined;
+    const abort = () => { try { controller.abort(); } catch { /* Still release native resources. */ } try { replayLease?.cancel(); } catch {} release(operationId); };
     let nativeStarted = false;
     const check = () => {
       if (controller.signal.aborted) fail('cancelled', 'Relay submission was cancelled.');
@@ -94,6 +118,8 @@ export function createClient(native: NativeBridge | null, configuration: RelayCo
         signal?.addEventListener('abort', abort, { once: true });
         if (signal?.aborted) abort();
       } catch { return fail('invalid-options', 'signal must support abort listeners.'); }
+      check();
+      try { replayLease = replayAttachment?.freeze(submissionId, isRetry, screenshotsAllowed && screenshot); } catch { /* Replay is best effort. */ }
       let prepared: PreparedData;
       try { prepared = prepareData(input); }
       catch (error) { return fail('invalid-data', error instanceof TypeError ? error.message : 'Could not prepare Relay data.'); }
@@ -106,11 +132,8 @@ export function createClient(native: NativeBridge | null, configuration: RelayCo
         if (collected.app?.id === appId && collected.device && typeof collected.device === 'object' && !Array.isArray(collected.device)) snapshot = { app: collected.app, device: collected.device };
       } catch { /* Diagnostics are best effort; supplied data can still be sent. */ }
       check();
-      const settings = await loadSettings(endpoint, key, controller.signal);
-      check();
-      if (!settings.enabled) return fail('disabled', 'This relay is disabled by the service.');
       if (attachmentURIs.length) {
-        const limits = settings.uploadLimits;
+        const limits = uploadLimits;
         if (!limits.maxFiles || !limits.maxFileBytes || !limits.maxTotalFileBytes) return fail('invalid-data', 'File uploads are disabled for this relay.');
         if (attachmentURIs.length > limits.maxFiles) return fail('invalid-data', 'The form contains more files than this relay allows.');
         let timer: ReturnType<typeof setTimeout> | undefined;
@@ -128,7 +151,7 @@ export function createClient(native: NativeBridge | null, configuration: RelayCo
         finally { clearTimeout(timer); }
         check();
       }
-      if (screenshotsAllowed && screenshot && settings.screenshotEnabled) {
+      if (!replay && screenshotsAllowed && screenshot) {
         let timer: ReturnType<typeof setTimeout> | undefined;
         try {
           const captured = await Promise.race([
@@ -148,21 +171,26 @@ export function createClient(native: NativeBridge | null, configuration: RelayCo
       if (utf8ByteSize(JSON.stringify(envelope)) > 128 * 1024) return fail('invalid-data', 'Combined Relay data, context and diagnostics exceed 128 KiB.');
       const receipt = await deliver(endpoint, key, envelope, snapshot.screenshot, controller.signal, prepared.parts);
       check();
+      try { replayLease?.accepted(receipt); } catch { /* The accepted event does not depend on replay delivery. */ }
       return receipt;
     } catch (error) {
+      if (controller.signal.aborted || destroyed || error instanceof RelaySendError && error.code === 'invalid-data') { try { replayLease?.cancel(); } catch {} }
       check();
       if (error instanceof RelaySendError) throw error;
       if (error instanceof TransportError) return fail(error.code, error.message);
       return fail('delivery', 'Could not submit to Relay. Retry with the same submissionId.');
     } finally {
       try { signal?.removeEventListener('abort', abort); } catch { /* A broken signal must not block native cleanup. */ }
-      try { if (nativeStarted) await native!.release(operationId); }
-      catch { /* Runtime invalidation owns native cleanup. */ }
-      finally { active.delete(operationId); }
+      if (nativeStarted) release(operationId);
+      active.delete(operationId);
     }
   }
   return {
-    send,
+    send(...args: Parameters<RelayClient['send']>) {
+      const pending = performSend(...args);
+      void pending.catch(() => {});
+      return pending;
+    },
     setContext(value) {
       if (destroyed) throw new Error('Relay client has been destroyed.');
       const snapshot = cloneContext(value);
@@ -173,7 +201,8 @@ export function createClient(native: NativeBridge | null, configuration: RelayCo
     destroy() {
       if (destroyed) return;
       destroyed = true; context = {};
-      for (const [id, controller] of active) { controller.abort(); release(id); }
+      try { replayAttachment?.detach(); } catch { /* Recorder cleanup cannot block client shutdown. */ }
+      for (const [id, controller] of active) { try { controller.abort(); } catch { /* Continue releasing other operations. */ } release(id); }
     },
   };
 }

@@ -11,6 +11,7 @@ import app.feedbackrelay.sdk.RelayOperation
 import app.feedbackrelay.sdk.RelayReceipt
 import app.feedbackrelay.sdk.RelaySendException
 import app.feedbackrelay.sdk.RelaySendOptions
+import app.feedbackrelay.replay.RelayReplayRecorder
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
@@ -26,6 +27,10 @@ class RelayTestApplication : Application() {
     var relayId = "contact"
         private set
     var secureWindow = false
+    var replayEnabled = false
+        private set
+    var replayFps: Int? = null
+        private set
     var status = "Ready to send synthetic data."
         private set
     var lastResultJson = "Send data, then read the test server's submissions."
@@ -51,35 +56,45 @@ class RelayTestApplication : Application() {
     private var sendNumber = 0
     private val handler = Handler(Looper.getMainLooper())
     private var observer: (() -> Unit)? = null
+    private var recorder: RelayReplayRecorder? = null
 
     override fun onCreate() {
         super.onCreate()
         connect(teamId, publishableKey, serverUrl)
     }
 
-    fun connect(team: String, key: String, baseUrl: String, selectedRelayId: String = relayId): Boolean {
+    fun connect(team: String, key: String, baseUrl: String, selectedRelayId: String = relayId,
+                enableReplay: Boolean = replayEnabled, fpsText: String? = null): Boolean {
+        var candidateRecorder: RelayReplayRecorder? = null
         return try {
             val nextTeam = team.trim()
             val nextKey = key.trim()
             val nextUrl = baseUrl.trim().trimEnd('/')
             val nextRelayId = selectedRelayId.trim()
             val initialContext = demoContext()
+            val nextFps = if (fpsText == null) replayFps else if (fpsText.trim() == "auto") null else fpsText.trim().toInt()
+            require(nextFps == null || nextFps in 1..10) { "Use auto or a whole FPS from 1 to 10." }
+            candidateRecorder = if (enableReplay) RelayReplayRecorder(this, fps = nextFps) else null
             val candidate = RelayClient(this, RelayConfiguration(
                 teamId = nextTeam,
                 relayId = nextRelayId,
                 publishableKey = nextKey,
                 baseUrl = nextUrl,
                 context = initialContext,
+                replay = candidateRecorder,
             ))
             generation++
             if (this::relay.isInitialized) relay.destroy()
+            recorder?.destroy(); recorder = candidateRecorder
             relay = candidate
+            replayEnabled = enableReplay; replayFps = nextFps
             storedContext = initialContext
             teamId = nextTeam; publishableKey = nextKey; serverUrl = nextUrl; relayId = nextRelayId
             activeOperation = null; pending = false; retry = null
-            updateStatus("Ready for relay $relayId.")
+            updateStatus(if (enableReplay) "Ready for relay $relayId. Replay keeps the last 10 seconds; move or scroll before sending." else "Ready for relay $relayId. Replay is off.")
             true
         } catch (error: Exception) {
+            candidateRecorder?.destroy()
             updateStatus(error.message ?: "Could not configure Relay.")
             false
         }
@@ -137,6 +152,14 @@ class RelayTestApplication : Application() {
         val operation = activeOperation
         if (operation == null) updateStatus("No send is waiting to be cancelled.")
         else operation.cancel()
+    }
+
+    fun clearReplay() { recorder?.clear(); updateStatus(if (recorder == null) "Replay is off." else "Replay history cleared.") }
+    fun destroyReplay() { recorder?.destroy(); updateStatus("Replay recorder destroyed. Data still sends; Apply connection creates a new recorder.") }
+    fun destroyClient() {
+        generation++; if (this::relay.isInitialized) relay.destroy()
+        activeOperation = null; pending = false; retry = null
+        updateStatus("Client destroyed. Apply connection to create another.")
     }
 
     private fun request(kind: Int, screenshotEnabled: Boolean, overrideContext: Boolean): Request {

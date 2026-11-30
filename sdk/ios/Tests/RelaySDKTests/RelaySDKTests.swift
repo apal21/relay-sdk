@@ -1,6 +1,8 @@
 import XCTest
+import AVFoundation
 import UIKit
 @testable import RelaySDK
+@testable import RelayReplay
 
 final class RelayDiagnosticTests: XCTestCase {
     func testScalarsAndNumberPrecision() throws {
@@ -247,19 +249,17 @@ final class RelayValidationTests: XCTestCase {
         XCTAssertEqual(try value.endpoint().absoluteString,
                        "https://api.feedbackrelay.app/v1/sdk/teams/team%20%2F%3F%23/relays/relay%20%2F%3F%23")
     }
-    func testUploadLimitsMustBeCompleteNonnegativeSafeIntegersWhenPresent() throws {
-        for invalid: Any in [NSNull(), [:], ["maxFiles": true, "maxFileBytes": 1, "maxTotalFileBytes": 1],
-                             ["maxFiles": 1, "maxFileBytes": -1, "maxTotalFileBytes": 1],
-                             ["maxFiles": 1, "maxFileBytes": 1.5, "maxTotalFileBytes": 2],
-                             ["maxFiles": 1, "maxFileBytes": 9_007_199_254_740_992, "maxTotalFileBytes": 2]] {
-            var config = settings(); config["uploadLimits"] = invalid
-            XCTAssertThrowsError(try JSONDecoder().decode(RelayRuntimeConfiguration.self, from: JSONSerialization.data(withJSONObject: config)))
+    func testLocalUploadLimitsValidateAndDefaultWithoutRemoteSettings() throws {
+        for limits in [RelayUploadLimits(maxFiles: -1), .init(maxFileBytes: -1), .init(maxTotalFileBytes: 9_007_199_254_740_992)] {
+            XCTAssertThrowsError(try RelayConfiguration(teamID: "team", relayID: "contact", publishableKey: "key", uploadLimits: limits))
         }
-        let config = try JSONDecoder().decode(RelayRuntimeConfiguration.self, from: JSONSerialization.data(withJSONObject: settings(uploadLimits: ["maxFiles": 0, "maxFileBytes": 0, "maxTotalFileBytes": 0])))
-        XCTAssertEqual(config.uploadLimits.maxFiles, 0)
+        let config = try RelayConfiguration(teamID: "team", relayID: "contact", publishableKey: "key")
+        XCTAssertEqual(config.uploadLimits.maxFiles, 10); XCTAssertEqual(config.uploadLimits.maxFileBytes, 3 * 1024 * 1024)
+        XCTAssertEqual(config.uploadLimits.maxTotalFileBytes, 3 * 1024 * 1024)
     }
     func testPrivacyManifestIsPackaged() throws {
-        let url = try XCTUnwrap(Bundle.module.url(forResource: "PrivacyInfo", withExtension: "xcprivacy"))
+        let bundleURL = try XCTUnwrap(Bundle.main.url(forResource: "RelaySDK_RelaySDK", withExtension: "bundle"))
+        let url = try XCTUnwrap(Bundle(url: bundleURL)?.url(forResource: "PrivacyInfo", withExtension: "xcprivacy"))
         let value = try XCTUnwrap(PropertyListSerialization.propertyList(from: Data(contentsOf: url), format: nil) as? [String: Any])
         XCTAssertEqual(value["NSPrivacyTracking"] as? Bool, false)
     }
@@ -273,29 +273,28 @@ final class RelayClientTests: XCTestCase {
         client?.destroy(); session?.invalidateAndCancel(); RelayURLProtocol.handler = nil; RelayURLProtocol.onStop = nil
         super.tearDown()
     }
-    private func makeClient(relayID: String = "contact", context: [String: JSONValue] = [:], screenshot: Bool = true) throws -> RelayClient {
+    private func makeClient(relayID: String = "contact", context: [String: JSONValue] = [:], screenshot: Bool = true, limits: RelayUploadLimits = .init(), replay: (any RelayReplayProvider)? = nil) throws -> RelayClient {
         let settings = URLSessionConfiguration.ephemeral; settings.protocolClasses = [RelayURLProtocol.self]
         session = URLSession(configuration: settings)
         let config = try RelayConfiguration(teamID: "team", relayID: relayID, publishableKey: "publishable", baseURL: URL(string: "https://relay.test")!,
-                                            appID: "example.ios", context: context, screenshotEnabled: screenshot)
-        client = RelayClient(configuration: config, session: session)
+                                            appID: "example.ios", context: context, screenshotEnabled: screenshot, uploadLimits: limits)
+        client = RelayClient(configuration: config, session: session, replay: replay)
         return client
     }
-    func testDataSendUsesFreshConfigurationRawDataAndReceiptWithoutUI() async throws {
+    func testDataSendUsesOnlyPostRawDataAndReceiptWithoutUI() async throws {
         let client = try makeClient(); var methods: [String] = []; var submissions: [[String: Any]] = []
         RelayURLProtocol.handler = { request, transport in
             methods.append(request.httpMethod ?? "GET")
             XCTAssertEqual(request.value(forHTTPHeaderField: "X-Relay-Key"), "publishable")
             XCTAssertEqual(request.url?.path, "/v1/sdk/teams/team/relays/contact")
-            if request.httpMethod == "GET" { transport.respond(200, json: settings()) }
-            else {
+
                 let body = requestJSON(request); submissions.append(body); transport.respond(200, json: receipt(body["submissionId"] as! String))
-            }
+
         }
         let input = JSONValue.object(["message": .string("Hello"), "password": .string("explicit data")])
         let first = try await client.send(data: input)
         _ = try await client.send(data: .null)
-        XCTAssertEqual(methods, ["GET", "POST", "GET", "POST"])
+        XCTAssertEqual(methods, ["POST", "POST"])
         XCTAssertEqual(submissions[0]["schemaVersion"] as? Int, 2); XCTAssertEqual(submissions[0]["kind"] as? String, "data")
         XCTAssertEqual((submissions[0]["data"] as? [String: Any])?["password"] as? String, "explicit data")
         XCTAssertNil(submissions[0]["screenshot"]); XCTAssertNil(submissions[0]["form"]); XCTAssertNil(submissions[0]["message"])
@@ -306,12 +305,11 @@ final class RelayClientTests: XCTestCase {
         let client = try makeClient(); let window = DiagnosticWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 640))
         window.diagnosticBounds = CGRect(x: 0, y: 0, width: CGFloat.nan, height: 640)
         RelayURLProtocol.handler = { request, transport in
-            if request.httpMethod == "GET" { transport.respond(200, json: settings()) }
-            else {
+
                 let body = requestJSON(request)
                 XCTAssertNil((body["device"] as? [String: Any])?["viewport"]); XCTAssertNil(body["screenshot"])
                 transport.respond(200, json: receipt(body["submissionId"] as! String))
-            }
+
         }
         _ = try await client.send(data: "Text survives unavailable diagnostics", from: window)
     }
@@ -319,8 +317,7 @@ final class RelayClientTests: XCTestCase {
         let client = try makeClient(relayID: "diagnostic"); var bodies: [[String: Any]] = []
         RelayURLProtocol.handler = { request, transport in
             XCTAssertEqual(request.url?.path, "/v1/sdk/teams/team/relays/diagnostic")
-            if request.httpMethod == "GET" { transport.respond(200, json: settings()) }
-            else { let body = requestJSON(request); bodies.append(body); transport.respond(200, json: receipt(body["submissionId"] as! String)) }
+             let body = requestJSON(request); bodies.append(body); transport.respond(200, json: receipt(body["submissionId"] as! String))
         }
         _ = try await client.send(data: NSError(domain: "Checkout", code: 42, userInfo: ["password": "private"]))
         let node = PayloadNode(); node.next = node; defer { node.next = nil }
@@ -335,11 +332,10 @@ final class RelayClientTests: XCTestCase {
         struct Stored { let screen = "Checkout"; let count = 2 }
         let client = try makeClient(); var bodies: [[String: Any]] = []
         RelayURLProtocol.handler = { request, transport in
-            if request.httpMethod == "GET" { transport.respond(200, json: settings()) }
-            else {
+
                 XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "application/json")
                 let body = requestJSON(request); bodies.append(body); transport.respond(200, json: receipt(body["submissionId"] as! String))
-            }
+
         }
         _ = try await client.send(data: ["password": "deliberate"])
         _ = try await client.send(data: Stored())
@@ -371,22 +367,17 @@ final class RelayClientTests: XCTestCase {
         XCTAssertEqual(bodies[7]["data"] as? String, "optional value")
         XCTAssertTrue(bodies[8]["data"] is NSNull)
     }
-    func testBackendUploadLimitsAreCheckedAfterGETBeforeAnyUpload() async throws {
-        let client = try makeClient(); var gets = 0
-        RelayURLProtocol.handler = { request, transport in
-            XCTAssertEqual(request.httpMethod, "GET"); gets += 1
-            transport.respond(200, json: settings(uploadLimits: ["maxFiles": 2, "maxFileBytes": 1, "maxTotalFileBytes": 1]))
-        }
+    func testLocalUploadLimitsAreCheckedBeforeAnyNetworkRequest() async throws {
+        let client = try makeClient(limits: .init(maxFiles: 2, maxFileBytes: 1, maxTotalFileBytes: 1))
+        RelayURLProtocol.handler = { _, _ in XCTFail("Oversized files cannot start networking") }
         var form = RelayFormData(); form.append("file", data: Data([1, 2]), filename: "tiny.bin")
-        do { _ = try await client.send(data: form); XCTFail("Expected backend file limit rejection") }
+        do { _ = try await client.send(data: form); XCTFail("Expected configured file limit rejection") }
         catch let error as RelaySendError { XCTAssertEqual(error.code, .invalidData); XCTAssertNotNil(error.submissionID) }
-        XCTAssertEqual(gets, 1)
     }
-    func testMissingUploadLimitsUseFallbackDefaultsForFilesAndTextForms() async throws {
+    func testDefaultLocalLimitsApplyToFilesAndTextForms() async throws {
         let client = try makeClient(); var posts = 0
         RelayURLProtocol.handler = { request, transport in
-            if request.httpMethod == "GET" { transport.respond(200, json: settings()) }
-            else { posts += 1; let body = requestMetadata(request); XCTAssertNil(body["data"]); transport.respond(200, json: receipt(body["submissionId"] as! String)) }
+             posts += 1; let body = requestMetadata(request); XCTAssertNil(body["data"]); transport.respond(200, json: receipt(body["submissionId"] as! String))
         }
         var file = RelayFormData(); file.append("file", data: Data([1]), filename: "tiny.bin")
         _ = try await client.send(data: file); XCTAssertEqual(posts, 1)
@@ -397,14 +388,13 @@ final class RelayClientTests: XCTestCase {
         var text = RelayFormData(); text.append("tag", value: "one")
         _ = try await client.send(data: text); XCTAssertEqual(posts, 2)
     }
-    func testBackendMayAllowFilesLargerThanThreeMiBAndBodiesLargerThanFourMiB() async throws {
-        let client = try makeClient(); let bytes = 4 * 1024 * 1024 + 128
+    func testLocalLimitsMayAllowFilesLargerThanThreeMiBAndBodiesLargerThanFourMiB() async throws {
+        let bytes = 4 * 1024 * 1024 + 128
+        let client = try makeClient(limits: .init(maxFiles: 1, maxFileBytes: bytes, maxTotalFileBytes: bytes))
         RelayURLProtocol.handler = { request, transport in
-            if request.httpMethod == "GET" { transport.respond(200, json: settings(uploadLimits: ["maxFiles": 1, "maxFileBytes": bytes, "maxTotalFileBytes": bytes])) }
-            else {
-                let bodyBytes = requestBody(request); XCTAssertGreaterThan(bodyBytes.count, 4 * 1024 * 1024)
-                let body = requestMetadata(request, body: bodyBytes); transport.respond(200, json: receipt(body["submissionId"] as! String))
-            }
+            XCTAssertEqual(request.httpMethod, "POST")
+            let bodyBytes = requestBody(request); XCTAssertGreaterThan(bodyBytes.count, 4 * 1024 * 1024)
+            let body = requestMetadata(request, body: bodyBytes); transport.respond(200, json: receipt(body["submissionId"] as! String))
         }
         var form = RelayFormData(); form.append("file", data: Data(repeating: 42, count: bytes), filename: "large.bin")
         _ = try await client.send(data: form)
@@ -424,25 +414,26 @@ final class RelayClientTests: XCTestCase {
             XCTFail("Combined data/context/diagnostics must fit 128 KiB")
         } catch let error as RelaySendError { XCTAssertEqual(error.code, .invalidData) }
     }
-    func testDisabledAndInvalidConfigurationNeverPost() async throws {
+    func testNoSettingsEndpointIsRequested() async throws {
         let client = try makeClient()
-        for config in [settings(enabled: false), ["schemaVersion": 1, "enabled": true, "screenshotEnabled": true], ["schemaVersion": 2, "enabled": true]] {
-            RelayURLProtocol.handler = { request, transport in XCTAssertEqual(request.httpMethod, "GET"); transport.respond(200, json: config) }
-            do { _ = try await client.send(data: .null); XCTFail("Expected config failure") }
-            catch let error as RelaySendError { XCTAssertTrue([RelaySendError.Code.disabled, .configuration].contains(error.code)) }
+        RelayURLProtocol.handler = { request, transport in
+            XCTAssertEqual(request.httpMethod, "POST")
+            let body = requestJSON(request); transport.respond(200, json: receipt(body["submissionId"] as! String))
         }
+        _ = try await client.send(data: .null)
     }
     func testContextIsCopiedBeforeAwaitAndPerSendContextReplacesIt() async throws {
-        let client = try makeClient(context: ["initial": .bool(true)]); let waiting = expectation(description: "configuration waiting")
+        let client = try makeClient(context: ["initial": .bool(true)]); let waiting = expectation(description: "submission waiting")
         var held: RelayURLProtocol?; var bodies: [[String: Any]] = []
         RelayURLProtocol.handler = { request, transport in
-            if request.httpMethod == "GET", held == nil { held = transport; waiting.fulfill() }
-            else if request.httpMethod == "GET" { transport.respond(200, json: settings()) }
-            else { let body = requestJSON(request); bodies.append(body); transport.respond(200, json: receipt(body["submissionId"] as! String)) }
+            XCTAssertEqual(request.httpMethod, "POST")
+            let body = requestJSON(request); bodies.append(body)
+            if held == nil { held = transport; waiting.fulfill() }
+            else { transport.respond(200, json: receipt(body["submissionId"] as! String)) }
         }
         let task = Task { try await client.send(data: .null) }
         await fulfillment(of: [waiting], timeout: 2)
-        try client.setContext(["later": .bool(true)]); held?.respond(200, json: settings())
+        try client.setContext(["later": .bool(true)]); held?.respond(200, json: receipt(bodies[0]["submissionId"] as! String))
         _ = try await task.value
         _ = try await client.send(data: .null, options: .init(context: ["only": .bool(true)]))
         client.clearContext(); _ = try await client.send(data: .null)
@@ -458,8 +449,7 @@ final class RelayClientTests: XCTestCase {
             try! client.setContext(["userId": .string("different-user")])
         }
         RelayURLProtocol.handler = { request, transport in
-            if request.httpMethod == "GET" { transport.respond(200, json: settings()) }
-            else { body = requestJSON(request); transport.respond(200, json: receipt(body["submissionId"] as! String)) }
+             body = requestJSON(request); transport.respond(200, json: receipt(body["submissionId"] as! String))
         }
         _ = try await client.send(data: error)
         XCTAssertNotNil(formattedAt)
@@ -470,9 +460,8 @@ final class RelayClientTests: XCTestCase {
     func testFailureReturnsRetryIDAndExplicitRetryKeepsIt() async throws {
         let client = try makeClient(); let id = UUID().uuidString.lowercased(); var posts = 0
         RelayURLProtocol.handler = { request, transport in
-            if request.httpMethod == "GET" { transport.respond(200, json: settings()) }
-            else { posts += 1; let body = requestJSON(request); XCTAssertEqual(body["submissionId"] as? String, id)
-                transport.respond(posts == 1 ? 503 : 200, json: posts == 1 ? [:] : receipt(id)) }
+             posts += 1; let body = requestJSON(request); XCTAssertEqual(body["submissionId"] as? String, id)
+                transport.respond(posts == 1 ? 503 : 200, json: posts == 1 ? [:] : receipt(id))
         }
         do { _ = try await client.send(data: .null, options: .init(submissionID: id)); XCTFail("Expected failure") }
         catch let error as RelaySendError { XCTAssertEqual(error.code, .delivery); XCTAssertEqual(error.submissionID, id) }
@@ -507,6 +496,63 @@ final class RelayClientTests: XCTestCase {
         let task = Task { try await client.send(data: .null) }; task.cancel()
         do { _ = try await task.value; XCTFail("Expected cancellation") } catch let error as RelaySendError { XCTAssertEqual(error.code, .cancelled) }
     }
+    func testReplayFreezesBeforeNormalizationAndOnlyStartsAfterReceipt() async throws {
+        let provider = ReplayProviderStub()
+        let client = try makeClient(replay: provider)
+        var formatted = false
+        RelayURLProtocol.handler = { request, transport in
+            XCTAssertEqual(request.httpMethod, "POST")
+            XCTAssertEqual(provider.lease.accepts, 0)
+            let body = requestJSON(request); XCTAssertNil(body["screenshot"])
+            transport.respond(200, json: receipt(body["submissionId"] as! String))
+        }
+        let error = CallbackError { formatted = true; XCTAssertEqual(provider.freezes.count, 1) }
+        let result = try await client.send(data: error)
+        XCTAssertTrue(formatted); XCTAssertEqual(provider.freezes.first?.0, result.submissionID)
+        XCTAssertEqual(provider.lease.accepts, 1); XCTAssertEqual(provider.lease.cancels, 0)
+        client.destroy(); XCTAssertTrue(provider.detached)
+    }
+    func testExplicitTaskCancellationDiscardsNativeLeaseWhileDeliveryFailureKeepsIt() async throws {
+        let recorder = RelayReplayRecorder(); defer { recorder.destroy() }
+        let native = try XCTUnwrap(Mirror(reflecting: recorder).children.first { $0.label == "native" }?.value as? RelayVideoRecorder)
+        func leaseCount() -> Int { Mirror(reflecting: native).children.first { $0.label == "leases" }.map { Mirror(reflecting: $0.value).children.count } ?? 0 }
+        let client = try makeClient(replay: recorder)
+        RelayURLProtocol.handler = { _, transport in transport.respond(503) }
+        do { _ = try await client.send(data: .null); XCTFail("Expected delivery failure") } catch {}
+        XCTAssertEqual(leaseCount(), 1)
+        let started = expectation(description: "cancellable event request")
+        RelayURLProtocol.handler = { _, _ in started.fulfill() }
+        let task = Task { try await client.send(data: .null) }
+        await fulfillment(of: [started], timeout: 2)
+        XCTAssertEqual(leaseCount(), 2)
+        task.cancel()
+        do { _ = try await task.value; XCTFail("Expected cancellation") }
+        catch let error as RelaySendError { XCTAssertEqual(error.code, .cancelled) }
+        XCTAssertEqual(leaseCount(), 1)
+    }
+    func testReplayFailureRetainsLeaseAndRetryKeepsOriginalIDAndPrivacyRestriction() async throws {
+        let provider = ReplayProviderStub(); let client = try makeClient(screenshot: false, replay: provider)
+        let id = UUID().uuidString.lowercased()
+        RelayURLProtocol.handler = { _, transport in transport.respond(503) }
+        do { _ = try await client.send(data: .null, options: .init(submissionID: id, screenshotEnabled: true)); XCTFail("Expected failure") } catch {}
+        XCTAssertEqual(provider.freezes.first?.0, id); XCTAssertEqual(provider.freezes.first?.1, true)
+        XCTAssertEqual(provider.freezes.first?.2, false); XCTAssertEqual(provider.lease.cancels, 0); XCTAssertEqual(provider.lease.accepts, 0)
+    }
+}
+@MainActor
+private final class ReplayProviderStub: RelayReplayProvider, RelayReplayAttachment {
+    var freezes: [(String, Bool, Bool)] = []
+    var detached = false
+    let lease = ReplayLeaseStub()
+    func attach(destination: RelayReplayDestination) -> (any RelayReplayAttachment)? { self }
+    func freeze(submissionID: String, isRetry: Bool, allowed: Bool, window: UIWindow?) -> any RelayReplayLease { freezes.append((submissionID, isRetry, allowed)); return lease }
+    func detach() { detached = true }
+}
+@MainActor
+private final class ReplayLeaseStub: RelayReplayLease {
+    var accepts = 0, cancels = 0
+    func accepted() { accepts += 1 }
+    func cancel() { cancels += 1 }
 }
 @MainActor
 final class RelayDeliveryTests: XCTestCase {
@@ -530,7 +576,7 @@ final class RelayDeliveryTests: XCTestCase {
             transport.client?.urlProtocol(transport, didLoad: Data(repeating: 120, count: 64 * 1024 + 1))
             // Deliberately leave the stream open: the SDK must enforce its bound before EOF.
         }
-        do { _ = try await delivery.loadConfiguration(); XCTFail("Expected response limit rejection") }
+        do { _ = try await delivery.submit(envelope(screenshot: false)); XCTFail("Expected response limit rejection") }
         catch let error as RelaySendError { XCTAssertEqual(error.code, .delivery) }
         await fulfillment(of: [stopped], timeout: 2)
     }
@@ -632,6 +678,11 @@ final class RelayDeliveryTests: XCTestCase {
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 640))
         XCTAssertNil(ScreenshotCapture.capture(window: window, deadline: Date().addingTimeInterval(-1)))
         XCTAssertNil(RelayNativeSupport.capture(window: window, deadline: Date().addingTimeInterval(5)))
+        let extreme = DiagnosticWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 640))
+        extreme.diagnosticBounds = CGRect(x: 0, y: 0, width: CGFloat.greatestFiniteMagnitude, height: CGFloat.leastNonzeroMagnitude)
+        XCTAssertNil(ScreenshotCapture.capture(window: extreme, deadline: Date().addingTimeInterval(5)))
+        extreme.diagnosticBounds = CGRect(x: CGFloat.nan, y: 0, width: 320, height: 640)
+        XCTAssertNil(ScreenshotCapture.capture(window: extreme, deadline: Date().addingTimeInterval(5)))
     }
     func testScreenshotSizeFailureMakesNoRequest() async throws {
         let delivery = try delivery(); var value = envelope()
@@ -649,11 +700,7 @@ private final class CallbackError: NSError, @unchecked Sendable {
     override var localizedDescription: String { onRead(); return "Example error" }
 }
 
-private func settings(enabled: Bool = true, screenshot: Bool = true, uploadLimits: [String: Int]? = nil) -> [String: Any] {
-    var value: [String: Any] = ["schemaVersion": 2, "enabled": enabled, "screenshotEnabled": screenshot]
-    if let uploadLimits { value["uploadLimits"] = uploadLimits }
-    return value
-}
+
 private func receipt(_ id: String) -> [String: Any] {
     ["receipt": ["id": "accepted-event", "submissionId": id, "receivedAt": "2026-11-30T00:00:00.123Z"]]
 }
@@ -735,16 +782,116 @@ final class RelayFormDataTests: XCTestCase {
         let task = Task { try await form.prepared(limits: testUploadLimits()) }; task.cancel()
         do { _ = try await task.value; XCTFail("Expected cancellation") } catch { XCTAssertTrue(error is CancellationError) }
     }
-    func testZeroAndCombinedBackendLimitsRejectFiles() async throws {
+    func testZeroAndCombinedLocalLimitsRejectFiles() async throws {
         var form = RelayFormData(); form.append("file", data: Data([1]), filename: "one.bin"); form.append("file", data: Data([2]), filename: "two.bin")
         for limits in [RelayUploadLimits(maxFiles: 0, maxFileBytes: 2, maxTotalFileBytes: 2),
                        .init(maxFiles: 2, maxFileBytes: 0, maxTotalFileBytes: 2),
                        .init(maxFiles: 2, maxFileBytes: 2, maxTotalFileBytes: 0),
                        .init(maxFiles: 2, maxFileBytes: 2, maxTotalFileBytes: 1)] {
-            do { _ = try await form.prepared(limits: limits); XCTFail("Expected backend limit rejection") }
+            do { _ = try await form.prepared(limits: limits); XCTFail("Expected local limit rejection") }
             catch let error as RelaySendError { XCTAssertEqual(error.code, .invalidData) }
         }
     }
 }
 
 private func testUploadLimits() -> RelayUploadLimits { .init(maxFiles: 10, maxFileBytes: 3 * 1024 * 1024, maxTotalFileBytes: 3 * 1024 * 1024) }
+
+@MainActor
+final class RelayReplayTests: XCTestCase {
+    func testReplayCaptureSkipsNonfiniteScaleFromSubnormalBounds() {
+        for bounds in [CGRect(x: 0, y: 0, width: CGFloat.leastNonzeroMagnitude, height: 1), CGRect(x: 0, y: 0, width: 1, height: CGFloat.leastNonzeroMagnitude)] {
+            XCTAssertNil(RelayVideoRecorder.captureScale(bounds: bounds, size: CGSize(width: 2, height: 2)))
+        }
+        XCTAssertEqual(RelayVideoRecorder.captureScale(bounds: CGRect(x: 0, y: 0, width: 320, height: 640), size: CGSize(width: 360, height: 720)), CGSize(width: 1.125, height: 1.125))
+    }
+
+    func testRejectedAndCaptureDisabledAttachmentsCannotRedirectSharedWindow() throws {
+        let recorder = RelayReplayRecorder(); defer { recorder.destroy() }
+        let selected = UIWindow(), other = UIWindow(); recorder.setWindow(selected)
+        let native = try XCTUnwrap(Mirror(reflecting: recorder).children.first { $0.label == "native" }?.value as? RelayVideoRecorder)
+        let valid = try XCTUnwrap(recorder.attach(destination: RelayReplayDestination(configuration: try .init(teamID: "team", relayID: "one", publishableKey: "key"))))
+        let rejected = try XCTUnwrap(recorder.attach(destination: RelayReplayDestination(configuration: try .init(teamID: "another-team", relayID: "two", publishableKey: "key"))))
+        let disabled = try XCTUnwrap(recorder.attach(destination: RelayReplayDestination(configuration: try .init(teamID: "team", relayID: "two", publishableKey: "key", screenshotEnabled: false))))
+        for attachment in [rejected, disabled, valid] {
+            _ = attachment.freeze(submissionID: UUID().uuidString, isRetry: false, allowed: attachment !== valid, window: other)
+            let stored = Mirror(reflecting: native).children.first { $0.label == "window" }?.value as? UIWindow
+            XCTAssertTrue(stored === selected)
+        }
+    }
+    func testOriginalLeaseDeadlineIsNotExtendedAndLateJobsAreRejected() async throws {
+        let recorder = RelayVideoRecorder(); defer { recorder.destroy() }
+        let attachment = try XCTUnwrap(recorder.attach(scope: "scope")), submission = UUID().uuidString
+        let lease = recorder.freeze(attachmentID: attachment, submissionID: submission, isRetry: false, allowed: true)
+        let expiry = try XCTUnwrap(recorder.deadline(leaseID: lease))
+        XCTAssertEqual(lease, recorder.freeze(attachmentID: attachment, submissionID: submission, isRetry: true, allowed: true))
+        XCTAssertEqual(recorder.deadline(leaseID: lease), expiry)
+        XCTAssertNil(recorder.deadline(leaseID: lease, now: expiry.addingTimeInterval(0.001)))
+        let video = RelayRecordedVideo(url: nil, omitted: "history-unavailable", width: 0, height: 0, byteSize: 0, durationMs: 0, startedBeforeEventMs: 0, endedBeforeEventMs: 0)
+        let destination = RelayReplayDestination(configuration: try .init(teamID: "team", relayID: "one", publishableKey: "key", baseURL: URL(string: "http://127.0.0.1:1")!))
+        do { try await ReplayUpload.send(video: video, submissionID: submission, destination: destination, deadline: .distantPast); XCTFail("Expired queued media must never start HTTP") }
+        catch is CancellationError {}
+    }
+
+    func testTemporaryPruningRemovesOnlyExpiredOwnedNames() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let expired = "1000-\(UUID().uuidString).mp4", live = "3000-\(UUID().uuidString).mp4"
+        for name in [expired, live, "notes.txt", "1000-host-file.mp4"] { try Data([1]).write(to: directory.appendingPathComponent(name)) }
+        ReplayTemporaryFiles.pruneExpired(in: directory, now: Date(timeIntervalSince1970: 2))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: directory.path).sorted(), [live, "notes.txt", "1000-host-file.mp4"].sorted())
+    }
+
+    func testDisabledAttachmentsDoNotClaimRecorderAndUnknownRetryHasNoNewHistory() async throws {
+        let recorder = RelayVideoRecorder(fps: 100) // Invalid values use automatic sampling.
+        let disabled = try XCTUnwrap(recorder.attach(scope: "scope", enabled: false))
+        let other = RelayVideoRecorder()
+        let active = try XCTUnwrap(other.attach(scope: "other"))
+        XCTAssertNil(recorder.attach(scope: "scope"))
+        let lease = other.freeze(attachmentID: active, submissionID: UUID().uuidString, isRetry: true, allowed: true)
+        let video = try await other.materialize(leaseID: lease)
+        XCTAssertNil(video.url); XCTAssertEqual(video.omitted, "retry-history-unavailable")
+        other.destroy()
+        let id = try XCTUnwrap(recorder.attach(scope: "scope"))
+        XCTAssertNil(recorder.attach(scope: "different"))
+        let noCapture = recorder.freeze(attachmentID: id, submissionID: UUID().uuidString, isRetry: false, allowed: false)
+        let disabledVideo = try await recorder.materialize(leaseID: noCapture)
+        XCTAssertEqual(disabledVideo.omitted, "capture-disabled")
+        recorder.detach(attachmentID: disabled); recorder.destroy()
+    }
+    func testFreezeRetryAndBackgroundKeepLeaseWhilePrivacyAndClearReleaseIt() async throws {
+        let recorder = RelayVideoRecorder(fps: 1)
+        let attachment = try XCTUnwrap(recorder.attach(scope: "scope")); let submission = UUID().uuidString
+        let first = recorder.freeze(attachmentID: attachment, submissionID: submission, isRetry: false, allowed: true)
+        XCTAssertEqual(first, recorder.freeze(attachmentID: attachment, submissionID: submission, isRetry: true, allowed: true))
+        NotificationCenter.default.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+        try await Task.sleep(nanoseconds: 10_000_000)
+        XCTAssertEqual(first, recorder.freeze(attachmentID: attachment, submissionID: submission, isRetry: true, allowed: true))
+        let prohibited = recorder.freeze(attachmentID: attachment, submissionID: submission, isRetry: true, allowed: false)
+        let prohibitedVideo = try await recorder.materialize(leaseID: prohibited)
+        XCTAssertEqual(prohibitedVideo.omitted, "capture-disabled")
+        recorder.clear()
+        let cleared = try await recorder.materialize(leaseID: first)
+        XCTAssertEqual(cleared.omitted, "replay-unavailable")
+        recorder.destroy()
+    }
+    func testOwnedCompressedRingMuxesAnMP4WithinEventAndTenSecondBounds() async throws {
+        let encoder = ReplayEncoder(); defer { encoder.stop() }
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 32, height: 48)).image { context in UIColor.systemBlue.setFill(); context.fill(CGRect(x: 0, y: 0, width: 32, height: 48)) }
+        let cgImage = try XCTUnwrap(image.cgImage); let base = CACurrentMediaTime()
+        for index in 0..<13 {
+            await withCheckedContinuation { continuation in encoder.encode(image: cgImage, time: base + Double(index), fps: 1) { continuation.resume() } }
+        }
+        let frames = encoder.snapshot(at: base + 12.5)
+        XCTAssertFalse(frames.samples.isEmpty); XCTAssertLessThanOrEqual(frames.bytes, 2 * 1024 * 1024)
+        let first = try XCTUnwrap(frames.samples.first)
+        let start = CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(first)), end = ReplayEncoder.endTime(frames)
+        XCTAssertGreaterThanOrEqual(start, frames.eventTime - 10); XCTAssertLessThanOrEqual(end, frames.eventTime)
+        let url = try await Task.detached { try ReplayEncoder.mux(frames, deadline: CACurrentMediaTime() + 10) }.value
+        defer { try? FileManager.default.removeItem(at: url) }
+        let data = try Data(contentsOf: url); XCTAssertTrue(data.range(of: Data("ftyp".utf8)) != nil)
+        let duration = try await AVURLAsset(url: url).load(.duration)
+        XCTAssertEqual(CMTimeGetSeconds(duration), end - start, accuracy: 0.01)
+        XCTAssertLessThanOrEqual(CMTimeGetSeconds(duration), 10.001)
+    }
+}

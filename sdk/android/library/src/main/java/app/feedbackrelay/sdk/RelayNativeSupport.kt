@@ -48,7 +48,9 @@ class RelayNativeSupport {
         pending.handle = RelayCapture { onMain { cancel(pending) } }
         onMain {
             if (destroyed || queue.size + (if (active == null) 0 else 1) >= 4) {
-                pending.done = null; pending.source.clear(); pending.handle.release(); runCatching { done(null) }; return@onMain
+                pending.done = null; pending.source.clear(); pending.handle.release()
+                runCatching { done(null) }
+                return@onMain
             }
             queue.addLast(pending)
             pending.timeout = Runnable { finish(pending, null) }.also { main.postAtTime(it, pending.deadline) }
@@ -71,17 +73,23 @@ class RelayNativeSupport {
         if (destroyed || active != null) return
         if (queue.isEmpty()) { stopObserving(); return }
         val current = queue.removeFirst(); active = current
-        val host = current.source.get()
-        if (host == null || !canCapture(host) || SystemClock.uptimeMillis() >= current.deadline) { finish(current, null); return }
-        if (observedApplication !== host.application) {
-            stopObserving(); observedApplication = host.application
-            host.application.registerActivityLifecycleCallbacks(lifecycle)
-        }
-        val capture = capturer.capture(host) { image ->
-            if (active !== current || current.source.get()?.let(::canCapture) != true) { image?.clear(); finish(current, null) }
-            else finish(current, image)
-        }
-        if (active === current) current.capture = capture else capture.cancel()
+        try {
+            val host = current.source.get()
+            if (host == null || !canCapture(host) || SystemClock.uptimeMillis() >= current.deadline) { finish(current, null); return }
+            val application = host.application
+            if (observedApplication !== application) {
+                stopObserving(); observedApplication = application
+                application.registerActivityLifecycleCallbacks(lifecycle)
+            }
+            val capture = capturer.capture(host) { image ->
+                var usable = false
+                try { usable = active === current && current.source.get()?.let(::canCapture) == true }
+                catch (_: Exception) { }
+                finally { if (!usable) image?.clear() }
+                finish(current, if (usable) image else null)
+            }
+            if (active === current) current.capture = capture else capture.cancel()
+        } catch (_: Exception) { finish(current, null) }
     }
 
     private fun cancel(current: Pending) {
@@ -96,8 +104,12 @@ class RelayNativeSupport {
     private fun finish(current: Pending, image: RelayScreenshot?) {
         if (active !== current && !queue.contains(current)) { image?.clear(); return }
         val callback = current.done
-        cancel(current)
-        if (callback == null) image?.clear() else runCatching { callback(image) }.onFailure { image?.clear() }
+        var delivered = false
+        try {
+            cancel(current)
+            if (callback != null) delivered = runCatching { callback(image) }.isSuccess
+        } catch (_: Exception) { }
+        finally { if (!delivered) image?.clear() }
     }
 
     private fun lostHost(activity: Activity) {
@@ -106,7 +118,8 @@ class RelayNativeSupport {
     }
 
     private fun stopObserving() {
-        observedApplication?.unregisterActivityLifecycleCallbacks(lifecycle); observedApplication = null
+        val application = observedApplication; observedApplication = null
+        try { application?.unregisterActivityLifecycleCallbacks(lifecycle) } catch (_: Exception) { }
     }
 
     private fun onMain(action: () -> Unit) { if (Looper.myLooper() == Looper.getMainLooper()) action() else main.post(action) }

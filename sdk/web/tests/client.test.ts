@@ -10,19 +10,18 @@ const clients: ReturnType<typeof createRelayClient>[] = [];
 const flush = async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); };
 const deferred = <T,>() => { let resolve!: (value: T) => void; let reject!: (reason?: unknown) => void; const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; };
 const response = (value: unknown, ok = true) => ({ ok, text: async () => JSON.stringify(value) }) as Response;
-const settings = (changes = {}) => ({ schemaVersion: 2, enabled: true, screenshotEnabled: false, ...changes });
-const uploadLimits = { maxFiles: 10, maxFileBytes: 3 * 1024 * 1024, maxTotalFileBytes: 3 * 1024 * 1024 };
 const fixture = (changes: Partial<RelayOptions> = {}) => { const value = createRelayClient({ appId: "example.app", teamId: "team", relayId: "contact", publishableKey: "pk_test", baseUrl: "https://api.example.test", ...changes }); clients.push(value); return value; };
 const reports: Record<string, unknown>[] = [];
 const multiparts: FormData[] = [];
 const defaultFetch = async (_url: unknown, init: RequestInit) => {
-  if (init.method === "GET") return response(settings());
+  if (init.method !== "POST") throw new Error("Settings requests are not permitted");
   const report = init.body instanceof FormData ? JSON.parse(init.body.get("_relay_metadata") as string) : JSON.parse(init.body as string);
   if (init.body instanceof FormData) multiparts.push(init.body);
   reports.push(report);
   return response({ receipt: { id: "accepted", submissionId: report.submissionId, receivedAt: "2026-11-30T00:00:00Z" } });
 };
 const fetcher = vi.fn(defaultFetch);
+const gated = (pending: Promise<unknown>) => async (url: unknown, init: RequestInit) => { const result = await defaultFetch(url, init); await pending; return result; };
 
 beforeEach(() => { capture.mockReset().mockResolvedValue(undefined); fetcher.mockReset().mockImplementation(defaultFetch); reports.length = 0; multiparts.length = 0; vi.stubGlobal("fetch", fetcher); document.body.innerHTML = '<button id="existing">Host control</button>'; });
 afterEach(() => { clients.splice(0).forEach(client => client.destroy()); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
@@ -34,15 +33,33 @@ describe("explicit data-only sending", () => {
     expect(listen).not.toHaveBeenCalled();
     expect(Object.keys(client).sort()).toEqual(["clearContext", "destroy", "send", "setContext"]);
   });
-  it("uses fresh v2 configuration and the same relay URL for each submitted value", async () => {
+  it("handles an ignored send rejection privately while preserving the original rejected result", async () => {
+    const unhandled = vi.fn(); process.on("unhandledRejection", unhandled);
+    fetcher.mockRejectedValueOnce(new Error("Synthetic offline failure"));
+    const pending = fixture().send({ message: "feedback" });
+    try {
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(unhandled).not.toHaveBeenCalled();
+      await expect(pending).rejects.toMatchObject({ code: "delivery", submissionId: expect.any(String) });
+    } finally { await pending.catch(() => {}); process.removeListener("unhandledRejection", unhandled); }
+  });
+  it("continues sending when a viewport getter is unavailable", async () => {
+    const previous = Object.getOwnPropertyDescriptor(window, "innerWidth")!;
+    Object.defineProperty(window, "innerWidth", { configurable: true, get() { throw new Error("Viewport unavailable"); } });
+    try {
+      await expect(fixture().send({ message: "feedback" }, { screenshot: false })).resolves.toHaveProperty("id", "accepted");
+      expect(reports[0]!.device).not.toHaveProperty("viewport");
+    } finally { Object.defineProperty(window, "innerWidth", previous); }
+  });
+  it("posts each value directly to its fixed relay without fetching settings", async () => {
     const client = fixture(); const custom = fixture({ relayId: "custom" });
     const first = await client.send({ message: "hello", count: 0, active: false });
     const second = await custom.send(["value", null]);
     expect(fetcher.mock.calls.map(([url, init]) => [url, init.method])).toEqual([
-      ["https://api.example.test/v1/sdk/teams/team/relays/contact", "GET"], ["https://api.example.test/v1/sdk/teams/team/relays/contact", "POST"],
-      ["https://api.example.test/v1/sdk/teams/team/relays/custom", "GET"], ["https://api.example.test/v1/sdk/teams/team/relays/custom", "POST"],
+      ["https://api.example.test/v1/sdk/teams/team/relays/contact", "POST"],
+      ["https://api.example.test/v1/sdk/teams/team/relays/custom", "POST"],
     ]);
-    expect(fetcher.mock.calls[0]![1]).toMatchObject({ headers: { "X-Relay-Key": "pk_test" }, credentials: "omit", redirect: "error", cache: "no-store" });
+    expect(fetcher.mock.calls[0]![1]).toMatchObject({ headers: { "X-Relay-Key": "pk_test", "Content-Type": "application/json" }, credentials: "omit", redirect: "error" });
     expect(reports[0]).toMatchObject({ schemaVersion: 2, submissionId: first.submissionId, kind: "data", data: { message: "hello", count: 0, active: false }, app: { id: "example.app" }, sdk: { name: "@feedbackrelay/web" }, context: {} });
     expect(reports[0]).not.toHaveProperty("message"); expect(reports[0]).not.toHaveProperty("form"); expect(reports[0]).not.toHaveProperty("answers");
     expect(second).toEqual({ id: "accepted", submissionId: expect.any(String), receivedAt: "2026-11-30T00:00:00Z" });
@@ -57,10 +74,10 @@ describe("explicit data-only sending", () => {
     const client = createRelayClient(options); clients.push(client); options.relayId = "changed";
     await client.send("contact");
     expect(reports[0]!.data).toBe("contact");
-    expect(fetcher.mock.calls[1]![1].headers).toEqual({ "X-Relay-Key": "pk_test", "Content-Type": "application/json" });
-    expect(JSON.parse(fetcher.mock.calls[1]![1].body as string)).toMatchObject({ schemaVersion: 2, kind: "data", data: "contact" });
+    expect(fetcher.mock.calls[0]![1].headers).toEqual({ "X-Relay-Key": "pk_test", "Content-Type": "application/json" });
+    expect(JSON.parse(fetcher.mock.calls[0]![1].body as string)).toMatchObject({ schemaVersion: 2, kind: "data", data: "contact" });
     expect(fetcher.mock.calls.map(([url]) => url)).toEqual([
-      "https://api.example.test/v1/sdk/teams/team/relays/fixed", "https://api.example.test/v1/sdk/teams/team/relays/fixed",
+      "https://api.example.test/v1/sdk/teams/team/relays/fixed",
     ]);
   });
   it("rejects old per-send relay signatures and nonplain options without changing valid string data", async () => {
@@ -84,13 +101,13 @@ describe("explicit data-only sending", () => {
       expect(reports[0]).toMatchObject({ kind: "data", data: { secret: "explicit value" }, context: { userId: "iframe-user" } });
     } finally { frame.remove(); }
   });
-  it("copies input, context, diagnostics and time before the configuration request completes", async () => {
+  it("copies input, context, diagnostics and time before the submission request completes", async () => {
     const pending = deferred<Response>(); const original = fetcher.getMockImplementation()!;
-    fetcher.mockImplementationOnce(async () => pending.promise);
+    fetcher.mockImplementationOnce(gated(pending.promise));
     const input = { nested: { value: 42 } }; const context = { account: { id: "before" } };
     const client = fixture({ context }); const started = Date.now(); const send = client.send(input);
     input.nested.value = 0; context.account.id = "after"; client.setContext({ next: true });
-    pending.resolve(response(settings())); await send;
+    pending.resolve(response({})); await send;
     expect(reports[0]).toMatchObject({ data: { nested: { value: 42 } }, context: { account: { id: "before" } } });
     expect(Date.parse(reports[0]!.invokedAt as string)).toBeGreaterThanOrEqual(started);
     expect(Date.parse(reports[0]!.invokedAt as string)).toBeLessThanOrEqual(Date.now());
@@ -104,7 +121,6 @@ describe("explicit data-only sending", () => {
       get screenshot() { return ++reads.screenshot !== 1; },
       get context() { return { userId: ++reads.context === 1 ? "before" : "changed" }; },
     };
-    fetcher.mockImplementationOnce(async () => response(settings({ screenshotEnabled: true })));
     await fixture().send({}, options);
     expect(reads).toEqual({ id: 1, screenshot: 1, context: 1 });
     expect(reports[0]).toMatchObject({ submissionId: id, context: { userId: "before" } });
@@ -151,51 +167,48 @@ describe("explicit data-only sending", () => {
     expect(multiparts[0]!.getAll("tag")).toEqual(["one", "two"]); expect(multiparts[0]!.get("count")).toBe("0");
     expect(data.has("_relay_metadata")).toBe(false);
   });
-  it("snapshots form text and files before configuration without reading file bytes", async () => {
-    const pending = deferred<Response>(); fetcher.mockImplementationOnce(async () => pending.promise);
+  it("snapshots form text and files before delivery without reading file bytes", async () => {
+    const pending = deferred<Response>(); fetcher.mockImplementationOnce(gated(pending.promise));
     const file = new File(["original"], "sample.txt", { type: "text/plain" });
     const read = vi.fn(() => { throw new Error("File contents must not be read by the SDK"); });
     Object.defineProperty(file, "arrayBuffer", { value: read });
     const data = new FormData(); data.append("message", "before"); data.append("file", file);
     const sending = fixture().send(data);
-    data.set("message", "after"); data.append("extra", "late"); pending.resolve(response(settings({ uploadLimits }))); await sending;
+    data.set("message", "after"); data.append("extra", "late"); pending.resolve(response({})); await sending;
     expect(multiparts[0]!.get("message")).toBe("before"); expect(multiparts[0]!.has("extra")).toBe(false);
     const uploaded = multiparts[0]!.get("file") as File;
     expect([uploaded.name, uploaded.type, uploaded.size]).toEqual(["sample.txt", "text/plain", 8]); expect(read).not.toHaveBeenCalled();
   });
-  it("allows files larger than 3 MiB when the backend permits them", async () => {
-    fetcher.mockImplementationOnce(async () => response(settings({ uploadLimits: { maxFiles: 1, maxFileBytes: 5 * 1024 * 1024, maxTotalFileBytes: 5 * 1024 * 1024 } })));
-    await fixture().send(new Blob([new Uint8Array(3 * 1024 * 1024 + 1)]));
+  it("allows a larger file through explicit local upload limits", async () => {
+    await fixture({ uploadLimits: { maxFiles: 1, maxFileBytes: 5 * 1024 * 1024, maxTotalFileBytes: 5 * 1024 * 1024 } }).send(new Blob([new Uint8Array(3 * 1024 * 1024 + 1)]));
     expect((multiparts[0]!.get("file") as File).size).toBe(3 * 1024 * 1024 + 1);
-    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(fetcher).toHaveBeenCalledTimes(1);
   });
   it.each([
     { maxFiles: 0, maxFileBytes: 100, maxTotalFileBytes: 100 },
     { maxFiles: 10, maxFileBytes: 1, maxTotalFileBytes: 100 },
     { maxFiles: 10, maxFileBytes: 100, maxTotalFileBytes: 1 },
-  ])("rejects files exceeding backend limits after GET and before capture or upload: %j", async limits => {
-    fetcher.mockImplementationOnce(async () => response(settings({ screenshotEnabled: true, uploadLimits: limits })));
-    await expect(fixture().send(new File(["file"], "file.txt"))).rejects.toMatchObject({ code: "invalid-data" });
-    expect(fetcher).toHaveBeenCalledTimes(1); expect(capture).not.toHaveBeenCalled();
+  ])("rejects files exceeding local limits before capture or networking: %j", async limits => {
+    await expect(fixture({ uploadLimits: limits }).send(new File(["file"], "file.txt"))).rejects.toMatchObject({ code: "invalid-data" });
+    expect(fetcher).not.toHaveBeenCalled(); expect(capture).not.toHaveBeenCalled();
   });
-  it("uses fallback file defaults when valid configuration omits limits", async () => {
+  it("uses local defaults when upload limits are omitted", async () => {
     const client = fixture(); const text = new FormData(); text.append("message", "text only");
     await client.send(text);
     await client.send(new Blob(["file"]));
-    expect(fetcher).toHaveBeenCalledTimes(4); expect(multiparts).toHaveLength(2);
+    expect(fetcher).toHaveBeenCalledTimes(2); expect(multiparts).toHaveLength(2);
     await expect(client.send(new Blob([new Uint8Array(3 * 1024 * 1024 + 1)]))).rejects.toMatchObject({ code: "invalid-data" });
     const many = new FormData(); for (let index = 0; index < 11; index++) many.append("files", new Blob(["x"]), `${index}.txt`);
     await expect(client.send(many)).rejects.toMatchObject({ code: "invalid-data" });
-    expect(fetcher).toHaveBeenCalledTimes(6); expect(multiparts).toHaveLength(2);
+    expect(fetcher).toHaveBeenCalledTimes(2); expect(multiparts).toHaveLength(2);
   });
   it.each([
     { maxFiles: 0, maxFileBytes: 100, maxTotalFileBytes: 100 },
     { maxFiles: 10, maxFileBytes: 0, maxTotalFileBytes: 100 },
     { maxFiles: 10, maxFileBytes: 100, maxTotalFileBytes: 0 },
-  ])("treats any zero backend limit as disabling even empty file parts: %j", async limits => {
-    fetcher.mockImplementationOnce(async () => response(settings({ uploadLimits: limits })));
-    await expect(fixture().send(new Blob([]))).rejects.toMatchObject({ code: "invalid-data" });
-    expect(fetcher).toHaveBeenCalledTimes(1);
+  ])("treats any zero local limit as disabling even empty file parts: %j", async limits => {
+    await expect(fixture({ uploadLimits: limits }).send(new Blob([]))).rejects.toMatchObject({ code: "invalid-data" });
+    expect(fetcher).not.toHaveBeenCalled();
   });
   it("automatically normalizes circular objects", async () => {
     const input: Record<string, unknown> = {}; input.self = input;
@@ -221,23 +234,16 @@ describe("explicit data-only sending", () => {
     expect(reports[0]).toMatchObject({ kind: "diagnostic", data: { type: "object", value: { error: { message: "Checkout failed", cause: { message: "Offline" } }, password: { $type: "redacted" }, self: { $ref: "#" } } } });
     expect(document.body.children).toHaveLength(1);
   });
-  it.each([{}, settings({ schemaVersion: 1 }), settings({ enabled: "true" }), settings({ screenshotEnabled: null }), settings({ uploadLimits: null })])("fails closed on invalid configuration: %j", async config => {
-    fetcher.mockImplementationOnce(async () => response(config));
-    await expect(fixture().send({})).rejects.toMatchObject({ code: "configuration" });
-    expect(fetcher).toHaveBeenCalledTimes(1); expect(capture).not.toHaveBeenCalled();
-  });
-  it("rechecks disabled relays on every send", async () => {
-    const client = fixture(); await client.send({});
-    fetcher.mockImplementationOnce(async () => response(settings({ enabled: false, screenshotEnabled: true })));
-    await expect(client.send({})).rejects.toMatchObject({ code: "disabled" });
-    expect(fetcher).toHaveBeenCalledTimes(3); expect(capture).not.toHaveBeenCalled();
+  it.each([null, {}, { maxFiles: -1, maxFileBytes: 1, maxTotalFileBytes: 1 }, { maxFiles: 1, maxFileBytes: 1.5, maxTotalFileBytes: 1 }])("rejects invalid local upload limits during setup: %j", uploadLimits => {
+    expect(() => fixture({ uploadLimits: uploadLimits as never })).toThrow(/uploadLimits/);
+    expect(fetcher).not.toHaveBeenCalled();
   });
   it("keeps retry identity on failure without retrying automatically", async () => {
-    fetcher.mockImplementationOnce(async () => response(settings())).mockRejectedValueOnce(new Error("private token must not escape"));
+    fetcher.mockRejectedValueOnce(new Error("private token must not escape"));
     const client = fixture(); let failed: RelaySendError | undefined;
     try { await client.send({ retry: true }); } catch (error) { failed = error as RelaySendError; }
     expect(failed).toBeInstanceOf(RelaySendError); expect(failed?.code).toBe("delivery"); expect(failed?.message).not.toContain("private token");
-    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(fetcher).toHaveBeenCalledTimes(1);
     const receipt = await client.send({ retry: true }, { submissionId: failed!.submissionId });
     expect(receipt.submissionId).toBe(failed!.submissionId);
   });
@@ -264,27 +270,27 @@ describe("explicit data-only sending", () => {
 
 describe("independent cancellation and bounded work", () => {
   it("limits active sends to four and releases capacity after completion", async () => {
-    const pending = deferred<Response>(); fetcher.mockImplementation(async () => pending.promise);
-    const client = fixture(); const sends = Array.from({ length: 4 }, () => client.send({}));
+    const pending = deferred<Response>(); fetcher.mockImplementation(gated(pending.promise));
+    const client = fixture({ screenshot: false }); const sends = Array.from({ length: 4 }, () => client.send({}));
     await expect(client.send({})).rejects.toMatchObject({ code: "busy" }); expect(fetcher).toHaveBeenCalledTimes(4);
     fetcher.mockImplementation(async (_url, init) => { const value = JSON.parse(init.body as string); return response({ receipt: { id: "accepted", submissionId: value.submissionId, receivedAt: "2026-11-30T00:00:00Z" } }); });
-    pending.resolve(response(settings())); await Promise.all(sends);
-    fetcher.mockImplementation(async (_url, init) => init.method === "GET" ? response(settings()) : response({ receipt: { id: "accepted", submissionId: JSON.parse(init.body as string).submissionId, receivedAt: "2026-11-30T00:00:00Z" } }));
+    pending.resolve(response({})); await Promise.all(sends);
+    fetcher.mockImplementation(defaultFetch);
     await expect(client.send({})).resolves.toHaveProperty("id", "accepted");
   });
   it("cancels only its own send and retains its submission ID", async () => {
-    const pending = deferred<Response>(); fetcher.mockImplementationOnce(async () => pending.promise);
+    const pending = deferred<Response>(); fetcher.mockImplementationOnce(gated(pending.promise));
     const client = fixture(); const controller = new AbortController();
     const first = client.send({}, { signal: controller.signal }); const rejected = expect(first).rejects.toMatchObject({ code: "cancelled", submissionId: expect.any(String) });
     await expect(client.send({})).resolves.toHaveProperty("id", "accepted");
-    controller.abort(); pending.resolve(response(settings())); await rejected;
-    expect(fetcher).toHaveBeenCalledTimes(3);
+    controller.abort(); pending.resolve(response({})); await rejected;
+    expect(fetcher).toHaveBeenCalledTimes(2);
   });
   it("cancels all active sends on destroy and rejects future sends", async () => {
-    const pending = deferred<Response>(); fetcher.mockImplementation(async () => pending.promise);
-    const client = fixture(); const first = client.send({}); const second = client.send({});
+    const pending = deferred<Response>(); fetcher.mockImplementation(gated(pending.promise));
+    const client = fixture({ screenshot: false }); const first = client.send({}); const second = client.send({});
     const cancelled = [expect(first).rejects.toMatchObject({ code: "cancelled" }), expect(second).rejects.toMatchObject({ code: "cancelled" })];
-    client.destroy(); client.destroy(); pending.resolve(response(settings())); await Promise.all(cancelled);
+    client.destroy(); client.destroy(); pending.resolve(response({})); await Promise.all(cancelled);
     await expect(client.send({})).rejects.toMatchObject({ code: "destroyed" }); expect(fetcher).toHaveBeenCalledTimes(2);
     expect(() => client.setContext({})).toThrow(/destroyed/);
   });
@@ -319,7 +325,7 @@ describe("independent cancellation and bounded work", () => {
     await expect(client.send({})).resolves.toHaveProperty("id", "accepted");
   });
   it("serializes screenshot work and includes queue waiting in the five-second limit", async () => {
-    vi.useFakeTimers(); fetcher.mockImplementation(async (_url, init) => init.method === "GET" ? response(settings({ screenshotEnabled: true })) : response({ receipt: { id: "accepted", submissionId: JSON.parse(init.body as string).submissionId, receivedAt: "2026-11-30T00:00:00Z" } }));
+    vi.useFakeTimers(); fetcher.mockImplementation(defaultFetch);
     const stuck = deferred<undefined>(); capture.mockReturnValue(stuck.promise);
     const client = fixture(); const first = client.send({}); const second = client.send({});
     await flush(); expect(capture).toHaveBeenCalledTimes(1);
@@ -328,16 +334,60 @@ describe("independent cancellation and bounded work", () => {
     expect(vi.getTimerCount()).toBe(0); stuck.resolve(undefined);
   });
   it("continues text-only when capture fails and never permits local restrictions to be overridden", async () => {
-    fetcher.mockImplementation(async (_url, init) => init.method === "GET" ? response(settings({ screenshotEnabled: true })) : response({ receipt: { id: "accepted", submissionId: JSON.parse(init.body as string).submissionId, receivedAt: "2026-11-30T00:00:00Z" } }));
+    fetcher.mockImplementation(defaultFetch);
     capture.mockRejectedValue(new Error("capture failed"));
     await fixture().send({}); expect(capture).toHaveBeenCalledTimes(1);
     await fixture({ screenshot: false }).send({}, { screenshot: true });
     await fixture().send({}, { screenshot: false }); expect(capture).toHaveBeenCalledTimes(1);
   });
-  it("snapshots screenshot restrictions before awaiting configuration", async () => {
-    const pending = deferred<Response>(); fetcher.mockImplementationOnce(async () => pending.promise);
+  it("snapshots screenshot restrictions before delivery", async () => {
+    const pending = deferred<Response>(); fetcher.mockImplementationOnce(gated(pending.promise));
     const options = { screenshot: false }; const sending = fixture().send({}, options); options.screenshot = true;
-    pending.resolve(response(settings({ screenshotEnabled: true }))); await sending;
+    pending.resolve(response({})); await sending;
     expect(capture).not.toHaveBeenCalled();
+  });
+});
+
+describe("optional replay hooks", () => {
+  const provider = () => {
+    const lease = { accepted: vi.fn(), cancel: vi.fn() };
+    const attachment = { freeze: vi.fn(() => lease), detach: vi.fn() };
+    const replay = { attach: vi.fn(() => attachment), clear: vi.fn(), destroy: vi.fn() };
+    return { replay, attachment, lease };
+  };
+  it("attaches local scope, replaces PNG and accepts media only after the event receipt", async () => {
+    const { replay, attachment, lease } = provider();
+    const client = fixture({ replay, privateSelectors: [".secret"] });
+    expect(replay.attach).toHaveBeenCalledWith(expect.objectContaining({ teamId: "team", appId: "example.app", enabled: true, privateSelectors: [".secret"] }));
+    fetcher.mockImplementationOnce(async (url, init) => { expect(lease.accepted).not.toHaveBeenCalled(); return defaultFetch(url, init); });
+    const receipt = await client.send({});
+    expect(attachment.freeze).toHaveBeenCalledWith(receipt.submissionId, false, true);
+    expect(lease.accepted).toHaveBeenCalledWith(receipt); expect(lease.cancel).not.toHaveBeenCalled(); expect(capture).not.toHaveBeenCalled();
+    client.clearContext(); client.setContext({ user: "new" }); expect(replay.clear).not.toHaveBeenCalled();
+    client.destroy(); expect(attachment.detach).toHaveBeenCalledOnce(); expect(replay.destroy).not.toHaveBeenCalled();
+  });
+  it("contains optional hook failures without falling back to PNG", async () => {
+    const { replay, attachment, lease } = provider();
+    replay.attach.mockImplementationOnce(() => { throw new Error("Unsupported recorder"); });
+    await expect(fixture({ replay }).send({})).resolves.toHaveProperty("id", "accepted");
+    attachment.freeze.mockImplementationOnce(() => { throw new Error("Freeze failed"); });
+    const client = fixture({ replay }); await expect(client.send({})).resolves.toHaveProperty("id", "accepted");
+    lease.accepted.mockImplementationOnce(() => { throw new Error("Queue failed"); });
+    await expect(client.send({})).resolves.toHaveProperty("id", "accepted"); expect(capture).not.toHaveBeenCalled();
+  });
+  it("retains failed-send media for retry and preserves the screenshot privacy ceiling", async () => {
+    const { replay, attachment, lease } = provider(); const client = fixture({ replay, screenshot: false });
+    fetcher.mockRejectedValueOnce(new Error("offline"));
+    let id = ""; try { await client.send({}); } catch (error) { id = (error as RelaySendError).submissionId; }
+    expect(lease.cancel).not.toHaveBeenCalled(); expect(lease.accepted).not.toHaveBeenCalled();
+    await client.send({}, { submissionId: id, screenshot: true });
+    expect(attachment.freeze.mock.calls).toEqual([[id, false, false], [id, true, false]]);
+    expect(replay.attach).toHaveBeenCalledWith(expect.objectContaining({ enabled: false }));
+  });
+  it("cancels a frozen lease on explicit cancellation", async () => {
+    const { replay, lease } = provider(); const pending = deferred<Response>(); fetcher.mockImplementationOnce(gated(pending.promise));
+    const controller = new AbortController(); const sending = fixture({ replay }).send({}, { signal: controller.signal });
+    controller.abort(); pending.resolve(response({})); await expect(sending).rejects.toMatchObject({ code: "cancelled" });
+    expect(lease.cancel).toHaveBeenCalledOnce(); expect(lease.accepted).not.toHaveBeenCalled();
   });
 });

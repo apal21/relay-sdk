@@ -1,0 +1,514 @@
+package app.feedbackrelay.replay
+
+import android.app.Activity
+import android.app.Application
+import android.annotation.TargetApi
+import android.graphics.Bitmap
+import android.media.MediaFormat
+import android.media.MediaMuxer
+import android.os.BatteryManager
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.Looper
+import android.os.PowerManager
+import android.os.Process
+import android.os.SystemClock
+import android.view.PixelCopy
+import android.view.WindowManager
+import app.feedbackrelay.sdk.RelayReplayAttachment
+import app.feedbackrelay.sdk.RelayReplayDestination
+import app.feedbackrelay.sdk.RelayReplayLease
+import java.io.File
+import java.io.InputStream
+import java.io.IOException
+import java.lang.ref.WeakReference
+import java.net.URI
+import java.nio.ByteBuffer
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.CancellationException
+import java.util.concurrent.Future
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.UUID
+import kotlin.math.roundToInt
+
+/** A private MP4 valid only until its lease expires or is cancelled. No image crosses a JS bridge. */
+data class RelayReplayMedia(
+    val file: File? = null,
+    val width: Int = 0,
+    val height: Int = 0,
+    val durationMs: Long = 0,
+    val startedBeforeEventMs: Long = 0,
+    val endedBeforeEventMs: Long = 0,
+    val omitted: String? = null,
+    val expiresAt: Long,
+)
+
+/** Shared native recorder used by the optional Kotlin facade and React Native adapter. */
+class RelayReplayCapture(private val application: Application, fps: Int? = null) {
+    private val fps = fps?.takeIf { it in 1..10 }
+    private val owners = mutableSetOf<Owner>()
+    private var destroyed = false
+
+    @Synchronized fun attach(destination: RelayReplayDestination): RelayReplayAttachment {
+        val key = Scope(application, scope(destination), destination.teamId, destination.appId)
+        synchronized(registry) {
+            val engine = if (!destroyed && destination.captureEnabled && Build.VERSION.SDK_INT >= 26) {
+                registry[key]?.takeIf { !it.retiring && it.fps == fps } ?: if (registry.isNotEmpty()) null else Engine(application, fps).also { registry[key] = it }
+            } else null
+            return Owner(destination, key, engine).also { owner -> owners.add(owner); engine?.addOwner(owner) }
+        }
+    }
+
+    /** Supplies an already-resumed host when a native bridge initializes after onResume. */
+    fun observe(activity: Activity) { synchronized(this) { owners.mapNotNull(Owner::engine).distinct() }.forEach { it.observe(activity) } }
+
+    fun materialize(lease: RelayReplayLease, callback: (RelayReplayMedia) -> Unit) {
+        val value = lease as? Lease
+        if (value == null || value.owner.capture !== this) { main.post { runCatching { callback(omission("cancelled")) } }; return }
+        if (synchronized(value.owner) { value.owner.leases[value.id] !== value }) {
+            main.post { runCatching { callback(omission(value.reason ?: "resource-pressure", value)) } }; return
+        }
+        run(value, { reason -> main.post { runCatching { callback(omission(reason, value)) } } }) { media, _ -> main.post { runCatching { callback(media) } } }
+    }
+
+    fun clear() {
+        val current = synchronized(this) { owners.toList() }
+        current.forEach { owner -> synchronized(owner) { owner.leases.values.toList() }.forEach(owner::cancel) }
+        current.mapNotNull(Owner::engine).distinct().forEach { it.clear() }
+    }
+
+    fun destroy() {
+        val current = synchronized(this) { if (destroyed) return; destroyed = true; owners.toList() }
+        current.forEach(Owner::detach)
+    }
+
+    internal fun deliver(lease: RelayReplayLease, send: (String, RelayReplayMedia, ReplayJob) -> Unit) {
+        val value = lease as? Lease ?: return
+        if (value.owner.capture !== this) return
+        if (synchronized(value.owner) { value.owner.leases[value.id] !== value }) return
+        run(value) { media, job -> send(value.id, media, job); value.owner.cancel(value) }
+    }
+
+    private fun run(lease: Lease, rejected: ((String) -> Unit)? = null, action: (RelayReplayMedia, ReplayJob) -> Unit) {
+        if (lease.cancelled.get() || SystemClock.elapsedRealtime() >= lease.deadline) { rejected?.invoke("expired"); return }
+        if (!lease.started.compareAndSet(false, true)) { rejected?.invoke("already-submitted"); return }
+        val engine = lease.owner.engine
+        val job = ReplayJob(minOf(lease.deadline, SystemClock.elapsedRealtime() + JOB_MILLIS))
+        lease.job = job
+        val task = Runnable {
+            if (!job.start()) return@Runnable
+            var succeeded = false
+            try {
+                job.check()
+                val media = lease.media ?: try {
+                    if (lease.cancelled.get()) omission("cancelled", lease) else engine?.mux(lease, job) ?: omission(lease.reason ?: "no-history", lease)
+                } catch (_: Exception) {
+                    lease.file?.let { runCatching { it.delete() } }; lease.file = null
+                    omission(if (job.expired()) "timeout" else "encoding-failed", lease)
+                }
+                lease.media = media
+                val available = if (media.file != null && !media.file.isFile) omission("file-unavailable", lease) else media
+                job.check(); action(available, job); succeeded = true
+            } catch (_: Exception) {
+                if (SystemClock.elapsedRealtime() >= lease.deadline) lease.owner.cancel(lease)
+            } finally {
+                job.release(); lease.timeout?.let(main::removeCallbacks); lease.timeout = null
+                if (lease.cancelled.get()) lease.cleanup() else if (!succeeded) lease.started.set(false)
+            }
+        }
+        try {
+            val executor = engine?.uploads ?: fallbackUploads
+            lease.future = executor.submit(task)
+            lease.timeout = Runnable { if (!job.finished.get()) {
+                job.cancel(); lease.future?.cancel(true)
+                if (job.cancelBeforeStart()) { lease.timeout = null; lease.started.set(false) }
+            } }.also { main.postDelayed(it, (job.deadline - SystemClock.elapsedRealtime()).coerceAtLeast(0)) }
+        } catch (_: Exception) {
+            job.cancel(); lease.future?.cancel(true)
+            if (job.cancelBeforeStart()) {
+                job.release()
+                if (lease.cancelled.get() || SystemClock.elapsedRealtime() >= lease.deadline) lease.owner.cancel(lease)
+                else lease.started.set(false)
+            }
+            rejected?.invoke("busy")
+        }
+    }
+
+    private inner class Owner(val destination: RelayReplayDestination, val key: Scope, val engine: Engine?) : RelayReplayAttachment {
+        val capture get() = this@RelayReplayCapture
+        val leases = mutableMapOf<String, Lease>()
+        private var detached = false
+
+        override fun freeze(submissionId: String, activity: Activity?, captureEnabled: Boolean, isRetry: Boolean): RelayReplayLease {
+            val now = SystemClock.uptimeMillis()
+            val elapsed = SystemClock.elapsedRealtime()
+            synchronized(this) {
+                leases.values.filter { elapsed >= it.deadline }.toList().forEach(::cancel)
+                leases[submissionId]?.takeIf { !it.cancelled.get() && elapsed < it.deadline }?.let { current ->
+                    if (captureEnabled && destination.captureEnabled) return current
+                    cancel(current)
+                }
+                if (leases.size >= 4) return Lease(this, submissionId, now, "resource-pressure")
+                val reason = when {
+                    detached || destroyed -> "destroyed"
+                    !captureEnabled || !destination.captureEnabled -> "capture-disabled"
+                    isRetry -> "retry-no-history"
+                    Build.VERSION.SDK_INT < 26 -> "unsupported-platform"
+                    engine == null -> "configuration-conflict"
+                    else -> null
+                }
+                if (reason == null && activity != null) engine?.observe(activity)
+                val lease = engine?.freeze(this, submissionId, now, elapsed + LEASE_MILLIS, reason, activity) ?: Lease(this, submissionId, now, reason ?: "no-history", deadline = elapsed + LEASE_MILLIS)
+                leases[submissionId] = lease
+                lease.expiry = Runnable { cancel(lease) }.also { main.postDelayed(it, (lease.deadline - SystemClock.elapsedRealtime()).coerceAtLeast(0)) }
+                return lease
+            }
+        }
+
+        override fun accepted(lease: RelayReplayLease) = Unit
+
+        override fun cancel(lease: RelayReplayLease) {
+            val value = lease as? Lease ?: return
+            if (value.owner !== this || !value.cancelled.compareAndSet(false, true)) return
+            value.job?.cancel(); value.future?.cancel(true)
+            synchronized(this) { if (leases[value.id] === value) leases.remove(value.id) }
+            val job = value.job
+            if (job == null || job.cancelBeforeStart() || job.finished.get()) value.cleanup()
+        }
+
+        override fun detach() {
+            val current = synchronized(this) { if (detached) return; detached = true; leases.values.toList() }
+            current.forEach(::cancel)
+            synchronized(this@RelayReplayCapture) { owners.remove(this) }
+            val retire = synchronized(registry) {
+                engine != null && engine.removeOwner(this) && (registry[key] === engine).also { if (it) engine.retiring = true }
+            }
+            if (retire) engine?.destroy()
+        }
+    }
+
+    private class Lease(val owner: Owner, val id: String, val invoked: Long, var reason: String?, var frames: List<ReplayFrame> = emptyList(), var format: MediaFormat? = null, val reserved: Long = 0,
+                        val deadline: Long = SystemClock.elapsedRealtime() + LEASE_MILLIS) : RelayReplayLease {
+        val expiresAt = System.currentTimeMillis() + (deadline - SystemClock.elapsedRealtime()).coerceAtLeast(0)
+        val cancelled = AtomicBoolean(false)
+        val started = AtomicBoolean(false)
+        private val cleaned = AtomicBoolean(false)
+        @Volatile var job: ReplayJob? = null
+        @Volatile var future: Future<*>? = null
+        @Volatile var file: File? = null
+        @Volatile var media: RelayReplayMedia? = null
+        var expiry: Runnable? = null
+        var timeout: Runnable? = null
+        fun cleanup() {
+            if (!cleaned.compareAndSet(false, true)) return
+            expiry?.let(main::removeCallbacks); expiry = null; timeout?.let(main::removeCallbacks); timeout = null
+            frames.forEach { it.bytes.fill(0) }; frames = emptyList(); format = null
+            file?.let { runCatching { it.delete() } }; file = null; media = null
+            owner.engine?.release(this)
+        }
+    }
+
+    @TargetApi(26)
+    private class Engine(val application: Application, val fps: Int?) {
+        private val lock = Any()
+        private val buffer = ReplayBuffer()
+        private val owners = mutableSetOf<Owner>()
+        private val leases = mutableSetOf<Lease>()
+        private val thread = HandlerThread("RelayReplayCodec").apply { start() }
+        private val codec = Handler(thread.looper)
+        private var uploadsStopped = false
+        private var codecStopped = false
+        @Volatile var retiring = false
+        val uploads = uploadExecutor { synchronized(lock) { uploadsStopped = true }; retireIfReady() }
+        private var encoder: ReplayEncoder? = null
+        private val cadences = mutableMapOf<Long, Long>()
+        private var format: MediaFormat? = null
+        private var host = WeakReference<Activity>(null)
+        private var resumed = false
+        @Volatile private var destroyed = false
+        private var generation = 0L
+        private var bitmapBusy = false
+        private var bitmapBytes = 0L
+        private var reason = "no-history"
+        private val automatic = ReplayAutoPolicy()
+        private var captureStarted = 0L
+        private var frameMillis = 0.0
+        private var missedSample = false
+        private var budgetPressure = false
+        private var nextTickAt = 0L
+        private var lastSignals = SystemClock.uptimeMillis()
+        private var lastCpu = Process.getElapsedCpuTime()
+        private var lastKeyframeRequest = 0L
+        private val lifecycle = object : Application.ActivityLifecycleCallbacks {
+            override fun onActivityResumed(activity: Activity) = observe(activity, true)
+            override fun onActivityPaused(activity: Activity) { if (host.get() === activity) { resumed = false; clear("background", false); host.clear() } }
+            override fun onActivityDestroyed(activity: Activity) = onActivityPaused(activity)
+            override fun onActivityCreated(activity: Activity, state: Bundle?) = Unit
+            override fun onActivityStarted(activity: Activity) = Unit
+            override fun onActivityStopped(activity: Activity) = Unit
+            override fun onActivitySaveInstanceState(activity: Activity, state: Bundle) = Unit
+        }
+        private val tick = object : Runnable {
+            override fun run() {
+                if (destroyed) return
+                if (fps == null && nextTickAt > 0 && SystemClock.uptimeMillis() - nextTickAt > 100) synchronized(lock) { missedSample = true }
+                try { sample() } catch (_: Exception) { clear("capture-failed", false) }
+                if (resumed) {
+                    nextTickAt = SystemClock.uptimeMillis() + (1_000L / (fps ?: automatic.fps)).coerceAtLeast(100)
+                    main.postAtTime(this, nextTickAt)
+                }
+            }
+        }
+        private val drain = object : Runnable {
+            override fun run() {
+                if (destroyed || !resumed || encoder == null) return
+                try { encoder?.drain(); synchronized(lock) { format = encoder?.format } } catch (_: Exception) { clear("encoding-failed", false) }
+                catch (_: OutOfMemoryError) { clear("resource-pressure", false) }
+                if (!destroyed && resumed && encoder != null) codec.postDelayed(this, 100)
+            }
+        }
+
+        init {
+            try { application.registerActivityLifecycleCallbacks(lifecycle); codec.post { try { ReplayCache.pruneOnce(application.cacheDir) } catch (_: Exception) { } } }
+            catch (error: Exception) { uploads.shutdownNow(); thread.quitSafely(); throw error }
+        }
+
+        fun addOwner(owner: Owner) { synchronized(lock) { owners.add(owner) } }
+        fun removeOwner(owner: Owner): Boolean = synchronized(lock) { owners.remove(owner); owners.isEmpty() }
+
+        fun observe(activity: Activity, fromResume: Boolean = false) {
+            main.post {
+                try {
+                    if (destroyed || activity.isDestroyed || activity.isFinishing || activity.isChangingConfigurations || (!fromResume && !eligible(activity))) return@post
+                    synchronized(lock) { owners.toList() }.forEach { owner -> synchronized(owner) { owner.leases.values.filter { SystemClock.elapsedRealtime() >= it.deadline }.toList() }.forEach(owner::cancel) }
+                    if (host.get() === activity && resumed) return@post
+                    if (host.get() !== activity) { clear("window-changed", false); host = WeakReference(activity) }
+                    resumed = true; nextTickAt = SystemClock.uptimeMillis(); main.removeCallbacks(tick); main.post(tick)
+                } catch (_: Exception) { clear("capture-failed", false) }
+            }
+        }
+
+        fun clear(reason: String = "cleared", cancelLeases: Boolean = true) {
+            val current = synchronized(lock) { generation++; buffer.clear(); format = null; this.reason = reason; if (cancelLeases) leases.toList() else emptyList() }
+            current.forEach { it.owner.cancel(it) }
+            codec.post { codec.removeCallbacks(drain); val currentEncoder = encoder; encoder = null; cadences.clear(); runCatching { currentEncoder?.close() } }
+        }
+
+        fun destroy() {
+            destroyed = true; resumed = false
+            main.removeCallbacks(tick); host.clear()
+            runCatching { application.unregisterActivityLifecycleCallbacks(lifecycle) }
+            clear("destroyed"); uploads.shutdownNow()
+            codec.post { codec.removeCallbacks(drain); synchronized(lock) { codecStopped = true }; thread.quitSafely(); retireIfReady() }
+        }
+
+        fun freeze(owner: Owner, id: String, invoked: Long, deadline: Long, omission: String?, activity: Activity?): Lease = synchronized(lock) {
+            if (omission != null) return@synchronized Lease(owner, id, invoked, omission, deadline = deadline)
+            val source = host.get()
+            val unavailable = try {
+                when {
+                    !resumed || source == null || (activity != null && source !== activity) || !eligible(source) -> "no-foreground-window"
+                    (source.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) != 0 -> "protected-content"
+                    else -> null
+                }
+            } catch (_: Exception) { "capture-failed" }
+            if (unavailable != null) return@synchronized Lease(owner, id, invoked, unavailable, deadline = deadline)
+            val eligible = buffer.eligible(invoked * 1_000)
+            val bytes = eligible.sumOf { it.bytes.size.toLong() }
+            val reserve = bytes * 2 + 128 * 1024
+            if (eligible.isEmpty() || format == null) return@synchronized Lease(owner, id, invoked, reason, deadline = deadline)
+            if (leases.size >= 4 || buffer.byteSize + bitmapBytes + leases.sumOf(Lease::reserved) + reserve > TOTAL_BYTES)
+                return@synchronized Lease(owner, id, invoked, "resource-pressure", deadline = deadline)
+            val copied = ArrayList<ReplayFrame>()
+            try {
+                eligible.forEach { copied.add(it.copy(bytes = it.bytes.copyOf())) }
+                Lease(owner, id, invoked, null, copied, copyFormat(format!!), reserve, deadline).also { leases.add(it) }
+            } catch (_: Exception) { copied.forEach { it.bytes.fill(0) }; Lease(owner, id, invoked, "encoding-failed", deadline = deadline) }
+            catch (_: OutOfMemoryError) { copied.forEach { it.bytes.fill(0) }; Lease(owner, id, invoked, "resource-pressure", deadline = deadline) }
+        }
+
+        fun release(lease: Lease) { synchronized(lock) { leases.remove(lease) }; retireIfReady() }
+
+        private fun retireIfReady() {
+            val settled = synchronized(lock) { destroyed && codecStopped && uploadsStopped && !bitmapBusy && leases.isEmpty() }
+            if (settled) synchronized(registry) { registry.entries.removeAll { it.value === this } }
+        }
+
+        fun mux(lease: Lease, job: ReplayJob): RelayReplayMedia {
+            lease.reason?.let { return omission(it, lease) }
+            val frames = lease.frames
+            val mediaFormat = lease.format
+            if (lease.cancelled.get() || frames.isEmpty() || mediaFormat == null) return omission("no-history", lease)
+            val first = frames.first().timestampUs
+            val last = frames.last()
+            val clipEnd = minOf(lease.invoked, last.timestampUs / 1_000 + last.cadenceUs / 1_000)
+            val duration = clipEnd - first / 1_000
+            if (duration <= 0 || duration > 10_000) return omission("no-history", lease)
+            job.check()
+            val file = ReplayCache.create(application.cacheDir, lease.expiresAt).also { lease.file = it }
+            var muxer: MediaMuxer? = null
+            var started = false
+            try {
+                val writer = MediaMuxer(file.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4).also { muxer = it }
+                val track = writer.addTrack(mediaFormat); writer.start(); started = true
+                frames.forEach { frame ->
+                    job.check(); val info = android.media.MediaCodec.BufferInfo().apply { set(0, frame.bytes.size, frame.timestampUs - first, if (frame.keyframe) android.media.MediaCodec.BUFFER_FLAG_KEY_FRAME else 0) }
+                    writer.writeSampleData(track, ByteBuffer.wrap(frame.bytes), info)
+                }
+                writer.writeSampleData(track, ByteBuffer.allocate(0), android.media.MediaCodec.BufferInfo().apply { set(0, 0, clipEnd * 1_000 - first, android.media.MediaCodec.BUFFER_FLAG_END_OF_STREAM) })
+                job.check(); writer.stop(); started = false
+                if (file.length() + frames.sumOf { it.bytes.size.toLong() } > lease.reserved) throw IllegalStateException("Replay storage limit exceeded")
+                return RelayReplayMedia(file, mediaFormat.getInteger(MediaFormat.KEY_WIDTH), mediaFormat.getInteger(MediaFormat.KEY_HEIGHT),
+                    duration, lease.invoked - first / 1_000, lease.invoked - clipEnd,
+                    expiresAt = lease.expiresAt)
+            } finally { if (started) runCatching { muxer?.stop() }; runCatching { muxer?.release() } }
+        }
+
+        private fun sample() {
+            val activity = host.get()
+            if (!resumed || activity == null || !eligible(activity)) { clear("no-foreground-window", false); return }
+            if ((activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) != 0) { clear("protected-content", false); return }
+            signals()
+            val view = activity.window.peekDecorView() ?: return
+            if (view.width <= 0 || view.height <= 0) return
+            val scale = minOf(1.0, 720.0 / maxOf(view.width, view.height))
+            val width = maxOf(2, ((view.width * scale).roundToInt() / 2) * 2)
+            val height = maxOf(2, ((view.height * scale).roundToInt() / 2) * 2)
+            val bytes = width.toLong() * height * 4
+            val epoch: Long
+            synchronized(lock) {
+                buffer.trim(SystemClock.uptimeMillis() * 1_000)
+                if (bitmapBusy) { if (fps == null) missedSample = true; return }
+                if (buffer.byteSize + leases.sumOf(Lease::reserved) + bytes > TOTAL_BYTES) {
+                    if (fps == null) { missedSample = true; budgetPressure = true }; return
+                }
+                bitmapBusy = true; bitmapBytes = bytes; epoch = generation
+                if (fps == null) captureStarted = SystemClock.uptimeMillis()
+            }
+            val bitmap = try { Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888) }
+            catch (_: Exception) { releaseBitmap(null); return }
+            catch (_: OutOfMemoryError) { releaseBitmap(null); return }
+            val timestampUs = SystemClock.uptimeMillis() * 1_000
+            val cadenceUs = 1_000_000L / (fps ?: automatic.fps)
+            try {
+                PixelCopy.request(activity.window, bitmap, { status ->
+                    val usable = try { status == PixelCopy.SUCCESS && resumed && host.get() === activity && eligible(activity) && (activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) == 0 && synchronized(lock) { epoch == generation } } catch (_: Exception) { false }
+                    if (!usable) { releaseBitmap(bitmap); return@request }
+                    try { if (!codec.post {
+                        try {
+                            if (destroyed || !resumed || host.get() !== activity || !eligible(activity) || synchronized(lock) { epoch != generation }) return@post
+                            if ((activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) != 0) { clear("protected-content", false); return@post }
+                            if (encoder == null) { encoder = ReplayEncoder(width, height) { frame -> synchronized(lock) {
+                                val cadence = cadences.remove(frame.timestampUs) ?: cadenceUs
+                                if (epoch == generation) {
+                                    val available = (TOTAL_BYTES - bitmapBytes - leases.sumOf(Lease::reserved)).coerceIn(0, ReplayBuffer.MAX_BYTES.toLong()).toInt()
+                                    buffer.add(frame.copy(cadenceUs = cadence), available); reason = "no-history"
+                                } else frame.bytes.fill(0)
+                            } }; codec.postDelayed(drain, 100) }
+                            if (timestampUs / 1_000 - lastKeyframeRequest >= 1_000) { encoder?.requestKeyframe(); lastKeyframeRequest = timestampUs / 1_000 }
+                            cadences[timestampUs] = cadenceUs
+                            if (cadences.size > 20) cadences.remove(cadences.keys.min())
+                            encoder?.encode(bitmap, timestampUs)
+                            synchronized(lock) { format = encoder?.format }
+                        } catch (_: Exception) { clear("encoding-failed", false) }
+                        catch (_: OutOfMemoryError) { clear("resource-pressure", false) }
+                        finally { releaseBitmap(bitmap) }
+                    }) releaseBitmap(bitmap) } catch (_: Exception) { releaseBitmap(bitmap) }
+                }, main)
+            } catch (_: Exception) { releaseBitmap(bitmap) }
+        }
+
+        private fun releaseBitmap(bitmap: Bitmap?) {
+            runCatching { bitmap?.recycle() }
+            synchronized(lock) {
+                if (fps == null && captureStarted > 0) {
+                    if (bitmap == null) { budgetPressure = true; missedSample = true }
+                    else {
+                        val elapsed = (SystemClock.uptimeMillis() - captureStarted).coerceAtLeast(1).toDouble()
+                        frameMillis = if (frameMillis == 0.0) elapsed else frameMillis * 0.75 + elapsed * 0.25
+                    }
+                }
+                captureStarted = 0; bitmapBusy = false; bitmapBytes = 0
+            }
+            retireIfReady()
+        }
+
+        private fun signals() {
+            if (fps != null) return
+            val now = SystemClock.uptimeMillis(); if (now - lastSignals < 2_500) return
+            val cpu = Process.getElapsedCpuTime()
+            val cost: Double; val missed: Boolean; val pressure: Boolean
+            synchronized(lock) { cost = frameMillis; missed = missedSample; pressure = budgetPressure; missedSample = false; budgetPressure = false }
+            try {
+                val runtime = Runtime.getRuntime()
+                val memoryPressure = (runtime.totalMemory() - runtime.freeMemory()).toDouble() / runtime.maxMemory() > 0.8
+                val cpuPressure = lastSignals > 0 && (cpu - lastCpu).toDouble() / (now - lastSignals) > 0.7
+                val power = application.getSystemService(PowerManager::class.java)
+                val battery = application.getSystemService(BatteryManager::class.java)?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) ?: -1
+                val thermal = Build.VERSION.SDK_INT >= 29 && power?.currentThermalStatus?.let { it >= PowerManager.THERMAL_STATUS_MODERATE } == true
+                automatic.update(pressure || memoryPressure || power?.isPowerSaveMode == true || battery in 0..14 || thermal, cpuPressure, cost, missed)
+            } catch (_: Exception) { automatic.update(true, false, cost, true) }
+            lastSignals = now; lastCpu = cpu
+        }
+
+        private fun eligible(activity: Activity): Boolean = !activity.isDestroyed && !activity.isFinishing && !activity.isChangingConfigurations && activity.hasWindowFocus() && activity.window.peekDecorView()?.isAttachedToWindow == true
+    }
+
+    companion object {
+        private const val LEASE_MILLIS = 60_000L
+        private const val JOB_MILLIS = 30_000L
+        private const val TOTAL_BYTES = 8 * 1024 * 1024L
+        private val main = Handler(Looper.getMainLooper())
+        private data class Scope(val application: Application, val backend: String, val teamId: String, val appId: String)
+        private val registry = mutableMapOf<Scope, Engine>()
+        private val fallbackUploads by lazy { uploadExecutor() }
+        private fun uploadExecutor(stopped: (() -> Unit)? = null) = object : ThreadPoolExecutor(1, 1, 30, TimeUnit.SECONDS, ArrayBlockingQueue<Runnable>(4), { task -> Thread(task, "RelayReplayUpload").apply { isDaemon = true } }) {
+            override fun terminated() { stopped?.invoke() }
+        }.apply { allowCoreThreadTimeOut(true) }
+        private fun scope(value: RelayReplayDestination): String {
+            val uri = URI(value.baseUrl.trimEnd('/'))
+            val port = if (uri.port >= 0) uri.port else if (uri.scheme.equals("https", true)) 443 else 80
+            return "${uri.scheme?.lowercase()}://${uri.host?.lowercase()}:$port${uri.rawPath}"
+        }
+        private fun omission(reason: String, lease: Lease? = null) = RelayReplayMedia(omitted = reason, expiresAt = lease?.expiresAt ?: System.currentTimeMillis())
+        private fun copyFormat(value: MediaFormat): MediaFormat = MediaFormat.createVideoFormat("video/avc", value.getInteger(MediaFormat.KEY_WIDTH), value.getInteger(MediaFormat.KEY_HEIGHT)).apply {
+            listOf("csd-0", "csd-1").forEach { key -> value.getByteBuffer(key)?.duplicate()?.let { buffer -> val bytes = ByteArray(buffer.remaining()); buffer.get(bytes); setByteBuffer(key, ByteBuffer.wrap(bytes)) } }
+        }
+    }
+}
+
+internal object ReplayCache {
+    private val pruned = AtomicBoolean(false)
+    private val ownedName = Regex("^(\\d{1,19})-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\.mp4$")
+    fun create(cache: File, expiresAt: Long): File {
+        val folder = File(cache, "relay-replay")
+        if (!folder.isDirectory && !folder.mkdirs()) throw IOException("Replay cache is unavailable")
+        return File(folder, "$expiresAt-${UUID.randomUUID()}.mp4").also { if (!it.createNewFile()) throw IOException("Replay cache file is unavailable") }
+    }
+    fun pruneOnce(cache: File) { if (pruned.compareAndSet(false, true)) runCatching { prune(cache, System.currentTimeMillis()) } }
+    fun prune(cache: File, now: Long) {
+        File(cache, "relay-replay").listFiles()?.forEach { file ->
+            val expiry = ownedName.matchEntire(file.name)?.groupValues?.get(1)?.toLongOrNull()
+            if (expiry != null && expiry <= now && file.isFile) runCatching { file.delete() }
+        }
+    }
+}
+
+internal class ReplayJob(val deadline: Long) {
+    private val cancelled = AtomicBoolean(false)
+    val finished = AtomicBoolean(false)
+    private val state = AtomicInteger(0)
+    @Volatile var disconnect: (() -> Unit)? = null
+    @Volatile var input: InputStream? = null
+    fun expired() = SystemClock.elapsedRealtime() >= deadline
+    fun start() = state.compareAndSet(0, 1)
+    fun cancelBeforeStart(): Boolean = state.compareAndSet(0, 2).also { if (it) finished.set(true) }
+    fun check() { if (cancelled.get() || expired() || Thread.currentThread().isInterrupted) throw CancellationException() }
+    fun cancel() { cancelled.set(true); runCatching { input?.close() }; runCatching { disconnect?.invoke() } }
+    fun release() { state.set(2); finished.set(true); input = null; disconnect = null }
+}

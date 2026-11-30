@@ -1,10 +1,10 @@
 import type { Screenshot } from "./types";
 
-export interface CaptureOptions { signal: AbortSignal; privateSelectors?: readonly string[] }
+export interface CaptureOptions { signal: AbortSignal; privateSelectors?: readonly string[]; maxEdge?: number }
 let rendering = false;
 
 /** DOM rendering only: never invokes screen sharing, a proxy, or an SDK-owned upload. */
-export async function captureViewport({ signal, privateSelectors = [] }: CaptureOptions): Promise<Screenshot | undefined> {
+async function renderViewport<T>({ signal, privateSelectors = [], maxEdge }: CaptureOptions, consume: (canvas: HTMLCanvasElement) => Promise<T>): Promise<T | undefined> {
   if (signal.aborted || rendering) return undefined;
   rendering = true;
   let width: number; let height: number; let scrollX: number; let scrollY: number; let scale: number; let selector: string;
@@ -14,22 +14,25 @@ export async function captureViewport({ signal, privateSelectors = [] }: Capture
     scrollX = window.scrollX;
     scrollY = window.scrollY;
     scale = Math.min(window.devicePixelRatio || 1, 2);
+    if (maxEdge !== undefined) scale = Math.min(1, maxEdge / Math.max(width, height));
+    if (!(width > 0 && height > 0 && Number.isFinite(width + height + scale))) { rendering = false; return undefined; }
     selector = ["input[type='password']", "[data-relay-private]", ...privateSelectors].join(",");
   } catch { rendering = false; return undefined; }
   let finished = false;
   let timer: ReturnType<typeof setTimeout>;
   let frame: Element | undefined;
+  const removeFrame = () => { try { frame?.remove(); } catch {} };
   let abort: () => void;
   const cancelled = new Promise<undefined>((resolve) => {
     abort = () => {
       finished = true;
-      frame?.remove();
+      removeFrame();
       resolve(undefined);
     };
     timer = setTimeout(abort, 5_000);
     signal.addEventListener("abort", abort, { once: true });
   });
-  const work = (async (): Promise<Screenshot | undefined> => {
+  const work = (async (): Promise<T | undefined> => {
     const { default: html2canvas } = await import("html2canvas");
     if (finished || signal.aborted) return undefined;
     const excluded = new Set<Element>();
@@ -61,7 +64,7 @@ export async function captureViewport({ signal, privateSelectors = [] }: Capture
       onclone: (clonedDocument) => {
         frame = clonedDocument.defaultView?.frameElement ?? frame;
         if (finished || signal.aborted) {
-          frame?.remove();
+          removeFrame();
           throw new Error("Relay capture cancelled.");
         }
       },
@@ -71,13 +74,11 @@ export async function captureViewport({ signal, privateSelectors = [] }: Capture
     // single newly-created frame, never remove pre-existing or later captures.
     frame ??= Array.from(document.querySelectorAll("iframe.html2canvas-container")).find((container) => !before.has(container));
     const canvas = await rendering;
-    if (finished || signal.aborted) { canvas.width = canvas.height = 0; return undefined; }
-    const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
-    const result = blob && !finished && !signal.aborted
-      ? { mimeType: "image/png" as const, width: canvas.width, height: canvas.height, blob }
-      : undefined;
-    canvas.width = canvas.height = 0;
-    return result;
+    try {
+      if (finished || signal.aborted) return undefined;
+      const result = await consume(canvas);
+      return !finished && !signal.aborted ? result : undefined;
+    } finally { canvas.width = canvas.height = 0; }
   })().catch(() => undefined).finally(() => { rendering = false; });
   try {
     return await Promise.race([work, cancelled]);
@@ -85,6 +86,18 @@ export async function captureViewport({ signal, privateSelectors = [] }: Capture
     finished = true;
     clearTimeout(timer!);
     signal.removeEventListener("abort", abort!);
-    frame?.remove();
+    removeFrame();
   }
+}
+
+export function captureViewport(options: CaptureOptions): Promise<Screenshot | undefined> {
+  return renderViewport(options, async canvas => {
+    const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, "image/png"));
+    return blob ? { mimeType: "image/png" as const, width: canvas.width, height: canvas.height, blob } : undefined;
+  });
+}
+
+/** The optional recorder consumes pixels directly, without a PNG encode/decode. */
+export function captureReplayFrame(options: CaptureOptions, consume: (canvas: HTMLCanvasElement) => void): Promise<boolean | undefined> {
+  return renderViewport(options, async canvas => { consume(canvas); return true; });
 }

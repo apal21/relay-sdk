@@ -41,7 +41,7 @@ public struct RelayFormData: Sendable {
             let count = parts.reduce(0) { value, part in if case .text = part.content { return value }; return value + 1 }
             guard count > 0 else { return self }
             guard limits.maxFiles > 0, limits.maxFileBytes > 0, limits.maxTotalFileBytes > 0, count <= limits.maxFiles else {
-                throw RelaySendError(.invalidData, "Files are disabled or exceed the backend file count limit.")
+                throw RelaySendError(.invalidData, "Files are disabled or exceed the configured file count limit.")
             }
             var sizes: [Int] = []; var total = 0
             // Approve every known size before reading any file contents.
@@ -62,7 +62,7 @@ public struct RelayFormData: Sendable {
                 }
                 let sum = total.addingReportingOverflow(size)
                 guard size >= 0, size <= limits.maxFileBytes, !sum.overflow, sum.partialValue <= limits.maxTotalFileBytes else {
-                    throw RelaySendError(.invalidData, "Multipart files exceed the backend per-file or combined byte limit.")
+                    throw RelaySendError(.invalidData, "Multipart files exceed the configured per-file or combined byte limit.")
                 }
                 total = sum.partialValue; sizes.append(size)
             }

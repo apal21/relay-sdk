@@ -1,4 +1,5 @@
-import { createRelayClient } from '@feedbackrelay/web';
+import { createRelayClient, RelaySendError } from '@feedbackrelay/web';
+import { createReplayRecorder } from '@feedbackrelay/web/replay';
 import './style.css';
 
 const input = (id: string) => document.querySelector<HTMLInputElement>(`#${id}`)!;
@@ -7,12 +8,14 @@ const status = document.querySelector<HTMLParagraphElement>('#status')!;
 const output = document.querySelector<HTMLPreElement>('#results')!;
 const pending = new Set<AbortController>();
 const owners = new Set<ReturnType<typeof createRelayClient>>();
+const peers = new Map<string, ReturnType<typeof createRelayClient>>();
 const results: unknown[] = [];
 let client: ReturnType<typeof createRelayClient>;
 let formClient: ReturnType<typeof createRelayClient>;
 let serverURL = '';
 let currentRelayId = 'contact';
 let generation = 0;
+let replay: ReturnType<typeof createReplayRecorder> | undefined;
 let retry: { data: unknown; submissionId: string; owner: ReturnType<typeof createRelayClient>; relayId: string } | undefined;
 
 function show(value: unknown): void {
@@ -28,17 +31,20 @@ function message(error: unknown): string {
 function apply(): void {
   generation++;
   for (const owner of owners) owner.destroy();
-  owners.clear();
+  owners.clear(); peers.clear();
+  replay?.destroy(); replay = undefined;
   retry = undefined;
   button('retry').disabled = true;
   try {
     serverURL = input('base-url').value.trim().replace(/\/+$/, '');
     currentRelayId = input('relay-id').value.trim();
+    const fps = document.querySelector<HTMLSelectElement>('#replay-fps')!.value;
+    if (input('enable-replay').checked) replay = createReplayRecorder({ fps: fps === 'auto' ? 'auto' : Number(fps) });
     client = makeClient(currentRelayId);
     formClient = currentRelayId === 'contact' ? client : makeClient('contact');
     const endpoint = `${serverURL}/v1/sdk/teams/local-team/relays/contact`;
     for (const form of document.querySelectorAll<HTMLFormElement>('form[data-relay-example]')) form.action = endpoint;
-    status.textContent = 'Ready. Settings are fetched when you send.';
+    status.textContent = replay ? 'Ready. Replay records up to the last 10 seconds. Move or scroll before sending.' : 'Ready. Replay is off.';
   } catch (error) { status.textContent = message(error); }
 }
 
@@ -47,6 +53,7 @@ function makeClient(relayId: string): ReturnType<typeof createRelayClient> {
     appId: 'dev.relay.test.web', appVersion: '0.1.0', appBuild: 'web-test-app',
     teamId: 'local-team', relayId, publishableKey: 'pk_local_test', baseUrl: serverURL,
     screenshot: input('allow-screenshot').checked,
+    ...(replay ? { replay } : {}),
     context: { source: 'web-test-app', userId: 'synthetic-demo-user' },
   });
   owners.add(owner);
@@ -83,11 +90,11 @@ function sample(): unknown {
   }
 }
 
-async function send(data: unknown, submissionId: string = crypto.randomUUID(), current = client, relayId = currentRelayId): Promise<void> {
+async function send(data: unknown, submissionId?: string, current = client, relayId = currentRelayId): Promise<void> {
   const version = generation;
   const controller = new AbortController();
   const options = {
-    submissionId, signal: controller.signal, screenshot: !input('skip-screenshot').checked,
+    ...(submissionId ? { submissionId } : {}), signal: controller.signal, screenshot: !input('skip-screenshot').checked,
     ...(input('override-context').checked ? { context: { source: 'web-test-app', scope: 'one-send' } } : {}),
   };
   pending.add(controller);
@@ -95,12 +102,13 @@ async function send(data: unknown, submissionId: string = crypto.randomUUID(), c
   try {
     const receipt = await current.send(data, options);
     show({ relayId, receipt });
-    if (generation === version) status.textContent = `Accepted: ${submissionId}.`;
+    if (generation === version) status.textContent = `Accepted: ${receipt.submissionId}.`;
   } catch (error) {
-    show({ relayId, submissionId, error: message(error), cancelled: controller.signal.aborted });
+    const failedId = error instanceof RelaySendError ? error.submissionId : submissionId;
+    show({ relayId, submissionId: failedId, error: message(error), cancelled: controller.signal.aborted });
     if (generation === version) {
-      if ((current === client || current === formClient) && owners.has(current)) {
-        retry = { data, submissionId, owner: current, relayId };
+      if (failedId && (current === client || current === formClient) && owners.has(current)) {
+        retry = { data, submissionId: failedId, owner: current, relayId };
         button('retry').disabled = false;
       }
       status.textContent = message(error);
@@ -127,18 +135,21 @@ button('cancel').addEventListener('click', () => {
   status.textContent = 'Cancellation requested for active sends.';
 });
 button('multiple').addEventListener('click', () => {
-  const first = makeClient('no-screenshot'); const second = makeClient('diagnostic');
+  const peer = (id: string) => { let owner = peers.get(id); if (!owner) { owner = makeClient(id); peers.set(id, owner); } return owner; };
+  const first = peer('contact'); const second = peer('diagnostic');
   void Promise.allSettled([
-    send({ test: 'first relay' }, undefined, first, 'no-screenshot'),
+    send({ test: 'first relay' }, undefined, first, 'contact'),
     send(new Error('Synthetic second relay'), undefined, second, 'diagnostic'),
-  ]).finally(() => { for (const owner of [first, second]) { owner.destroy(); owners.delete(owner); } });
+  ]); // Keep clients alive for their independent video uploads; Apply/Destroy releases them.
 });
 button('concurrency').addEventListener('click', () => {
   const waiting = makeClient('wait');
   void Promise.allSettled(Array.from({ length: 5 }, (_, index) => send({ test: 'concurrency', index }, undefined, waiting, 'wait')))
     .finally(() => { waiting.destroy(); owners.delete(waiting); });
 });
-button('destroy').addEventListener('click', () => { generation++; for (const owner of owners) owner.destroy(); owners.clear(); retry = undefined; button('retry').disabled = true; status.textContent = 'Client destroyed. Apply connection to create another.'; });
+button('destroy').addEventListener('click', () => { generation++; for (const owner of owners) owner.destroy(); owners.clear(); peers.clear(); retry = undefined; button('retry').disabled = true; status.textContent = 'Client destroyed. Apply connection to create another.'; });
+button('clear-replay').addEventListener('click', () => { replay?.clear(); status.textContent = replay ? 'Replay history cleared.' : 'Replay is off.'; });
+button('destroy-replay').addEventListener('click', () => { replay?.destroy(); status.textContent = 'Recorder destroyed. Data sends still work. Apply connection to create another recorder.'; });
 button('set-context').addEventListener('click', () => {
   try { client.setContext({ source: 'web-test-app', userId: 'synthetic-demo-user' }); status.textContent = 'Demo context set for future sends.'; }
   catch (error) { status.textContent = message(error); }
@@ -160,5 +171,5 @@ document.querySelector<HTMLFormElement>('#enhanced-form')!.addEventListener('sub
   for (const name of new Set(Array.from(data.keys()))) if (name.startsWith('_relay_')) data.delete(name);
   void send(data, undefined, formClient, 'contact');
 });
-window.addEventListener('pagehide', event => { if (!event.persisted) for (const owner of owners) owner.destroy(); });
+window.addEventListener('pagehide', event => { if (!event.persisted) { for (const owner of owners) owner.destroy(); replay?.destroy(); } });
 apply();

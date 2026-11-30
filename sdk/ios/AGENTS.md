@@ -4,9 +4,9 @@ Read the host instructions and [README.md](README.md). Reuse its existing owner/
 
 ## Integrate
 
-Link the complete local RelaySDK package on iOS 15+/Swift 5.9+, including PrivacyInfo.xcprivacy. Keep a main-actor `RelayClient`. Create `RelayConfiguration` with required teamID, relayID and publishableKey.
+Core and RelayReplay declare iOS 15+/Swift 5.9+. Link the complete local package, including each selected product's PrivacyInfo.xcprivacy. Encoder availability is checked at runtime; unsupported replay must not block core events. Keep a main-actor `RelayClient`. Create `RelayConfiguration` with required teamID, relayID and publishableKey.
 
-`send(data: Any?, from: UIWindow?, options:)` is async throws and returns RelayReceipt. The same-label JSONValue overload supports .object literals. nil becomes JSON null. Errors/cycles/stored objects normalize automatically. No presenter, diagnostic flag or converter is needed. Missing window omits image/window readings.
+`send(data: Any?, from: UIWindow?, options:)` is async throws and returns RelayReceipt. The same-label JSONValue overload supports .object literals. nil becomes JSON null. Errors/cycles/stored objects normalize automatically. No presenter, diagnostic flag or converter is needed. Omitting `from` skips PNG capture and window-specific readings; replay selects its recording window independently.
 
 ## Errors, objects and retry
 
@@ -30,21 +30,37 @@ Pass caughtError directly and catch reporting failure separately from app recove
 
 ## Files, lifetime and changes
 
-RelayFormData append accepts text, Data or local file URLs. Append does not throw; send validates/reads files. Keep URLs readable/unchanged and any security-scoped grant active, or copy to host cache. Data/URL outside the builder is only diagnostic data. Never delete caller files. Bodies are assembled in memory; backend allowances must suit target devices.
+RelayFormData append accepts text, Data or local file URLs. Append does not throw; send validates/reads files. Keep URLs readable/unchanged and any security-scoped grant active, or copy to host cache. Data/URL outside the builder is only diagnostic data. Never delete caller files. Bodies are assembled in memory; local file allowances must suit target devices and service limits.
 
 Cancel the send Task or destroy the client. Native captures are not masked. Keep window-specific capture and late-result cleanup; no swizzling, window replacement, first-responder ownership or motion handlers.
 
 Edit Sources/RelaySDK; RN stages these sources. Use the README's iOS simulator tests; macOS swift test does not check UIKit. Run one build/runtime at a time and report unavailable checks.
 
+## Failure isolation
+
+Keep operational failures in the existing async error/result path; never convert a failed delivery into a receipt. Avoid SDK-owned traps and keep optional capture/diagnostics best effort. Invalid setup validation remains explicit. Add no error UI, console logging, automatic retries or blanket suppression of host errors.
+
 ## Contract and safety rules
 
 - Bind `teamId`/`relayId` at creation. Use one client per destination, at most four active sends per client. When replacing a client, clear its owner's saved retry state.
 - `send` preserves ordinary JSON. Errors, cycles and other non-JSON values get a size-limited diagnostic summary. Valid JSON over a byte/depth/node limit must fail, never silently truncate. No diagnostic flag, converter or extra send method.
-- GET current settings, then POST to `/v1/sdk/teams/{teamId}/relays/{relayId}` with `X-Relay-Key`. Use the actual body type: JSON envelope is `application/json`; form data is multipart with a generated boundary. Each file part has its own MIME type.
+- POST to `/v1/sdk/teams/{teamId}/relays/{relayId}` with `X-Relay-Key`. Use the actual body type: JSON envelope is `application/json`; form data is multipart with a generated boundary. Each file part has its own MIME type.
 - Preserve form order/repeats/binary. Reject caller `_relay_` names; append `_relay_metadata` JSON with `kind: data` and no `data` member. Captured screenshots use their separate `/uploads` flow.
-- Apply valid backend uploadLimits after GET, before file reads/capture/upload. Omitted limits on a valid enabled response use 10 files/3 MiB each/total; backend values may raise/lower them. Any zero disables file parts. Null/malformed limits or a failed/disabled GET never authorize fallback sends.
+- There is no settings GET. RelayConfiguration.uploadLimits is local: 10 files/3 MiB each/total by default; configured values may raise/lower them. Any zero disables file parts. Check count/size before file reads and networking; the server still enforces its own policy.
 - Keep the README's resource bounds: JSON/context 64 KiB each, metadata 128 KiB, diagnostics 32 KiB, multipart 1,000 caller parts/64 KiB names+text and screenshot 8 MiB/5-second capture budget. These are separate from file policy.
-- Context replaces rather than merges and is copied per send. Cancel old-user work before clearing identity context. Global/backend capture restrictions win over per-send enabling.
+- Context replaces rather than merges and is copied per send. Cancel old-user work before clearing identity context. Global capture restrictions win over per-send enabling.
 - Only diagnostic summaries redact common credential keys. Exact JSON, context, fields/files and screenshots are not automatically redacted. Keep app error recovery separate from reporting failure.
 
-The app owns all UI and file selection. Add no UI, automatic error interception, polling, gestures, queue, permissions or runtime dependency. Preserve required resources/notices. Licensing stays UNLICENSED; do not publish unless requested.
+The app owns all UI and file selection. Add no UI, global error interception, gestures, permissions or runtime dependency. The optional addon alone owns its bounded in-memory recording/media worker. Preserve required resources/notices. Licensing stays UNLICENSED; no open-source license has been selected. Do not publish unless requested.
+
+## Optional replay
+
+RelayReplay is a separate Swift product; RelaySDK contains only provider hooks. Keep VideoRecorder.swift independent of RelaySDK so the React Native addon can reuse it without native delivery. The native adapter owns replay HTTP through the package-shared bounded Foundation transport.
+
+Create one RelayReplayRecorder(fps: nil) and pass it to RelayClient(configuration: ..., replay: recorder). nil/invalid FPS uses automatic 1–5; fixed 1–10 is supported. setWindow selects the foreground app window; otherwise discover only an unambiguous key window. Share one recorder only across the same backend/team/app. Disabled capture must never start a recorder or reuse a captured clip on retry. Replay replaces PNG for attached clients.
+
+Freeze before input inspection. Send the event first and return its normal receipt, then run best-effort media work independently. Register omissions rather than failing accepted events. No automatic retries, audio or gestures. An explicit retry reuses original history for its original 60-second lease; unknown retry IDs never capture newer history.
+
+Keep real H.264 keyframe boundaries, ten-second maximum age, 2 MiB compressed ring, 8 MiB encoded retention/file/upload-body budget, four leases, one 30-second media worker and 720-pixel/500-kbit target. The UIKit raster and OS encoder buffers are additional bounded working memory. Clear/destroy must invalidate old callbacks and remove owned temporary MP4s. Backgrounding resets only the rolling capture epoch; preserve already frozen event clips through their original expiry. Temporary MP4s use the owned relay-replay directory and original-expiry filenames; prune only expired matching names once per process without reading file timestamps. Never delete host files. Context changes do not implicitly clear replay; call recorder.clear at the host's privacy boundary.
+
+Keep addon's SystemBootTime/35F9.1 privacy manifest and document host consent/recording-indicator obligations. Do not turn them into an SDK permission UI or a new masking framework. Test actual MP4 playback/duration, retry privacy restrictions, cancellation, scope isolation and resource bounds, one platform at a time.

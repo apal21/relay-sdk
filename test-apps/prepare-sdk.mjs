@@ -19,7 +19,7 @@ function npm(args, cwd) {
 
 const archives = [];
 // Expo uses the native package on phones and the web package in its .web files.
-for (const platform of target === 'react-native' ? ['react-native', 'web'] : ['web']) {
+for (const platform of target === 'react-native' ? ['react-native', 'react-native-replay', 'web'] : ['web']) {
   const sdk = resolve(root, '../sdk', platform);
   if (!existsSync(resolve(sdk, 'node_modules/.bin/tsc'))) npm(['ci', '--no-audit', '--no-fund'], sdk);
   npm(['pack'], sdk);

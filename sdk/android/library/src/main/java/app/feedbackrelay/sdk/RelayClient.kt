@@ -23,11 +23,16 @@ class RelayClient(private val application: Application, configuration: RelayConf
         var envelope: RelayEnvelope? = null
         var cancelNetwork: (() -> Unit)? = null
         var capture: RelayCapture? = null
+        var replay: RelayReplayLease? = null
     }
     private val configuration = configuration.copy(context = emptyMap())
     private val main = Handler(Looper.getMainLooper())
     private val native = RelayNativeSupport()
     private val sender = RelayDelivery(this.configuration, application.contentResolver)
+    private val replay = try { configuration.replay?.attach(RelayReplayDestination(
+        configuration.baseUrl, configuration.teamId, configuration.relayId, configuration.publishableKey,
+        configuration.appId ?: application.packageName, configuration.connectTimeoutMillis, configuration.readTimeoutMillis, configuration.screenshotEnabled,
+    )) } catch (_: Exception) { null }
     private val lock = Any()
     private val pending = mutableSetOf<Pending>()
     @Volatile private var context = JsonSnapshot.copyMap(configuration.context)
@@ -61,6 +66,7 @@ class RelayClient(private val application: Application, configuration: RelayConf
         onMain {
             current.forEach { finish(it, failure(it, "cancelled", "Submission was cancelled because RelayClient was destroyed.")) }
             native.destroy(); sender.shutdown()
+            try { replay?.detach() } catch (_: Exception) { }
         }
     }
 
@@ -90,27 +96,25 @@ class RelayClient(private val application: Application, configuration: RelayConf
             val snapshotContext = JsonSnapshot.copyMap(options.context ?: context)
             val screenshot = options.screenshotEnabled != false
             val timestamp = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply { timeZone = TimeZone.getTimeZone("UTC") }.format(Date())
+            current.replay = try { replay?.freeze(id, activity, configuration.screenshotEnabled && screenshot, options.submissionId != null) } catch (_: Exception) { null }
             val values = data()
             onMain {
                 if (current.terminal.get()) return@onMain
                 if (destroyed) { finish(current, failure(current, "cancelled", "Submission was cancelled because RelayClient was destroyed.")); return@onMain }
-                val host = current.source.get()
-                current.envelope = RelayEnvelope(id, timestamp, values.kind, values.value,
-                    AndroidDiagnostics.app(application, configuration.appId, configuration.appVersion, configuration.appBuild),
-                    RelaySdk(), AndroidDiagnostics.collect(host ?: application), snapshotContext, null, values.multipart)
-                if (JsonSnapshot.utf8(current.envelope!!.toJson().toString()).size > 128 * 1024) {
-                    finish(current, failure(current, "invalid-data", "Submission exceeds 128 KiB. Reduce the data and try again.")); return@onMain
+                try {
+                    val host = current.source.get()
+                    val app = try { AndroidDiagnostics.app(application, configuration.appId, configuration.appVersion, configuration.appBuild) }
+                    catch (_: Exception) { RelayApp(configuration.appId ?: "unknown", configuration.appVersion, configuration.appBuild) }
+                    val device = try { AndroidDiagnostics.collect(host ?: application) } catch (_: Exception) { emptyMap() }
+                    current.envelope = RelayEnvelope(id, timestamp, values.kind, values.value,
+                        app, RelaySdk(), device, snapshotContext, null, values.multipart)
+                    if (JsonSnapshot.utf8(current.envelope!!.toJson().toString()).size > 128 * 1024) {
+                        finish(current, failure(current, "invalid-data", "Submission exceeds 128 KiB. Reduce the data and try again.")); return@onMain
+                    }
+                    prepareContent(current, screenshot)
+                } catch (_: Exception) {
+                    finish(current, failure(current, "delivery", "Could not prepare the submission. Please try again."))
                 }
-                val cancel = sender.loadConfiguration { result -> onMain configurationResult@{
-                    if (current.terminal.get()) return@configurationResult
-                    if (destroyed) { finish(current, failure(current, "cancelled", "Submission was cancelled because RelayClient was destroyed.")); return@configurationResult }
-                    current.cancelNetwork = null
-                    result.fold({ settings ->
-                        if (!settings.enabled) finish(current, failure(current, "disabled", "This relay is disabled."))
-                        else prepareContent(current, settings, screenshot)
-                    }, { finish(current, wrap(current, it, "configuration")) })
-                } }
-                if (current.terminal.get()) cancel() else current.cancelNetwork = cancel
             }
         } catch (_: Exception) {
             onMain { finish(current, failure(current, "invalid-data", "Data, context or multipart input exceeds its limits or is invalid.")) }
@@ -118,24 +122,24 @@ class RelayClient(private val application: Application, configuration: RelayConf
         return current.operation
     }
 
-    private fun prepareContent(current: Pending, settings: RelayRuntimeConfiguration, screenshot: Boolean) {
+    private fun prepareContent(current: Pending, screenshot: Boolean) {
         val multipart = current.envelope!!.multipart
-        if (multipart == null) { capture(current, settings, screenshot); return }
-        val cancel = sender.prepareMultipart(multipart, settings.uploadLimits) { result -> onMain {
+        if (multipart == null) { capture(current, screenshot); return }
+        val cancel = sender.prepareMultipart(multipart, configuration.uploadLimits) { result -> onMain {
             if (current.terminal.get()) { result.onSuccess(RelayMultipart::clear); return@onMain }
             current.cancelNetwork = null
             result.fold({ prepared ->
                 current.envelope = current.envelope!!.copy(multipart = prepared)
-                capture(current, settings, screenshot)
+                capture(current, screenshot)
             }, { finish(current, wrap(current, it, "invalid-data")) })
         } }
         if (current.terminal.get()) cancel() else current.cancelNetwork = cancel
     }
 
-    private fun capture(current: Pending, settings: RelayRuntimeConfiguration, screenshot: Boolean) {
+    private fun capture(current: Pending, screenshot: Boolean) {
         if (destroyed) { finish(current, failure(current, "cancelled", "Submission was cancelled because RelayClient was destroyed.")); return }
         val host = current.source.get()
-        if (settings.screenshotEnabled && configuration.screenshotEnabled && screenshot && host != null) {
+        if (configuration.replay == null && configuration.screenshotEnabled && screenshot && host != null) {
             current.capture = native.capture(host) { image ->
                 if (current.terminal.get()) image?.clear() else {
                     current.capture = null
@@ -164,12 +168,19 @@ class RelayClient(private val application: Application, configuration: RelayConf
     private fun finish(current: Pending, result: Result<RelayReceipt>) {
         if (!current.terminal.compareAndSet(false, true)) return
         val wasActive = synchronized(lock) { pending.remove(current) }
-        current.cancelNetwork?.invoke(); current.cancelNetwork = null
-        current.capture?.cancel(); current.capture = null
+        try { current.cancelNetwork?.invoke() } catch (_: Exception) { }
+        current.cancelNetwork = null
+        try { current.capture?.cancel() } catch (_: Exception) { }
+        current.capture = null
         current.envelope?.screenshot?.clear(); current.envelope?.multipart?.clear(); current.envelope = null; current.source.clear()
         current.operation.release()
         val callback = current.callback; current.callback = null
         val outcome = if (destroyed && wasActive) failure(current, "cancelled", "Submission was cancelled because RelayClient was destroyed.") else result
+        val lease = current.replay; current.replay = null
+        if (lease != null) try {
+            if (outcome.isSuccess) replay?.accepted(lease)
+            else if ((outcome.exceptionOrNull() as? RelaySendException)?.code == "cancelled") replay?.cancel(lease)
+        } catch (_: Exception) { }
         runCatching { callback?.invoke(outcome) }
     }
 

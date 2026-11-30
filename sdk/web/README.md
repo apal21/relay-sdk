@@ -2,7 +2,7 @@
 
 Send your own form values, JSON or diagnostics from a browser. The SDK is framework-neutral and displays no UI. Imports are safe during server rendering; sending requires a browser document.
 
-For a plain HTML form, skip package installation and use [the HTML example](#plain-html-without-javascript). It needs no script. Use the JavaScript SDK below when you need app metadata, diagnostics or backend-permitted screenshots.
+For a plain HTML form, skip package installation and use [the HTML example](#plain-html-without-javascript). It needs no script. Use the JavaScript SDK below when you need app metadata, diagnostics or optional screenshots.
 
 ## Before you start
 
@@ -12,7 +12,7 @@ A client always sends to its configured team/relay. Reuse it for repeated sends;
 
 ## 1. Install
 
-Use Node.js 26/npm for this checkout's build tools. The browser needs ES modules, fetch, FormData, Blob, AbortController and Web Crypto. No React or other UI framework is required.
+Use Node.js 26/npm for this checkout's build tools. Core API floors are Chrome/Edge 93+, Firefox 92+, and Safari/iOS Safari 15.4+; these follow [Object.hasOwn support](https://github.com/mdn/browser-compat-data/blob/main/javascript/builtins/Object.json). The browser also needs ES modules, fetch, FormData, Blob, AbortController and Web Crypto. No polyfills or UI framework are bundled. These are source/API floors, not old-browser runtime certification; plain HTML needs no SDK or JavaScript.
 
 ```sh
 cd "/path/to/relay-sdk/sdk/web"
@@ -54,7 +54,7 @@ async function sendMessage(message: string): Promise<void> {
 }
 ```
 
-Call `void sendMessage(message)` from your Submit handler. Creating the client does not send anything. `appId` is a stable source label, such as `my-website`; it is not an authentication check. Optional `appVersion`, `appBuild` and `context` add metadata. `screenshot: false` is a global privacy restriction; omit it only when your app should allow backend-permitted capture.
+Call `void sendMessage(message)` from your Submit handler. Without replay, creating the client makes no request or listeners. `appId` is a stable source label, such as `my-website`; it is not an authentication check. Optional `appVersion`, `appBuild` and `context` add metadata. `screenshot: false` is a global privacy restriction; leave it enabled only when your app should allow capture.
 
 ## 3. Send forms, errors and files
 
@@ -141,6 +141,10 @@ relay.destroy(); // Terminal; cancel sends and release this client.
 
 Retry only on the same client/relay with the saved input/files and ID; a new occurrence gets a new ID. Clear saved retries when replacing the client. A server may have accepted a request before cancellation or a lost response, so it must return the original receipt for that ID.
 
+## Failure behavior
+
+For quiet background reporting, use `void relay.send(error)`. The SDK observes an ignored send promise internally without showing UI or logging a failure. The original promise still rejects: use try/catch when awaiting it, and catch failures in any promise chain you create. Invalid client configuration or context updates still throw synchronously; handle those in your setup/action code. Plain HTML actions still navigate to the HTTP response; use the enhanced form for an in-page result.
+
 ## Context
 
 Use `relay.setContext({ screen: 'Checkout' })` to replace stored context, or `relay.clearContext()` to empty it. The per-send `context` option replaces it for one send. Context must be valid JSON; invalid values leave the previous context unchanged. Values are copied when sending; later changes affect future sends. Cancel old-user sends before clearing identity context on logout.
@@ -163,13 +167,43 @@ A deployed compatible service must support this HTML contract. This repository d
 
 URL-encoded fields and real multipart file parts are supported. Add `enctype="multipart/form-data"` and a named file input for attachments. Repeated names are preserved; no SDK diagnostics or screenshot are added. Empty file parts count toward backend limits; do not render a file input when uploads are disabled. `_relay_` names are reserved. Native HTML resubmission creates a new occurrence; it does not have the SDK's explicit retry ID.
 
+## Optional video replay
+
+Import replay separately; apps that do not import it do not need its encoder or MP4 writer:
+
+```ts
+import { createRelayClient } from '@feedbackrelay/web';
+import { createReplayRecorder } from '@feedbackrelay/web/replay';
+
+const replay = createReplayRecorder({ fps: 'auto' });
+const relay = createRelayClient({
+  appId: 'com.example.app', teamId: 'your-team', relayId: 'your-relay',
+  publishableKey: 'your-key', replay,
+});
+await relay.send({ message: 'Checkout failed' });
+```
+
+The recorder keeps up to the last ten seconds in memory while the page is visible. `fps` defaults to `auto` (1–5 requested captures/second); a whole number from 1–10 requests a fixed rate. Invalid values fall back to auto. Busy pages can capture fewer frames. Only one recorder can run per page; share it between clients using the same backend URL, team and app. Different relay IDs are allowed.
+
+Replay replaces the per-event PNG, including when video is unavailable. `screenshot: false` at initialization or on a send also prohibits that client's replay attachment. Password, private-selector and iframe exclusions apply to replay frames. Attached clients' private selectors are combined; stricter selectors clear previous frame history.
+
+The main event returns its normal receipt first. One background worker then creates a silent H.264 MP4 and uses `/replays`, a binary upload ticket, and `/replays/{id}/complete`. Replay failure never turns an accepted event into failure. Capture/encoder omissions are reported best effort; failed media delivery can remain pending or unknown without an extra omission request. No callback or receipt field is added. Plain HTML posts never record.
+
+The recorder uses WebCodecs when available: Chrome/Edge 94+, desktop Firefox 130+, and Safari/iOS Safari 16.4+ are API floors. HTTPS (or localhost), a working H.264 encoder and valid output are required. Firefox Android lacks the required encoder; codec availability also varies by device. Unsupported or failed recording leaves ordinary sends working. These version floors are not a guarantee that every device can encode. Cross-origin assets, video, canvas and unsupported CSS have the same limits as screenshots.
+
+The window can be shorter after startup, a keyframe boundary, backgrounding, resize or capture failure. Video is capped at a 720-pixel longest edge and targets 500 kbit/s; actual output varies. The encoded ring is limited to 2 MiB, retained encoded data to 8 MiB and four leases, each expiring after 60 seconds. Browser rendering and encoder buffers use additional memory. Actual peak RAM and CPU overhead have not been benchmarked. Upload jobs have a 30-second budget. No audio, gestures or device-vitals timeline is collected. The automatic rate controller uses local capture timing only.
+
+An ordinary event or media-delivery failure retains the same clip until its original 60-second expiry for an explicit same-ID retry. There is no automatic retry. Cancellation, client destruction or expiry releases it. A retry after expiry does not attach a newer recording to the old event. `relay.destroy()` detaches that client; it does not destroy a shared recorder.
+
+At an account change, cancel old-user sends, call `replay.clear()` and update context. Context changes alone do not clear shared history. `replay.destroy()` stops recording and cancels retained/background replay work permanently. Neither operation retracts data already accepted by the service. Call these methods from your app's existing lifecycle; the SDK adds no error handlers or UI.
+
 ## Screenshot privacy
 
-Web lazily loads html2canvas only when capture is permitted. It approximates the visible viewport and may miss unsupported CSS, cross-origin assets, video or canvas. It never requests screen sharing.
+Web lazily loads html2canvas only when local capture is enabled. It approximates the visible viewport and may miss unsupported CSS, cross-origin assets, video or canvas. It never requests screen sharing.
 
 Mark sensitive regions with `data-relay-private`, or configure `privateSelectors: ['.account-details']`. Password inputs and all iframe content are excluded. Exclusions also cover open shadow roots; a private slot omits its owning component. Rendering uses a clone and leaves the live page unchanged, though existing page assets may be fetched. Masking is an aid, not a guarantee that every secret is excluded.
 
-Capture failure or an expired capture budget sends without an image. Drawing cannot always be interrupted; late images are ignored. An image upload failure fails the send. For `screenshot-too-large`, your UI can offer a retry with capture disabled and the same submission ID.
+Capture failure or an expired capture budget sends without an image. Drawing cannot always be interrupted; late images are ignored. A PNG upload failure fails the send. For `screenshot-too-large`, your UI can offer a retry with capture disabled and the same submission ID.
 
 Browser details include viewport, language, screen/input preferences and coarse hardware/network hints where exposed. Native OS/model, battery and available RAM are not collected by the web SDK. No persistent device ID, location, clipboard, logs or disk scan is collected. See the [field reference](https://github.com/apal21/relay-sdk/blob/main/sdk/CONTRACT.md#device-information-and-units) for exact readings and units.
 
@@ -177,26 +211,19 @@ Browser details include viewport, language, screen/input preferences and coarse 
 
 HTTP Content-Type follows the request body: strings, JSON and automatic diagnostics travel inside a JSON envelope as `application/json`. FormData uses `multipart/form-data` with a boundary added by the SDK or transport. File parts keep their own MIME type, such as `text/plain` or `image/png`. Do not override the multipart header yourself.
 
-Every send uses `GET` and final `POST` at `/v1/sdk/teams/{teamId}/relays/{relayId}`, with header `X-Relay-Key`. The default service base is configurable. GET must return:
+Each send posts directly to `/v1/sdk/teams/{teamId}/relays/{relayId}`, with `X-Relay-Key`. The SDK does not fetch settings. The service must validate keys, relay state, received bytes and quotas.
 
-```json
-{
-  "schemaVersion": 2,
-  "enabled": true,
-  "screenshotEnabled": true,
-  "uploadLimits": {
-    "maxFiles": 2,
-    "maxFileBytes": 1048576,
-    "maxTotalFileBytes": 2097152
-  }
-}
+`uploadLimits` is an optional local precheck:
+
+```ts
+const relay = createRelayClient({
+  appId: 'com.example.app', teamId: 'your-team', relayId: 'your-relay',
+  publishableKey: 'your-key',
+  uploadLimits: { maxFiles: 2, maxFileBytes: 1048576, maxTotalFileBytes: 2097152 },
+});
 ```
 
-`schemaVersion`, `enabled` and `screenshotEnabled` are required. The optional `uploadLimits` example allows two files, 1 MiB each and 2 MiB combined. All three limit values must be nonnegative safe whole numbers.
-
-If a valid, enabled response omits limits, defaults are 10 files, 3 MiB (3,145,728 bytes) each and 3 MiB combined. Backend limits can raise or lower these defaults. Any zero disables file parts, including empty files. Null/incomplete/invalid limits reject the response. Failed requests and disabled relays never permit a fallback submission.
-
-After GET, the SDK checks file count and sizes before reading contents, capturing or uploading. The service must also check the received bytes; client checks are not abuse protection.
+Omitting the object uses 10 files, 3 MiB each and 3 MiB combined. Supply all three nonnegative whole numbers to change them. Any zero disables file parts, including empty files. Client checks are not abuse protection; the service must enforce its own limits.
 
 The send result is a receipt with `id`, `submissionId` and `receivedAt` (Swift spells the second field `submissionID`). The [API reference](https://github.com/apal21/relay-sdk/blob/main/sdk/CONTRACT.md) defines the full server contract.
 
@@ -211,11 +238,13 @@ The send result is a receipt with `id`, `submissionId` and `receivedAt` (Swift s
 | Field name / filename / MIME | 128 / 255 / 127 UTF-8 bytes |
 | Screenshot | 8 MiB; five-second capture budget, late images ignored |
 
-Sizes use encoded UTF-8 bytes; KiB/MiB use 1,024-byte units. These resource limits are separate from backend file allowances. Custom objects can run app code during inspection; the time budget cannot forcibly stop that code.
+Sizes use encoded UTF-8 bytes; KiB/MiB use 1,024-byte units. These resource limits are separate from local file prechecks and service-enforced quotas. Custom objects can run app code during inspection; the time budget cannot forcibly stop that code.
 
 Only diagnostic summaries redact common credential keys. Exact JSON, form fields/files and context are not redacted. Secrets inside strings, stacks or screenshots are not detected. Send only data your app intends to share.
 
-Publishable keys identify submission scope, not app authenticity. The service must enforce access, size and rate limits. Licensing stays `UNLICENSED`.
+Publishable keys identify submission scope, not app authenticity. The service must enforce access, size and rate limits. Licensing stays `UNLICENSED`; no open-source license has been selected.
+
+After a receipt, cancelling the completed send does not stop its separate media job. Destroy that client to cancel its media, or clear the recorder to discard all retained history and media.
 
 ## Development checks
 

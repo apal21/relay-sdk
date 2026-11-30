@@ -10,19 +10,29 @@ export interface RelayConfiguration {
   appVersion?: string;
   appBuild?: string;
   context?: RelayContext;
-  /** Host privacy restriction. Backend permission is also required. */
+  /** Local media capture ceiling. Defaults to true. */
   screenshot?: boolean;
+  uploadLimits?: UploadLimits;
+  replay?: RelayReplayProvider;
 }
+export interface UploadLimits { maxFiles: number; maxFileBytes: number; maxTotalFileBytes: number }
+export interface RelayReplayProvider {
+  attach(scope: { baseUrl: string; teamId: string; relayId: string; appId: string; publishableKey: string; enabled: boolean }): RelayReplayAttachment;
+  clear(): void;
+  destroy(): void;
+}
+export interface RelayReplayAttachment { freeze(submissionId: string, isRetry: boolean, allowed: boolean): RelayReplayLease; detach(): void }
+export interface RelayReplayLease { accepted(receipt: RelayReceipt): void; cancel(): void }
 export interface RelaySendOptions {
   submissionId?: string;
   signal?: AbortSignal;
   /** Replaces the client's context for this submission only. */
   context?: RelayContext;
-  /** False disables capture; true cannot override a host or backend prohibition. */
+  /** False disables capture; true cannot override the client's prohibition. */
   screenshot?: boolean;
 }
 export interface RelayReceipt { id: string; submissionId: string; receivedAt: string }
-export type RelayErrorCode = 'invalid-data' | 'invalid-options' | 'configuration' | 'disabled' | 'busy' | 'cancelled' | 'destroyed' | 'delivery' | 'screenshot-too-large';
+export type RelayErrorCode = 'invalid-data' | 'invalid-options' | 'busy' | 'cancelled' | 'destroyed' | 'delivery' | 'screenshot-too-large';
 export interface RelayClient {
   send(data: unknown, options?: RelaySendOptions): Promise<RelayReceipt>;
   setContext(context: RelayContext): void;

@@ -1,6 +1,6 @@
 # Relay for Android
 
-A small Kotlin library for sending JSON and diagnostics. It does not present UI. Your Views or Compose app owns its form, error handling and outcome messages. Requires API 24+; this checkout builds with JDK 17 and compile SDK 36.
+A small Kotlin library for sending JSON and diagnostics. It does not present UI. Your Views or Compose app owns its form, error handling and outcome messages. Core requires API 24+ (Android 7). The optional replay module can install there but records only on API 26+ (Android 8); older devices omit video. This checkout builds with JDK 17 and compile SDK 36.
 
 ## Before you start
 
@@ -53,7 +53,7 @@ class ExampleApplication : Application() {
 
 Register that subclass as `android:name=".ExampleApplication"` on your existing manifest's `<application>`. If you already have an Application subclass, add the property/setup there instead of creating another.
 
-App identity/version/build default to the package; optional `appId`, `appVersion`, `appBuild`, `context` and screenshot restriction are configurable. `connectTimeoutMillis` defaults to 15,000 and `readTimeoutMillis` to 30,000; both must be positive. Construction does not fetch settings.
+App identity/version/build default to the package; optional `appId`, `appVersion`, `appBuild`, `context` and screenshot restriction are configurable. `connectTimeoutMillis` defaults to 15,000 and `readTimeoutMillis` to 30,000; both must be positive. All settings are local. The SDK never fetches settings.
 
 ## 3. Send data, errors and objects
 
@@ -108,7 +108,7 @@ relay.send(form, this) { result -> /* Update your UI. */ }
 
 Byte append copies the bytes. Existing files use `.append("attachment", file = localFile, contentType = "text/plain")`; an optional `filename` overrides `file.name`. For a readable Android Uri, use `.append("attachment", uri = localUri, filename = "note.txt", contentType = "text/plain")`. Supply an existing host URI grant; the SDK requests no permission or picker. Keep File/Uri inputs readable and unchanged through completion and retry; the SDK never deletes them.
 
-Form text, names and file paths must be valid Unicode; malformed text returns invalid-data. Repeated names/order are preserved. Caller fields cannot start `_relay_`; `_relay_metadata` is added internally. Attachments are real binary multipart, not JSON/base64 or screenshot fields. Multipart bodies are assembled in memory; keep backend file allowances suitable for your target devices.
+Form text, names and file paths must be valid Unicode; malformed text returns invalid-data. Repeated names/order are preserved. Caller fields cannot start `_relay_`; `_relay_metadata` is added internally. Attachments are real binary multipart, not JSON/base64 or screenshot fields. Multipart bodies are assembled in memory; keep file allowances suitable for your target devices.
 
 ## 5. Retry, cancel and clean up
 
@@ -127,15 +127,19 @@ Do not immediately run this after failure; connect it to your Retry action. New 
 
 Retry only on the same client/relay with the saved input/files and ID; a new occurrence gets a new ID. Clear saved retries when replacing the client. A server may have accepted a request before cancellation or a lost response, so it must return the original receipt for that ID.
 
+## Failure behavior
+
+For quiet background reporting, keep the required result callback empty: `relay.send(error) { }`. The SDK presents no UI and contains ordinary callback exceptions after releasing the operation. Use the callback result when your app needs to handle failure. Configuration/context validation can still throw; handle invalid setup in your host. Process termination, exhausted memory and fatal host errors cannot be recovered by the SDK.
+
 ## Context
 
 Use `relay.setContext(mapOf("screen" to "Checkout"))` to replace stored context, or `relay.clearContext()` to empty it. `RelaySendOptions(context = ...)` replaces context for one send. Context must be valid JSON; invalid values leave the previous context unchanged. Values are copied when sending; later changes affect future sends. Cancel old-user sends before clearing identity context on logout.
 
 ## Capture and privacy
 
-The backend decides whether capture is allowed. Pass the intended foreground Activity; use client/per-send `screenshotEnabled = false` to prohibit capture. Without an Activity, sends still work but omit capture/window readings. `FLAG_SECURE` is honored. PixelCopy is used on API 26+; API 24–25 View rendering may miss hardware surfaces. Native images are not automatically masked.
+Pass the intended foreground Activity for a screenshot. Client/per-send `screenshotEnabled = false` prohibits capture. Without an Activity, ordinary sends omit the screenshot and window readings. `FLAG_SECURE` is honored. PixelCopy is used on API 26+; API 24–25 View rendering may miss hardware surfaces. Native images are not automatically masked. Optional replay uses the foreground Activity observed by its recorder.
 
-Device details are collected once per send without a runtime permission prompt or background monitoring.
+Device details are collected once per send without a runtime permission prompt. Optional replay also samples local app resource signals while recording to control FPS; its CPU overhead has not been benchmarked.
 
 Capture failure, no foreground host or an expired capture budget sends without an image. Drawing cannot always be interrupted; late images are ignored. An image upload failure fails the send. For `screenshot-too-large`, your UI can offer a retry with capture disabled and the same submission ID.
 
@@ -145,28 +149,63 @@ Device details are one-time snapshots such as OS/model, viewport, language, RAM 
 
 HTTP Content-Type follows the request body: strings, JSON and automatic diagnostics travel inside a JSON envelope as `application/json`. RelayFormData uses `multipart/form-data` with a boundary added by the SDK or transport. File parts keep their own MIME type, such as `text/plain` or `image/png`. Do not override the multipart header yourself.
 
-Every send uses `GET` and final `POST` at `/v1/sdk/teams/{teamId}/relays/{relayId}`, with header `X-Relay-Key`. The default service base is configurable. GET must return:
+Every send posts to `/v1/sdk/teams/{teamId}/relays/{relayId}`, with header `X-Relay-Key`. There is no settings request. Configure file limits when creating the client:
 
-```json
-{
-  "schemaVersion": 2,
-  "enabled": true,
-  "screenshotEnabled": true,
-  "uploadLimits": {
-    "maxFiles": 2,
-    "maxFileBytes": 1048576,
-    "maxTotalFileBytes": 2097152
-  }
-}
+```kotlin
+import app.feedbackrelay.sdk.RelayUploadLimits
+
+val limits = RelayUploadLimits(
+    maxFiles = 10,
+    maxFileBytes = 3_145_728,
+    maxTotalFileBytes = 3_145_728,
+)
+// Add uploadLimits = limits to RelayConfiguration(...).
 ```
 
-`schemaVersion`, `enabled` and `screenshotEnabled` are required. The optional `uploadLimits` example allows two files, 1 MiB each and 2 MiB combined. All three limit values must be nonnegative safe whole numbers.
-
-If a valid, enabled response omits limits, defaults are 10 files, 3 MiB (3,145,728 bytes) each and 3 MiB combined. Backend limits can raise or lower these defaults. Any zero disables file parts, including empty files. Null/incomplete/invalid limits reject the response. Failed requests and disabled relays never permit a fallback submission.
-
-After GET, the SDK checks file count and sizes before reading contents, capturing or uploading. The service must also check the received bytes; client checks are not abuse protection.
+These are the defaults: 10 files, 3 MiB each and 3 MiB combined. Values must be nonnegative safe whole numbers; any zero disables file parts, including empty files. The SDK checks file count and sizes before reading contents, capturing or uploading. The service must enforce its own limits; local checks are not abuse protection.
 
 The send result is a receipt with `id`, `submissionId` and `receivedAt` (Swift spells the second field `submissionID`). The [API reference](https://github.com/apal21/relay-sdk/blob/main/sdk/CONTRACT.md) defines the full server contract.
+
+## Optional ten-second video replay
+
+Replay is a separate module. Apps that omit it keep the core SDK free of encoder code. Keep `replay` beside `library` and include both modules:
+
+```kotlin
+// settings.gradle.kts
+include(":relay-replay")
+project(":relay-replay").projectDir = file("/absolute/path/to/relay-sdk/sdk/android/replay")
+
+// app/build.gradle.kts dependencies
+implementation(project(":relay-replay"))
+```
+
+The replay module finds the included core module by its sibling `library` folder, regardless of its Gradle name. Replace the absolute path as in step 1.
+
+Keep a `lateinit var recorder: RelayReplayRecorder` property on your Application. Inside `onCreate()`, after `super.onCreate()`, replace the earlier client assignment with:
+
+```kotlin
+import app.feedbackrelay.replay.RelayReplayRecorder
+
+recorder = RelayReplayRecorder(this) // Automatic: starts at 1 FPS, adapts from 1–5.
+relay = RelayClient(this, RelayConfiguration(
+    teamId = "your-team-id",
+    relayId = "your-relay-id",
+    publishableKey = "your-publishable-key",
+    replay = recorder,
+))
+```
+
+For a fixed rate, use `RelayReplayRecorder(this, fps = 5)`. Fixed rates are 1–10 FPS; null or an invalid value selects automatic mode. Rates are targets: busy devices drop work instead of queuing captures.
+
+Replay records only the foreground app window, with no audio, gestures, screen-sharing prompt or new permissions. It requires Android 8/API 26 at runtime; the library still installs on API 24–25 and submits without video there. Camera/video/OpenGL surfaces and separate windows can be absent. Protected content is never bypassed. Rotation/backgrounding clear rolling history; already-frozen submissions can finish.
+
+Each send freezes up to ten seconds of preceding history. H.264 clips start at an available keyframe, so they can be shorter. There is a 2 MiB encoded ring and an 8 MiB SDK-controlled retained-data budget, including snapshots, file reservations and the capture bitmap. Platform encoder/GPU allocations are additional. Up to four frozen media leases and one upload job are retained per recorder scope. Leases expire 60 seconds after invocation; muxing/upload/completion share a 30-second job budget. Expired SDK clips left by process termination are removed from the private replay cache on the next recorder start. There are no automatic replay retries.
+
+Video replaces the ordinary PNG path. The event submits first, and its receipt does not wait for replay. A later best-effort request either attaches the MP4 or records an omission reason. Replay failure never changes an accepted event receipt. The service must implement the [replay endpoints](https://github.com/apal21/relay-sdk/blob/main/sdk/CONTRACT.md).
+
+An ordinary event failure retains its original frozen media for a manual retry within the lease. An explicit retry without a live lease omits replay; it never records a newer screen as old evidence. `screenshotEnabled = false` also prohibits replay for that client/send.
+
+Use `recorder.clear()` at a user/account boundary after cancelling old-user operations; then clear identity context and your saved retries. Context changes alone do not clear shared recording. `recorder.destroy()` cancels its work and releases resources permanently; `relay.destroy()` detaches that client. Retain Application-owned objects across rotation. Only one capture pipeline can run per app process. Clients with the same Application/backend/team/app identity and FPS policy share it; conflicting or still-retiring recorders can omit video.
 
 ## Limits and data handling
 
@@ -179,11 +218,13 @@ The send result is a receipt with `id`, `submissionId` and `receivedAt` (Swift s
 | Field name / filename / MIME | 128 / 255 / 127 UTF-8 bytes |
 | Screenshot | 8 MiB; five-second capture budget, late images ignored |
 
-Sizes use encoded UTF-8 bytes; KiB/MiB use 1,024-byte units. These resource limits are separate from backend file allowances. Custom objects can run app code during inspection; the time budget cannot forcibly stop that code.
+Sizes use encoded UTF-8 bytes; KiB/MiB use 1,024-byte units. These resource limits are separate from local file allowances. Custom objects can run app code during inspection; the time budget cannot forcibly stop that code.
 
 Only diagnostic summaries redact common credential keys. Exact JSON, form fields/files and context are not redacted. Secrets inside strings, stacks or screenshots are not detected. Send only data your app intends to share.
 
-Publishable keys identify submission scope, not app authenticity. The service must enforce access, size and rate limits. Licensing stays `UNLICENSED`.
+Publishable keys identify submission scope, not app authenticity. The service must enforce access, size and rate limits. Licensing stays `UNLICENSED`; no open-source license has been selected.
+
+After a receipt, cancelling the completed send does not stop its separate media job. Destroy that client to cancel its media, or clear the recorder to discard all retained history and media.
 
 ## Development checks
 
@@ -191,7 +232,8 @@ From this SDK folder, with JDK 17 and the Android SDK configured:
 
 ```sh
 ./gradlew --no-daemon --max-workers=2 \
-  :library:testDebugUnitTest :library:lintRelease :library:assembleRelease
+  :library:testDebugUnitTest :library:lintRelease :library:assembleRelease \
+  :replay:testDebugUnitTest :replay:lintRelease :replay:assembleRelease
 ```
 
 Use one device for example/instrumented checks and run builds serially. Rebuild your host after SDK edits; it links source directly. See [AGENTS.md](AGENTS.md) and [verification](https://github.com/apal21/relay-sdk/blob/main/sdk/VALIDATION.md).

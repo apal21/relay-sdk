@@ -37,8 +37,10 @@ import kotlin.concurrent.thread
 class RelayClientTest {
     private val instrumentation get() = InstrumentationRegistry.getInstrumentation()
     private val application get() = instrumentation.targetContext.applicationContext as Application
-    private fun client(server: Fixture, context: Map<String, Any?> = emptyMap(), relayId: String = "contact") = RelayClient(application,
-        RelayConfiguration("team", relayId, "pk_test", server.base, context = context, readTimeoutMillis = 5_000))
+    private fun client(server: Fixture, context: Map<String, Any?> = emptyMap(), relayId: String = "contact",
+                       screenshotEnabled: Boolean = true, uploadLimits: RelayUploadLimits = RelayUploadLimits(), replay: RelayReplayProvider? = null) = RelayClient(application,
+        RelayConfiguration("team", relayId, "pk_test", server.base, context = context, screenshotEnabled = screenshotEnabled,
+            readTimeoutMillis = 5_000, uploadLimits = uploadLimits, replay = replay))
 
     @Test fun rawJsonAndContextAreDetachedWithTheirOriginalTypes() = Fixture().use { server ->
         val context = mutableMapOf<String, Any?>("account" to "before")
@@ -56,6 +58,53 @@ class RelayClientTest {
             assertEquals(0, copied.getInt("count")); assertFalse(copied.getBoolean("enabled")); assertTrue(copied.isNull("empty"))
             assertEquals("data", report.getString("kind")); assertEquals(2, report.getInt("schemaVersion"))
             assertFalse(report.has("form")); assertFalse(report.has("message")); assertFalse(report.has("answers"))
+        } finally { client.destroy() }
+    }
+
+    @Test fun optionalMetadataAndWindowFailuresDoNotCrashOrRetireTheClient() = withHost { host, _, _ -> Fixture().use { server ->
+        val realApplication = application
+        val unavailableIdentity = object : Application() {
+            override fun getContentResolver(): android.content.ContentResolver = realApplication.contentResolver
+            override fun getPackageManager(): android.content.pm.PackageManager = realApplication.packageManager
+            override fun getPackageName(): String = throw IllegalStateException("Synthetic unavailable identity")
+        }
+        val client = RelayClient(unavailableIdentity, RelayConfiguration("team", "contact", "pk_test", server.base, appVersion = "1.2", appBuild = "42"))
+        try {
+            assertTrue(send { client.send("identity unavailable", callback = it) }.isSuccess)
+            val app = server.submissions.single().getJSONObject("app")
+            assertEquals("unknown", app.getString("id")); assertEquals("1.2", app.getString("version")); assertEquals("42", app.getString("build"))
+            lateinit var unavailableWindow: android.app.Activity
+            main {
+                unavailableWindow = object : android.app.Activity() {
+                    override fun hasWindowFocus(): Boolean = true
+                    override fun getWindow(): android.view.Window = throw IllegalStateException("Synthetic unavailable window")
+                }
+            }
+            assertTrue(send { client.send("capture unavailable", unavailableWindow, callback = it) }.isSuccess)
+            assertFalse(server.submissions[1].has("screenshot"))
+            instrumentation.waitForIdleSync(); SystemClock.sleep(160)
+            assertTrue(send { client.send("capture recovered", host.get(), callback = it) }.isSuccess)
+            assertTrue("A failed optional capture must release its queue and resource slot", server.submissions[2].has("screenshot"))
+        } finally { client.destroy() }
+    } }
+
+    @Test fun callbackFailuresAreContainedAfterCleanupAndLeaveTheClientUsable() = Fixture().use { server ->
+        val client = client(server); val done = CountDownLatch(1); val calls = AtomicInteger()
+        try {
+            client.send("accepted") { result ->
+                assertMain(); assertTrue(result.isSuccess); calls.incrementAndGet(); done.countDown()
+                throw IllegalStateException("Synthetic host callback failure")
+            }
+            await(done)
+            assertTrue(send { client.send("after callback", callback = it) }.isSuccess)
+            assertEquals(1, calls.get())
+            val assertion = CountDownLatch(1)
+            client.send("assertion callback") { result ->
+                assertMain(); assertTrue(result.isSuccess); assertion.countDown()
+                throw AssertionError("Synthetic host assertion")
+            }
+            await(assertion)
+            assertTrue(send { client.send("after assertion", callback = it) }.isSuccess)
         } finally { client.destroy() }
     }
 
@@ -88,7 +137,7 @@ class RelayClientTest {
         } finally { client.destroy() }
     }
 
-    @Test fun explicitMultipartPreservesPartsAndReadsFileUrisWithoutDeletingInputs() = withHost { host, _, _ -> Fixture(screenshot = true).use { server ->
+    @Test fun explicitMultipartPreservesPartsAndReadsFileUrisWithoutDeletingInputs() = withHost { host, _, _ -> Fixture().use { server ->
         val client = client(server)
         val file = java.io.File.createTempFile("relay-", ".bin", application.cacheDir)
         val bytes = byteArrayOf(0, -1, 1, 13, 10, 42); file.writeBytes(bytes)
@@ -108,32 +157,32 @@ class RelayClientTest {
         } finally { client.destroy(); file.delete() }
     } }
 
-    @Test fun backendUploadLimitsCanIncreaseDefaultsAndAreCheckedBeforeCapture() = withHost { host, _, _ -> Fixture(screenshot = true).use { server ->
+    @Test fun explicitLocalUploadLimitsCanIncreaseDefaultsAndAreCheckedBeforeCapture() = withHost { host, _, _ -> Fixture().use { server ->
         val client = client(server)
+        val larger = client(server, screenshotEnabled = false, uploadLimits = RelayUploadLimits(10, 4_000_000, 4_000_000))
         val data = RelayFormData().append("file", ByteArray(3_145_729) { 7 }, "larger.bin")
         try {
             val failure = send { client.send(data, host.get(), callback = it) }.exceptionOrNull() as RelaySendException
-            assertEquals("invalid-data", failure.code); assertEquals(0, server.uploadTickets.get()); assertNull(server.png.get()); assertTrue(server.submissions.isEmpty())
-            server.config.set("""{"schemaVersion":2,"enabled":true,"screenshotEnabled":false,"uploadLimits":{"maxFiles":10,"maxFileBytes":4000000,"maxTotalFileBytes":4000000}}""")
-            assertTrue(send { client.send(data, host.get(), RelaySendOptions(submissionId = failure.submissionId), it) }.isSuccess)
-            assertEquals(2, server.getRelays.size); assertFalse(server.submissions.single().has("data"))
-        } finally { client.destroy() }
+            assertEquals("invalid-data", failure.code); assertTrue(server.requests.isEmpty()); assertEquals(0, server.uploadTickets.get())
+            assertTrue(send { larger.send(data, host.get(), RelaySendOptions(submissionId = failure.submissionId), it) }.isSuccess)
+            assertFalse(server.submissions.single().has("data")); assertFalse(server.submissions.single().has("screenshot"))
+            assertEquals(listOf("POST"), server.requests.map { it.first })
+        } finally { client.destroy(); larger.destroy() }
     } }
 
-    @Test fun invalidUploadSettingsAndUnreadableFilesDoNotStartScreenshotsOrFinalRequests() = withHost { host, _, _ -> Fixture(screenshot = true).use { server ->
+    @Test fun invalidLocalLimitsAndUnreadableInputsDoNotStartCaptureOrNetworkRequests() = withHost { host, _, _ -> Fixture().use { server ->
         val client = client(server)
+        val disabledFiles = client(server, uploadLimits = RelayUploadLimits(0, 0, 0))
         try {
-            server.config.set("""{"schemaVersion":2,"enabled":true,"screenshotEnabled":true,"uploadLimits":null}""")
-            val data = RelayFormData().append("file", byteArrayOf(1), "one.bin")
-            assertEquals("configuration", (send { client.send(data, host.get(), callback = it) }.exceptionOrNull() as RelaySendException).code)
-            server.config.set(null)
+            try { RelayUploadLimits(maxFileBytes = -1); fail("Invalid local limits were accepted") } catch (_: IllegalArgumentException) { }
+            val data = RelayFormData().append("file", byteArrayOf(), "empty.bin")
+            assertEquals("invalid-data", (send { disabledFiles.send(data, host.get(), callback = it) }.exceptionOrNull() as RelaySendException).code)
             val malformed = RelayFormData().append("file", android.net.Uri.parse("content://malformed/\uD800"), "valid.bin")
             assertEquals("invalid-data", (send { client.send(malformed, callback = it) }.exceptionOrNull() as RelaySendException).code)
-            assertEquals("Malformed URI paths must fail before configuration or provider lookup", 1, server.getRelays.size)
             val missing = java.io.File(application.cacheDir, "missing-${java.util.UUID.randomUUID()}")
             assertEquals("invalid-data", (send { client.send(RelayFormData().append("file", missing), host.get(), callback = it) }.exceptionOrNull() as RelaySendException).code)
-            assertTrue(server.submissions.isEmpty()); assertEquals(0, server.uploadTickets.get()); assertNull(server.png.get())
-        } finally { client.destroy() }
+            assertTrue(server.requests.isEmpty()); assertTrue(server.submissions.isEmpty()); assertEquals(0, server.uploadTickets.get()); assertNull(server.png.get())
+        } finally { client.destroy(); disabledFiles.destroy() }
     } }
 
     @Test fun multipartCancellationSettlesOnceAndLeavesCallerBytesUsableForRetry() = Fixture().use { server ->
@@ -203,35 +252,110 @@ class RelayClientTest {
         } finally { client.destroy() }
     }
 
-    @Test fun eachSendLoadsItsOwnFreshSettingsAndDisabledRelaysNeverPost() = Fixture().use { server ->
+    @Test fun fixedClientDestinationsPostDirectlyWithoutAnyConfigurationGet() = Fixture().use { server ->
         val first = client(server, relayId = "first")
         val second = client(server, relayId = "second")
         try {
             assertTrue(send { first.send("first", callback = it) }.isSuccess)
-            server.config.set("""{"schemaVersion":2,"enabled":false,"screenshotEnabled":true}""")
-            val failure = send { first.send("second", callback = it) }.exceptionOrNull() as RelaySendException
-            assertEquals("disabled", failure.code)
-            server.config.set(null)
+            assertTrue(send { first.send("again", callback = it) }.isSuccess)
             assertTrue(send { second.send(null, callback = it) }.isSuccess)
-            assertEquals(listOf("first", "first", "second"), server.getRelays)
-            assertEquals(2, server.submissions.size)
-            assertTrue(server.submissions[1].isNull("data"))
+            assertEquals(listOf("first", "first", "second"), server.requests.map { it.second.substringAfterLast('/') })
+            assertEquals(listOf("POST", "POST", "POST"), server.requests.map { it.first })
+            assertTrue(server.submissions.last().isNull("data"))
         } finally { first.destroy(); second.destroy() }
     }
 
-    @Test fun missingOrLegacyConfigurationFailsClosed() = Fixture().use { server ->
-        val client = client(server)
-        try {
-            for (config in listOf("{}", """{"schemaVersion":1,"enabled":true,"screenshotEnabled":true}""", """{"schemaVersion":2,"enabled":true,"screenshotEnabled":"true"}""")) {
-                server.config.set(config)
-                assertEquals("configuration", (send { client.send("hello", callback = it) }.exceptionOrNull() as RelaySendException).code)
+    @Test fun replayFreezesBeforeDiagnosticAccessAndSuppressesPngUntilReceiptAcceptance() = withHost { host, _, _ -> Fixture().use { server ->
+        val provider = FakeReplayProvider()
+        val client = client(server, replay = provider)
+        val gate = CountDownLatch(1); server.postGate = gate
+        val done = CountDownLatch(1); val result = AtomicReference<Result<RelayReceipt>>()
+        val freezesDuringDiagnosticAccess = AtomicInteger(-1)
+        val diagnostic = object : IllegalStateException() {
+            override val message: String get() {
+                freezesDuringDiagnosticAccess.set(provider.freezes.size)
+                return "Synthetic diagnostic"
             }
-            assertTrue(server.submissions.isEmpty())
+        }
+        try {
+            client.send(diagnostic, host.get()) { assertMain(); result.set(it); done.countDown() }
+            await(server.posted)
+            assertEquals(1, freezesDuringDiagnosticAccess.get()); assertEquals(1, provider.freezes.size)
+            assertSame(host.get(), provider.freezes.single().activity)
+            assertTrue(provider.accepted.isEmpty()); assertTrue(provider.cancelled.isEmpty())
+            assertEquals(0, server.uploadTickets.get()); assertNull(server.png.get())
+            assertFalse(server.submissions.single().has("screenshot"))
+            gate.countDown(); await(done)
+            assertTrue(result.get().isSuccess)
+            assertSame(provider.freezes.single().lease, provider.accepted.single())
+            assertEquals(listOf("POST"), server.requests.map { it.first })
+        } finally { gate.countDown(); client.destroy() }
+    } }
+
+    @Test fun failedReplayLeaseSurvivesContextChangesAndExplicitRetryUsesItsOriginalId() = Fixture().use { server ->
+        val provider = FakeReplayProvider()
+        val originalContext = mapOf<String, Any?>("identity" to "original")
+        val client = client(server, context = originalContext, replay = provider); server.failFirst = true
+        try {
+            val first = send { client.send("same data", callback = it) }.exceptionOrNull() as RelaySendException
+            assertEquals("delivery", first.code); assertTrue(provider.accepted.isEmpty()); assertTrue(provider.cancelled.isEmpty())
+            assertFalse(provider.freezes.single().retry)
+            client.setContext(mapOf("identity" to "changed")); client.clearContext()
+            assertEquals(0, provider.detaches.get()); assertTrue(provider.cancelled.isEmpty()); assertEquals(1, provider.freezes.size)
+            val receipt = send { client.send("same data", options = RelaySendOptions(submissionId = first.submissionId, context = originalContext), callback = it) }.getOrThrow()
+            assertEquals(first.submissionId, receipt.submissionId)
+            assertEquals(listOf(first.submissionId, first.submissionId), provider.freezes.map { it.id })
+            assertTrue(provider.freezes.last().retry)
+            assertSame(provider.freezes.first().lease, provider.freezes.last().lease)
+            assertSame(provider.freezes.first().lease, provider.accepted.single()); assertTrue(provider.cancelled.isEmpty())
         } finally { client.destroy() }
     }
 
+    @Test fun invalidReceiptCannotAcceptOrCancelRetainedReplay() = Fixture().use { server ->
+        val provider = FakeReplayProvider(); val client = client(server, replay = provider)
+        server.receiptOverride = "{}"
+        try {
+            val error = send { client.send("retain until valid acceptance", callback = it) }.exceptionOrNull() as RelaySendException
+            assertEquals("delivery", error.code); assertTrue(provider.accepted.isEmpty()); assertTrue(provider.cancelled.isEmpty())
+            server.receiptOverride = null
+            assertTrue(send { client.send("retain until valid acceptance", options = RelaySendOptions(submissionId = error.submissionId), callback = it) }.isSuccess)
+            assertEquals(1, provider.accepted.size); assertTrue(provider.cancelled.isEmpty())
+        } finally { client.destroy() }
+    }
+
+    @Test fun operationCancellationAndDestroyCancelReplayLeasesAndDetachOnlyOnce() = Fixture().use { server ->
+        val provider = FakeReplayProvider(); val client = client(server, replay = provider)
+        val gate = CountDownLatch(1); server.postGate = gate
+        val done = CountDownLatch(2); val calls = AtomicInteger()
+        val errors = CopyOnWriteArrayList<String>()
+        try {
+            val first = client.send("cancel this") { assertMain(); errors.add((it.exceptionOrNull() as RelaySendException).code); calls.incrementAndGet(); done.countDown() }
+            client.send("destroy this") { assertMain(); errors.add((it.exceptionOrNull() as RelaySendException).code); calls.incrementAndGet(); done.countDown() }
+            assertEquals(2, provider.freezes.size)
+            first.cancel(); client.destroy(); await(done); instrumentation.waitForIdleSync()
+            assertEquals(listOf("cancelled", "cancelled"), errors.sorted()); assertEquals(2, calls.get())
+            assertEquals(provider.freezes.map { it.lease }.toSet(), provider.cancelled.toSet())
+            assertTrue(provider.accepted.isEmpty()); assertEquals(1, provider.detaches.get())
+            client.destroy(); instrumentation.waitForIdleSync(); assertEquals(1, provider.detaches.get())
+        } finally { gate.countDown(); client.destroy() }
+    }
+
+    @Test fun localReplayCaptureRestrictionControlsBothDestinationAndEveryFreeze() = Fixture().use { server ->
+        val provider = FakeReplayProvider()
+        val disabled = client(server, screenshotEnabled = false, replay = provider)
+        val enabled = client(server, replay = provider)
+        try {
+            assertEquals(listOf(false, true), provider.destinations.map { it.captureEnabled })
+            assertTrue(send { disabled.send("client disabled", options = RelaySendOptions(screenshotEnabled = true), callback = it) }.isSuccess)
+            assertTrue(send { enabled.send("send disabled", options = RelaySendOptions(screenshotEnabled = false), callback = it) }.isSuccess)
+            assertEquals(listOf(false, false), provider.freezes.map { it.captureEnabled })
+            assertEquals(2, provider.accepted.size); assertEquals(0, server.uploadTickets.get())
+            assertTrue(server.submissions.none { it.has("screenshot") })
+        } finally { disabled.destroy(); enabled.destroy() }
+    }
+
     @Test fun fourActiveSendsAreBoundedAndCancellationReleasesCapacity() = Fixture().use { server ->
-        val gate = CountDownLatch(1); server.getGate = gate
+        val gate = CountDownLatch(1); server.postGate = gate
         val client = client(server); val completed = CountDownLatch(4)
         val errors = CopyOnWriteArrayList<String>()
         try {
@@ -242,7 +366,7 @@ class RelayClientTest {
             assertEquals("busy", fifth.code)
             operations.forEach { it.cancel(); it.cancel() }; await(completed)
             assertEquals(listOf("cancelled", "cancelled", "cancelled", "cancelled"), errors.sorted())
-            gate.countDown(); server.getGate = null
+            gate.countDown(); server.postGate = null
             assertTrue(send { client.send(true, callback = it) }.isSuccess)
         } finally { gate.countDown(); client.destroy() }
     }
@@ -270,7 +394,7 @@ class RelayClientTest {
         } finally { gate.countDown(); client.destroy() }
     } }
 
-    @Test fun foregroundScreenshotContainsTheAppWithoutPresentingUiOrPausingItsHost() = withHost { host, _, pauses -> Fixture(screenshot = true).use { server ->
+    @Test fun foregroundScreenshotContainsTheAppWithoutPresentingUiOrPausingItsHost() = withHost { host, _, pauses -> Fixture().use { server ->
         val client = client(server)
         try {
             main { host.get().setContentView(FrameLayout(host.get()).apply { setBackgroundColor(Color.RED) }) }
@@ -287,7 +411,7 @@ class RelayClientTest {
         } finally { client.destroy() }
     } }
 
-    @Test fun secureMissingAndPausedHostsSendWithoutScreenshots() = withHost { host, scenario, _ -> Fixture(screenshot = true).use { server ->
+    @Test fun secureMissingAndPausedHostsSendWithoutScreenshots() = withHost { host, scenario, _ -> Fixture().use { server ->
         val client = client(server)
         try {
             main { host.get().window.addFlags(WindowManager.LayoutParams.FLAG_SECURE) }
@@ -356,7 +480,7 @@ class RelayClientTest {
         } finally { client.destroy() }
     }
 
-    @Test fun uploadFailureDoesNotRetryWithoutTheSelectedImage() = withHost { host, _, _ -> Fixture(screenshot = true).use { server ->
+    @Test fun uploadFailureDoesNotRetryWithoutTheSelectedImage() = withHost { host, _, _ -> Fixture().use { server ->
         val client = client(server); server.failUpload = true
         try {
             instrumentation.waitForIdleSync(); SystemClock.sleep(160)
@@ -365,14 +489,15 @@ class RelayClientTest {
         } finally { client.destroy() }
     } }
 
-    @Test fun localCaptureRestrictionsAndBackendRestrictionsBothWin() = withHost { host, _, _ -> Fixture(screenshot = true).use { server ->
+    @Test fun localAndPerSendCaptureRestrictionsBothWin() = withHost { host, _, _ -> Fixture().use { server ->
         val client = client(server)
+        val disabled = client(server, screenshotEnabled = false)
         try {
-            assertTrue(send { client.send("local restriction", host.get(), RelaySendOptions(screenshotEnabled = false), it) }.isSuccess)
-            server.config.set("""{"schemaVersion":2,"enabled":true,"screenshotEnabled":false}""")
-            assertTrue(send { client.send("backend restriction", host.get(), RelaySendOptions(screenshotEnabled = true), it) }.isSuccess)
+            assertTrue(send { client.send("one-send restriction", host.get(), RelaySendOptions(screenshotEnabled = false), it) }.isSuccess)
+            assertTrue(send { disabled.send("client restriction", host.get(), RelaySendOptions(screenshotEnabled = true), it) }.isSuccess)
             assertTrue(server.submissions.none { it.has("screenshot") }); assertNull(server.png.get())
-        } finally { client.destroy() }
+            assertEquals(listOf("POST", "POST"), server.requests.map { it.first })
+        } finally { client.destroy(); disabled.destroy() }
     } }
 
     @Test fun invalidDataOptionsAndEnvelopeLimitsMakeNoNetworkRequest() = Fixture().use { server ->
@@ -389,12 +514,12 @@ class RelayClientTest {
             }
             val context = mapOf("a" to "x".repeat(65_526))
             assertEquals("invalid-data", (send { client.send("x".repeat(65_534), options = RelaySendOptions(context = context), callback = it) }.exceptionOrNull() as RelaySendException).code)
-            assertTrue(server.getRelays.isEmpty()); assertTrue(server.submissions.isEmpty())
+            assertTrue(server.requests.isEmpty()); assertTrue(server.submissions.isEmpty())
         } finally { client.destroy() }
     }
 
     @Test fun destroyCancelsPendingSendsAndRejectsFutureInputsWithoutTraversingThem() = Fixture().use { server ->
-        val gate = CountDownLatch(1); server.getGate = gate
+        val gate = CountDownLatch(1); server.postGate = gate
         val client = client(server); val done = CountDownLatch(1)
         client.send(true) { assertEquals("cancelled", (it.exceptionOrNull() as RelaySendException).code); done.countDown() }
         client.destroy(); await(done); gate.countDown()
@@ -437,22 +562,46 @@ class RelayClientTest {
         }
     }
 
-    private class Fixture(private val screenshot: Boolean = false) : AutoCloseable {
+    private class FakeReplayProvider : RelayReplayProvider {
+        data class Freeze(val id: String, val activity: android.app.Activity?, val captureEnabled: Boolean, val retry: Boolean, val lease: RelayReplayLease)
+        private class Lease : RelayReplayLease
+        val destinations = CopyOnWriteArrayList<RelayReplayDestination>()
+        val freezes = CopyOnWriteArrayList<Freeze>()
+        val accepted = CopyOnWriteArrayList<RelayReplayLease>()
+        val cancelled = CopyOnWriteArrayList<RelayReplayLease>()
+        val detaches = AtomicInteger()
+
+        override fun attach(destination: RelayReplayDestination): RelayReplayAttachment {
+            destinations.add(destination)
+            val leases = mutableMapOf<String, RelayReplayLease>()
+            return object : RelayReplayAttachment {
+                override fun freeze(submissionId: String, activity: android.app.Activity?, captureEnabled: Boolean, isRetry: Boolean): RelayReplayLease {
+                    val lease = synchronized(leases) { leases.getOrPut(submissionId) { Lease() } }
+                    freezes.add(Freeze(submissionId, activity, captureEnabled, isRetry, lease))
+                    return lease
+                }
+                override fun accepted(lease: RelayReplayLease) { this@FakeReplayProvider.accepted.add(lease) }
+                override fun cancel(lease: RelayReplayLease) { this@FakeReplayProvider.cancelled.add(lease) }
+                override fun detach() { detaches.incrementAndGet() }
+            }
+        }
+    }
+
+    private class Fixture : AutoCloseable {
         private val server = ServerSocket(0, 10, InetAddress.getByName("127.0.0.1"))
         private val worker = Executors.newCachedThreadPool { task -> Thread(task, "RelayFixture").apply { isDaemon = true } }
         private val sockets = Collections.synchronizedList(mutableListOf<Socket>())
         val base = "http://127.0.0.1:${server.localPort}"
-        val config = AtomicReference<String?>()
         val submissions = CopyOnWriteArrayList<JSONObject>()
-        val getRelays = CopyOnWriteArrayList<String>()
+        val requests = CopyOnWriteArrayList<Pair<String, String>>()
         val png = AtomicReference<ByteArray>()
         val multipartBodies = CopyOnWriteArrayList<ByteArray>()
         val uploadTickets = AtomicInteger()
         val posted = CountDownLatch(1)
-        @Volatile var getGate: CountDownLatch? = null
         @Volatile var postGate: CountDownLatch? = null
         @Volatile var failFirst = false
         @Volatile var failUpload = false
+        @Volatile var receiptOverride: String? = null
         private val attempts = AtomicInteger()
         init { thread(isDaemon = true, name = "RelayFixture.accept") {
             while (!server.isClosed) {
@@ -468,6 +617,7 @@ class RelayClientTest {
             while (true) { val value = line(input); if (value.isEmpty()) break; headers[value.substringBefore(':').lowercase()] = value.substringAfter(':').trim() }
             val bytes = ByteArray(headers["content-length"]?.toInt() ?: 0); DataInputStream(input).readFully(bytes)
             val path = URI(request[1]).path
+            requests.add(request[0] to path)
             val json = if (request[0] == "POST" && path != "/storage") {
                 if (headers["content-type"]?.startsWith("multipart/form-data;") == true) {
                     multipartBodies.add(bytes)
@@ -492,20 +642,18 @@ class RelayClientTest {
                 respond(if (failUpload) 503 else 204, ""); return
             }
             check(headers["x-relay-key"] == "pk_test")
-            if (request[0] == "GET") {
-                getRelays.add(path.substringAfterLast('/')); getGate?.await(10, TimeUnit.SECONDS)
-                respond(200, config.get() ?: """{"schemaVersion":2,"enabled":true,"screenshotEnabled":$screenshot}""")
-            } else if (path.endsWith("/uploads")) {
+            if (request[0] != "POST") { respond(405, ""); return }
+            if (path.endsWith("/uploads")) {
                 uploadTickets.incrementAndGet()
                 check(json!!.has("submissionId")); respond(200, """{"uploadId":"upload","url":"$base/storage","fields":{"key":"test-key"},"expiresAt":"2000-01-01T00:00:00Z"}""")
             } else {
                 submissions.add(json!!); posted.countDown(); postGate?.await(10, TimeUnit.SECONDS)
                 if (failFirst && attempts.incrementAndGet() == 1) respond(503, "private service internals")
-                else respond(201, JSONObject().put("receipt", JSONObject().put("id", "accepted").put("submissionId", json.getString("submissionId")).put("receivedAt", "2026-12-01T00:00:00Z")).toString())
+                else respond(201, receiptOverride ?: JSONObject().put("receipt", JSONObject().put("id", "accepted").put("submissionId", json.getString("submissionId")).put("receivedAt", "2026-12-01T00:00:00Z")).toString())
             }
         }
         override fun close() {
-            getGate?.countDown(); postGate?.countDown(); server.close()
+            postGate?.countDown(); server.close()
             synchronized(sockets) { sockets.forEach { it.close() } }; worker.shutdownNow()
         }
         private fun line(input: InputStream): String = buildString {

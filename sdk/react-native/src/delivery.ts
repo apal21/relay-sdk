@@ -16,13 +16,12 @@ export interface Envelope {
   device: Snapshot['device']; context: Record<string, JSONValue>;
 }
 export class TransportError extends Error {
-  constructor(readonly code: 'configuration' | 'delivery' | 'screenshot-too-large', message: string) { super(message); }
+  constructor(readonly code: 'delivery' | 'screenshot-too-large', message: string) { super(message); }
 }
-export interface UploadLimits { maxFiles: number; maxFileBytes: number; maxTotalFileBytes: number }
 
 export function httpURL(value: string, base = false): string {
   const url = new URL(value);
-  if (!/^https?:$/.test(url.protocol) || !url.hostname || url.username || url.password || url.hash || (base && url.search)) {
+  if (!/^https?:\/\//i.test(value) || !/^https?:$/.test(url.protocol) || !url.hostname || url.username || url.password || url.href.includes('#') || (base && url.href.includes('?'))) {
     throw new TypeError('Relay requires an HTTP(S) URL without credentials, fragments or a base query.');
   }
   return base ? url.href.replace(/\/+$/, '') : url.href;
@@ -31,7 +30,7 @@ export function httpURL(value: string, base = false): string {
 function aborted(signal: AbortSignal) { if (signal.aborted) throw new Error('Relay submission cancelled.'); }
 async function request(url: string, init: RequestInit, signal: AbortSignal, json = true): Promise<Record<string, unknown>> {
   const controller = new AbortController();
-  const abort = () => controller.abort();
+  const abort = () => { try { controller.abort(); } catch { /* Device cancellation must not escape a timer or listener. */ } };
   if (signal.aborted) abort(); else signal.addEventListener('abort', abort, { once: true });
   const timer = setTimeout(abort, 30_000);
   try {
@@ -51,20 +50,6 @@ async function request(url: string, init: RequestInit, signal: AbortSignal, json
     if (!result || typeof result !== 'object' || Array.isArray(result)) throw new Error('Invalid Relay response.');
     return result as Record<string, unknown>;
   } finally { clearTimeout(timer); signal.removeEventListener('abort', abort); }
-}
-
-export async function loadSettings(endpoint: string, key: string, signal: AbortSignal): Promise<{ enabled: boolean; screenshotEnabled: boolean; uploadLimits: UploadLimits }> {
-  try {
-    const value = await request(endpoint, { method: 'GET', headers: { 'X-Relay-Key': key, 'Cache-Control': 'no-cache' } }, signal);
-    if (value.schemaVersion !== 2 || typeof value.enabled !== 'boolean' || typeof value.screenshotEnabled !== 'boolean') throw new Error();
-    let uploadLimits: UploadLimits = { maxFiles: 10, maxFileBytes: 3 * 1024 * 1024, maxTotalFileBytes: 3 * 1024 * 1024 };
-    if (Object.hasOwn(value, 'uploadLimits')) {
-      const limits = value.uploadLimits as Record<string, unknown> | null;
-      if (!limits || typeof limits !== 'object' || Array.isArray(limits) || ['maxFiles', 'maxFileBytes', 'maxTotalFileBytes'].some(name => !Number.isSafeInteger(limits[name]) || (limits[name] as number) < 0)) throw new Error();
-      uploadLimits = { maxFiles: limits.maxFiles as number, maxFileBytes: limits.maxFileBytes as number, maxTotalFileBytes: limits.maxTotalFileBytes as number };
-    }
-    return { enabled: value.enabled, screenshotEnabled: value.screenshotEnabled, uploadLimits };
-  } catch { throw new TransportError('configuration', 'Could not load Relay configuration. Try again.'); }
 }
 
 export async function deliver(endpoint: string, key: string, envelope: Envelope, image: Screenshot | undefined, signal: AbortSignal, parts?: FormPart[]): Promise<RelayReceipt> {
