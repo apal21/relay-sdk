@@ -1,12 +1,12 @@
 # Relay test checklist
 
-This is an expected-behavior checklist, not a record that every case passed. Targeted native iOS offline checks and Chrome/Expo iOS checks using the npm release have run; full coverage remains incomplete. See the verification record for exact results.
+This lists expected behavior; it does not mean every case has passed. See the [consumer results](README.md#verification) for the current release and the [verification record](../sdk/VALIDATION.md) for detailed coverage.
 
 Keep the [local endpoint](server/README.md) running for delivery checks; the offline-preview case deliberately stops it. Test web, Kotlin Android, Swift iOS, Expo Android, Expo iOS and Expo Web **one at a time**. Use synthetic data. App controls vary; API-only cases belong in SDK tests rather than adding SDK UI to expose them.
 
-Web and Expo normally use the published `0.1.0` packages: run `npm ci` in the app folder before testing. The SDK lockfile entries resolve to `https://registry.npmjs.org/`. Contributors can use `npm run setup:local` for unpublished edits; it temporarily installs local packages without changing registry manifest/lockfile pins. Run `npm ci` or `npm run setup` to restore the installed registry packages, and rebuild Expo if native code changed. Native Swift/Kotlin apps use the source SDKs because their standalone distributions are not published yet.
+Web and Expo target the published npm release `0.1.1`. Run `npm run setup` in the app folder to select that version or `npm ci` to restore its locked dependencies. The SDK lockfile entries must resolve to `https://registry.npmjs.org/`. Contributors can use `npm run setup:local` for unpublished edits without changing registry manifest/lockfile pins. Native Swift/Kotlin apps use the source SDKs because their standalone distributions are not published yet.
 
-The Android connection-reuse fix is unpublished. npm `0.1.0` does not include it, and no `0.1.1` release exists yet. Its final checks used locally packed SDK overrides at version `0.1.0`, without changing registry manifests/lockfiles. To repeat the fix checks, use setup:local and restart Metro. A version number alone does not distinguish this local patch from the published package.
+The Android connection-reuse fix is included in published `0.1.1`. Registry checks passed in Chromium/WebKit, all seven Android UI groups and all eleven iOS scenarios across full/focused runs. Earlier local-patch measurements remain separate in the verification record.
 
 ## Core send cases
 
@@ -146,7 +146,7 @@ Replay is off by default. Enable its app switch, select auto (1–5 FPS) or fixe
 | Background/protection | Background app, or Android Secure window | No protected/background capture; event sending remains usable |
 | Async failure | `replay-upload-fail` or `replay-complete-fail` | Event remains accepted; media can stay pending or unknown if a best-effort request fails |
 | Replay retry | SDK/API check: retry the same accepted submission ID after media/completion failure | Reuse the original frozen clip within its 60-second lease; no newer history or automatic retry. After expiry, omit video |
-| Reused upload connection | With the local Android patch, run the focused replay UI checks against `upload-disconnect-once` | Each video sees one disconnect before `100 Continue`, one complete binary POST and matching MP4 bytes/hash; both attachments reach ready |
+| Reused upload connection | With npm `0.1.1`, run the focused replay UI checks against `upload-disconnect-once` | Each video sees one disconnect before `100 Continue`, one complete binary POST and matching MP4 bytes/hash; both attachments reach ready |
 | Plain HTML | Submit without SDK enhancement | No recorder, diagnostics, screenshot or replay |
 
 Local video playback uses the recorder's preview API, not a server download or receipt. `onCollected` separately supplies JSON and an optional actual PNG; it never supplies video. A preview does not send or reserve a submission ID. Native players use host-owned cached copies; browser players use one revocable object URL.
@@ -176,4 +176,6 @@ Use each SDK guide for unit/package/native/browser checks and the platform consu
 
 ## Recorded results
 
-The [consumer verification matrix](README.md#verification) and [SDK record](../sdk/VALIDATION.md) separate npm-release results, local-patch checks and historical coverage. The final browser pass completed 243 web SDK unit tests, the standalone TypeScript/Vite build, Expo Web production export and eleven scenario groups each in Chromium/WebKit with the unchanged npm web package. The original Android npm run exposed a closed-stream connection-retry failure; the unreleased local fix then passed all seven Android UI groups in one clean run, including real replay uploads under deliberate reused-connection faults. Both replay/lifecycle groups passed again in a focused rerun. Current local packages also passed eleven iOS Simulator UI cases across a full run and a focused replay rerun, with a real MP4 accepted. A focused native Swift test confirmed original capture restrictions remain in force on retry. Android/iOS patch checks do not apply to the unchanged npm `0.1.0` packages. Firefox was not rerun after its earlier host launch failure. The runner reports unavailable engines and exits nonzero instead of treating them as passed.
+For npm `0.1.1`, the standalone TypeScript/Vite build, Expo host types/five player lifecycle scenarios, Expo Web export and eleven UI groups each in Chromium/WebKit passed. Android app/test APK builds and all seven UI groups passed in one clean run. iOS app build and eleven scenarios passed on the same iPhone 17 Pro Simulator, iOS 26.5: nine in the full run and two in a focused rerun after simulator app-launch timeouts. These runners checked the submitted SDK version; Android verified two ready MP4s under deliberate connection faults, and iOS verified a ready MP4.
+
+The [consumer matrix](README.md#verification) summarizes current results; the [SDK record](../sdk/VALIDATION.md) preserves earlier `0.1.0`/local-patch history and media evidence. Firefox was not rerun after its earlier host launch failure. Unavailable engines are reported as nonzero results, not passes. No physical phones were tested.

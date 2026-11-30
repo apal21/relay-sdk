@@ -1,10 +1,28 @@
 # Verification and size record
 
-Updated 1 December 2026. The current revision adds local collection/media previews and a read-only selected-FPS getter. SDK configuration remains local. The version-2 event envelope and receipt stay unchanged; replay uses a separate version-1 media protocol.
+Updated 1 December 2026. The npm `0.1.1` release fixes Android React Native multipart uploads and is available for direct registry installation. SDK configuration remains local. The version-2 event envelope and receipt stay unchanged; replay uses a separate version-1 media protocol.
 
-## npm 0.1.1 release preparation
+## npm 0.1.1 publication and registry-consumer checks
 
-Version `0.1.1` includes the Android multipart fix described below. Publication and registry-consumer checks are being prepared; completed results will be recorded separately from the earlier local checks.
+Published on 1 December 2026. All three packages—`@feedbackrelay/web`, `@feedbackrelay/react-native` and `@feedbackrelay/react-native-replay`—are available as `0.1.1`, including the Android multipart fix. They were built from clean source commit `8b8fe057ec9eb57b5c74c101320755c2c3a6c7e3`, tagged `v0.1.1`. Registry SHA-512 integrity values matched the prepared release archives.
+
+The clean source passed 243 web, 82 React Native core and 23 replay-addon regressions, strict builds, Codegen and package checks. All 64 local-endpoint HTTP regressions passed. A fresh Expo `npm ci` installed all three registry packages without source links; every installed package file matched the built archives. Consumer manifests and lockfiles resolve registry version `0.1.1`.
+
+| Consumer | Completed checks |
+| --- | --- |
+| Standalone web | TypeScript and Vite production build passed |
+| Expo shared host | TypeScript checks and all five host-player lifecycle cases passed |
+| Expo Web | Production export and all eleven UI groups in each of Chromium and WebKit passed. The runtime checks assert SDK version `0.1.1` |
+| Expo Android | Arm64 app/test-APK builds from a fresh registry installation and all seven UI groups passed in one run, with SDK version `0.1.1` checked on accepted submissions. Coverage includes replay, PNG after turning off replay, cancellation and two new clients sending without media after recorder destruction |
+| Expo iOS | Registry installation, CocoaPods integration with `RelaySDK`/`RelayReplay` version `0.1.1` and the arm64 Simulator app build passed. All eleven UI scenarios passed across nine cases in the full run and two cases in the successful focused rerun on the same iPhone 17 Pro/iOS 26.5 Simulator. Accepted submissions assert SDK version `0.1.1` |
+
+The Android run accepted 13 submissions, all reporting SDK `0.1.1`. Two 320 × 720 MP4s reached ready state: 105,544 B over 5,109 ms and 173,634 B over 7,996 ms, with hashes verified. For each video, the endpoint dropped a reused connection before `100 Continue`; the request history shows that fault followed by one complete binary upload returning 204.
+
+In the full iOS run, two cases timed out during application-launch setup before their SDK assertions. An initial focused attempt also stalled and was canceled before assertions. After restarting the host CoreSimulator service without erasing device data, both remaining cases passed on the original Simulator. This is a nine-plus-two result, not one clean eleven-case run. A spare Simulator stalled during OS setup and was not used for SDK testing.
+
+The iOS endpoint accepted a ready 330 × 720 MP4 of 260,254 B over 8,926 ms, with SHA-256 `8e4172e43efc610182c0c94c14269d57f540c89c1c431820ec9396851d9f7f16`.
+
+These are registry-installed `0.1.1` consumer results; the earlier local-patch checks remain separate below. No physical device was tested, and Firefox's earlier host launch limitation remains. These runs do not establish performance or correctness on every supported device.
 
 ## Pre-release Android multipart upload checks
 

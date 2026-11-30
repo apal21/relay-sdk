@@ -12,7 +12,7 @@ npm ci
 npm run dev
 ```
 
-Replace the path with your checkout. `npm ci` installs the locked app tools and published `@feedbackrelay/web@0.1.0` package from npm. Open [http://127.0.0.1:4174/](http://127.0.0.1:4174/). Leave Vite running and stop it with Control+C when done. Port 4174 is fixed because the endpoint allows that browser address.
+The app uses published `@feedbackrelay/web@0.1.1` from npm. `npm run setup` selects that version and `npm ci` restores the locked app dependencies. Open [http://127.0.0.1:4174/](http://127.0.0.1:4174/). Leave Vite running and stop it with Control+C when done. Port 4174 is fixed because the endpoint allows that browser address.
 
 ## 2. Try the paths
 
@@ -47,7 +47,9 @@ npm run preview
 
 Build writes `dist/`; preview serves that output on port 4174. Stop dev before preview. Run browser/native checks one at a time.
 
-The npm `0.1.0` package was checked in visible Chrome 158: JSON, circular objects, multipart files and local PNG worked; a delivery failure preserved the local data/image. A local replay preview became ready and its playback time advanced. The separate Expo Web consumer also passed its scenario groups in Chromium/WebKit; this does not imply a full standalone-app run in those engines. Firefox could not launch on the recorded host. See the [consumer matrix](../README.md#verification) and [SDK verification](../../sdk/VALIDATION.md) for exact scope.
+With npm `0.1.1`, this app's TypeScript/Vite build passed. The separate Expo Web consumer passed eleven scenario groups each in Chromium/WebKit, checking that accepted submissions report SDK version `0.1.1`. This does not imply a full standalone-app UI run in those engines.
+
+Firefox was not rerun after its earlier host launch failure. The [consumer matrix](../README.md#verification) and [verification record](../../sdk/VALIDATION.md) preserve the exact scope and earlier `0.1.0` UI results.
 
 ## Troubleshooting
 

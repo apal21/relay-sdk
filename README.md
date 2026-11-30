@@ -10,7 +10,7 @@ A [plain HTML form](sdk/web/README.md#plain-html-without-javascript) can post di
 
 ## Start here
 
-Release `0.1.1` is being prepared for npm. The commands below target that patch release:
+Install the published npm package for your app:
 
 | App | Install |
 | --- | --- |

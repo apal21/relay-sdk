@@ -19,7 +19,7 @@ cd "/path/to/relay-sdk/test-apps/expo"
 npm ci
 ```
 
-`npm ci` installs the locked app dependencies and published npm packages `@feedbackrelay/react-native@0.1.0`, `@feedbackrelay/react-native-replay@0.1.0` and `@feedbackrelay/web@0.1.0`. The web package is required by this host's `relay.web.ts` adapter. Do not install a standalone Swift/Kotlin SDK separately.
+The app uses the published npm packages `@feedbackrelay/react-native@0.1.1`, `@feedbackrelay/react-native-replay@0.1.1` and `@feedbackrelay/web@0.1.1`. `npm run setup` selects these versions; `npm ci` restores the locked app dependencies. The web package is required by this host's `relay.web.ts` adapter. Do not install a standalone Swift/Kotlin SDK separately.
 
 ## 3. Android
 
@@ -87,13 +87,13 @@ npm run prebuild
 
 This disposable test host's script uses `--clean --no-install`, recreating its ignored native folders. Do not use clean prebuild indiscriminately in a real app with hand-edited native projects. Then repeat the appropriate native run command. Do not edit node_modules or generated native files as a permanent fix. JavaScript-only SDK edits still require setup:local and a Metro restart.
 
-The Android URI-upload fix is currently local only. It is absent from npm `0.1.0`; no `0.1.1` release has been published. Use `npm run setup:local` and restart Metro to test it. This patch changes SDK JavaScript only; the final verification used local package overrides while the manifests/lockfiles kept their registry pins.
+Release `0.1.1` includes the Android URI-upload fix. All three packages were installed from npm with `npm ci`, and their files matched the release archives without source links. Host TypeScript and five player lifecycle scenarios passed. Expo Web export and eleven scenario groups each in Chromium/WebKit passed, checking submitted SDK version `0.1.1`.
 
-`npm run typecheck` checks the host. Native bridge changes require both native builds, tested one at a time. Published npm `0.1.0` passed fresh iOS pods/build and eleven Simulator UI cases across the initial run and a focused replay rerun. Its Expo Web export/types and eleven scenario groups each in Chromium/WebKit also passed; Firefox could not launch.
+Android app/test APK builds and all seven UI groups passed in one clean emulator run with npm `0.1.1`. The runner checked the submitted version and two ready MP4 uploads, including deliberate connection faults, exact binary hashes, recorder destruction/opt-out and cancellation.
 
-Current local SDK packages were then rebuilt for iOS Simulator. Ten UI cases passed in the full run and the replay case passed in a focused rerun, for eleven cases across both runs. A 283,775-byte MP4 reached ready with a recorded hash. The replay case included local preview replacement/clear and sends from two new clients without media after recorder destruction. The final browser pass also completed production export and eleven scenario groups each in Chromium/WebKit using the unchanged npm web package. No physical phones were tested.
+iOS app build and all eleven scenarios passed on the same iPhone 17 Pro Simulator, iOS 26.5: nine in the full run, then two in a focused rerun after restarting the simulator service. The initial failures were app-launch timeouts before SDK assertions, so this was not one clean eleven-case run. Accepted submissions reported SDK version `0.1.1`, and an actual MP4 reached ready.
 
-The original Android npm run failed when a connection retry read an already-closed file stream. With the local `Expect: 100-continue` fix, clean app/test APK builds and all seven UI groups passed in one run. Both groups passed again in a focused replay/lifecycle rerun, including sends from two new clients without media after recorder destruction. Two MP4s reached ready after deliberate reused-connection disconnects, with one complete binary POST per video and matching hashes. The fix adds no SDK retry loop or dependencies. The final Pixel 10/API 37 emulator used software graphics, Emulator 37.3.10 and Platform-Tools 37.0.3. See [verification](../../sdk/VALIDATION.md) for exact scope.
+No physical phones were tested. Firefox was not rerun after its earlier host launch failure. The [verification record](../../sdk/VALIDATION.md) preserves earlier `0.1.0`/local-patch results and exact media evidence; those are separate from this npm `0.1.1` run.
 
 ## 8. Repeat automated checks
 
@@ -121,7 +121,7 @@ To repeat only the two replay/lifecycle groups:
 npm run test:android-ui -- --replay
 ```
 
-This focused run first warms the native upload connection with a PNG. It then uses `upload-disconnect-once` to require a disconnect before `100 Continue`, a complete replacement upload and verified MP4 bytes. Use the local patch while it remains unpublished.
+This focused run first warms the native upload connection with a PNG. It then uses `upload-disconnect-once` to require a disconnect before `100 Continue`, a complete replacement upload and verified MP4 bytes. Use the installed npm `0.1.1` packages for release checks.
 
 Use the native iOS UI runner only after the current Expo iOS app is built and installed with bundle ID `app.feedbackrelay.test.expo`. Keep its Metro server on port 8081 and the local endpoint on 8787 running. Stop Android and select one installed/booted iOS simulator. From this app folder:
 
@@ -154,7 +154,7 @@ See the [consumer results](../README.md#verification) and [SDK record](../../sdk
 | Metro busy/bundle unavailable | Keep one instance/port for this project, or use no-bundler. |
 | Player reports a released shared object | After updating the test app's JavaScript, stop Metro, restart it with npm run start, then reopen the app. The host's player lifecycle fix needs no SDK patch. |
 | Delivery failed / local endpoint unreachable | Start the fixture on 8787 and check its health page/app URL; Android also needs adb reverse. The separate port-8000 backend uses a different contract. Local collection is not acceptance. |
-| Android URI upload reports StreamClosed | npm `0.1.0` lacks the local connection-reuse fix. Use setup:local and restart Metro to test the patch; event acceptance still does not confirm replay completion. |
+| Android URI upload reports StreamClosed | Check the installed version. npm `0.1.0` lacks the fix included in `0.1.1`. Event acceptance does not confirm replay completion. |
 | Emulator hangs during startup | Update Android Emulator and Platform-Tools in Android Studio's SDK Manager. The verified run used Emulator 37.3.10, Platform-Tools 37.0.3 and one API 37 emulator with software graphics. |
 | Slow/blank emulator | Stop other runtimes, use enough guest RAM and automatic graphics. |
 | Old behavior | Setup uses the pinned npm release. Use setup:local for unpublished edits, restart Metro and rebuild for native changes. |

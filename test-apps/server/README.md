@@ -136,6 +136,6 @@ Follow [TESTING.md](../TESTING.md) for app cases. When no other verification is 
 node --test --test-concurrency=1 test-apps/server/server.test.mjs
 ```
 
-All 64 HTTP cases passed, including reused-connection faults with and without `100 Continue`, byte-preserving recovery and the fresh-connection guard. The locally patched Expo Android SDK also completed two real MP4 uploads through this fault path. The SDK patch is not in npm `0.1.0`; see [the verification record](../../sdk/VALIDATION.md) for source and platform scope.
+All 64 HTTP cases passed, including reused-connection faults with and without `100 Continue`, byte-preserving recovery and the fresh-connection guard. The published npm `0.1.1` Android consumer also completed two real MP4 uploads through this fault path while passing all seven UI groups. Earlier local-patch results and exact media evidence remain in [the verification record](../../sdk/VALIDATION.md).
 
 Tests start temporary loopback listeners and need no running endpoint, AWS credentials or database. A restricted tool environment may require permission to open a local listener.

@@ -49,7 +49,7 @@ export ANDROID_HOME="$HOME/Library/Android/sdk"
 
 Use your actual SDK path. Select `adb -s SERIAL` if several targets are connected. Simulators and desktop browsers reach the localhost address directly; physical phones need separate networking/signing setup.
 
-In the web or Expo folder, `npm ci` installs the app's locked dependencies, including the published `0.1.0` SDK packages from npm. Expo installs the React Native core, optional replay add-on and web SDK for its `.web` adapter. This tests the released packages, not local SDK edits. `npm run setup` also selects the pinned registry packages. Native Swift/Kotlin consumers link SDK source directly.
+The web/Expo test target is the published npm release `0.1.1`. `npm run setup` installs those pinned SDK packages from npm and `npm ci` restores the app's locked dependencies. Expo uses the React Native core, optional replay add-on and web SDK for its `.web` adapter. Native Swift/Kotlin consumers link SDK source directly.
 
 Contributors testing unpublished edits can stop the app server and run `npm run setup:local`. It builds and temporarily installs local SDK packages without changing the registry pins in the manifest/lockfile. Restart the app server afterward; rebuild Expo if native code changed. Run `npm ci` or `npm run setup` to restore the installed registry packages. Neither setup command publishes anything.
 
@@ -89,24 +89,18 @@ For optional service debugging, open [accepted submissions and request history](
 
 ## Verification
 
-All three JavaScript SDKs are published as `0.1.0`. Normal web/Expo setup installs those npm releases, and the manifests/lockfiles retain registry pins. Later patch checks used locally packed SDK overrides on Android and iOS; they are separate from the published-package results. Checks run one target at a time.
+All three npm `0.1.1` packages are published, and their registry integrity values match the clean release archives. Expo installed all three with `npm ci`; every installed package file matched the release archive, without source links. Checks run one target at a time.
 
-| Consumer/source | Verified result |
+| npm `0.1.1` consumer | Verified result |
 | --- | --- |
-| Browser app | Latest TypeScript/Vite build passed. Earlier Chrome 158 checks passed JSON, circular objects, multipart files and local PNG; local data/images stayed visible after delivery failed and replay playback advanced |
-| Expo iOS, npm `0.1.0` | Fresh CocoaPods setup and an arm64 Simulator build passed. Eleven UI cases passed across the initial run and a focused replay rerun |
-| Expo iOS, current local SDK packages | App build passed. Eleven UI cases passed across a full run and a focused replay rerun; a real MP4 reached ready |
-| Expo player unit checks | Five lifecycle scenarios passed with React StrictMode and a mocked player; these do not prove native playback |
-| Expo Android, npm `0.1.0` | The original run passed five of seven UI groups, then replay upload failed with `StreamClosed` |
-| Expo Android, unreleased local patch | Clean app/test APK builds and all seven UI groups passed in one run. A later focused replay/lifecycle rerun also passed both groups. Two real MP4 attachments reached ready after deliberate reused-connection disconnects |
-| Expo Web | Latest production export and 11 scenario groups each in Chromium and WebKit passed using unchanged npm `0.1.0`, including two-relay sends without media after recorder destruction |
+| Browser app | TypeScript/Vite production build passed |
+| Expo host | TypeScript and five player lifecycle scenarios passed |
+| Expo Web | Production export and eleven scenario groups each in Chromium/WebKit passed; accepted submissions reported SDK version `0.1.1` |
+| Expo Android | App/test APK builds and all seven UI groups passed in one clean emulator run. Submitted SDK version `0.1.1` and two ready MP4 uploads were verified, including deliberate connection faults and binary hashes |
+| Expo iOS | App build and all eleven scenarios passed on iPhone 17 Pro Simulator, iOS 26.5: nine in the full run and two in a focused rerun. Submitted SDK version `0.1.1` and a ready MP4 were verified |
 
-The Android failure came from a connection retry reading a file stream that had already closed. The local fix waits for server approval before reading the upload stream (`Expect: 100-continue`); it adds no SDK retry loop, dependency or native-code change. **It is not in npm `0.1.0`, and `0.1.1` has not been published.** Contributors can test it with `npm run setup:local` in Expo, then restart Metro. Normal installation restores the published release.
+The initial iOS run had two simulator app-launch timeouts before SDK assertions. Restarting the simulator service allowed both focused cases to pass; this was not one clean eleven-case run. Details are in the verification record below.
 
-The local patch passed 82 React Native core tests, 23 replay-addon tests and 64 endpoint HTTP cases. The Android run verified MP4 files of 115,649 and 172,102 bytes, each with exactly one disconnect before `100 Continue`, one complete binary upload and the expected hash. PNG capture also worked after replay was switched off. The focused rerun also confirmed two new clients can send without media after recorder destruction. The final run used one Pixel 10/API 37 emulator with software graphics, Emulator 37.3.10 and Platform-Tools 37.0.3; updating the tools resolved the earlier startup failures. Host TypeScript and the five player lifecycle scenarios passed again.
+No physical phones were tested. These checks do not establish performance or every device/lifecycle combination. Firefox was not rerun after its earlier host launch failure.
 
-Current local packages were also checked on iOS Simulator: ten UI cases passed in the full run and the replay case passed in a focused rerun. A 283,775-byte MP4 reached ready with its SHA-256 recorded. The replay case checked preview replacement/clear and accepted sends from two new clients without media after recorder destruction. A separate focused native Swift check confirmed that retry cannot add media to an occurrence that originally prohibited capture.
-
-The latest browser checks also passed 243 web SDK unit tests. Expo Web groups covered HTML action, enhanced FormData/PNG, JSON, errors/cycles, multipart file bytes, URI-shaped JSON, capture restrictions, validation, retry/upload failure, replay lifecycle and cancellation/destruction. Replay checks allow a documented omission when an encoder is unavailable. Firefox was not rerun after earlier launch attempts timed out with host renderer/framebuffer errors; no Firefox SDK pass is claimed.
-
-These results do not establish performance, full lifecycle coverage or physical-device behavior. The final web runs used the unchanged published web package; Android/iOS patch runs used current local packages. No physical phones were tested. See [sdk/VALIDATION.md](../sdk/VALIDATION.md) for exact checks. Earlier native iOS offline PNG/video checks also remain recorded there.
+Release `0.1.1` fixes the Android closed-stream upload failure found in `0.1.0`. The [verification record](../sdk/VALIDATION.md) preserves the earlier release/local-patch results, exact media sizes/hashes and remaining coverage limits.

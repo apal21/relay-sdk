@@ -203,6 +203,7 @@ public final class RelayExpoInstrumentation extends Instrumentation {
                 String id = body.getString("submissionId");
                 if (!before.contains(id) && body.optJSONObject("sdk") != null && "react-native".equals(body.getJSONObject("sdk").optString("platform")) && "Android".equals(body.getJSONObject("device").optString("osName"))) {
                     waitStatus("Accepted: " + id, 10000);
+                    check("0.1.1".equals(body.getJSONObject("sdk").getString("version")), "Released SDK version reached the server");
                     return row;
                 }
             }

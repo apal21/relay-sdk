@@ -8,14 +8,14 @@ Keep `relay-sdk` as the source of truth. Edit Swift/Kotlin there, including the 
 
 | Platform | Distribution | Name | Status |
 | --- | --- | --- | --- |
-| Web | npm | `@feedbackrelay/web` | Preparing `0.1.1` |
-| React Native | npm | `@feedbackrelay/react-native` | Preparing `0.1.1` |
-| React Native replay | npm | `@feedbackrelay/react-native-replay` | Preparing `0.1.1` |
+| Web | npm | `@feedbackrelay/web` | Published `0.1.1` |
+| React Native | npm | `@feedbackrelay/react-native` | Published `0.1.1` |
+| React Native replay | npm | `@feedbackrelay/react-native-replay` | Published `0.1.1` |
 | Native Android | Planned Maven Central | `app.feedbackrelay:relay-sdk` | Not published |
 | Native Android replay | Planned Maven Central | `app.feedbackrelay:relay-replay` | Not published |
 | Native iOS | Planned Swift Package Manager | `RelaySDK` and `RelayReplay` from `apal21/relay-sdk-swift` | Not published |
 
-All three npm packages are being prepared at `0.1.1`, including the Android upload connection handling change. The existing `0.1.0` releases remain unchanged. Published versions are immutable: fixes use a new version. Keep package versions and the SDK-reported version aligned.
+All three npm packages are published at `0.1.1`, including the Android upload connection handling change. The existing `0.1.0` releases remain unchanged. Published versions are immutable: fixes use a new version. Keep package versions and the SDK-reported version aligned.
 
 React Native needs only its npm packages, pods and a native rebuild. Its native sources, resources and Codegen configuration are included; do not also install the standalone native SDKs.
 
@@ -158,7 +158,7 @@ For a future Android release, upload the signed ZIP in Central Portal. Review Ce
 
 ## Browser CDN use
 
-[jsDelivr](https://www.jsdelivr.com/documentation) can serve the web package's existing ES modules directly from npm. After npm `0.1.1` is available, its module URL is:
+[jsDelivr](https://www.jsdelivr.com/documentation) can serve the web package's existing ES modules directly from npm. For version `0.1.1`, its module URL is:
 
 ```text
 https://cdn.jsdelivr.net/npm/@feedbackrelay/web@0.1.1/dist/index.js

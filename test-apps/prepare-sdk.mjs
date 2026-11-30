@@ -33,5 +33,5 @@ if (local) {
   npm(['install', '--no-save', '--no-audit', '--no-fund', ...archives], resolve(root, app));
 } else {
   npm(['install', '--save-exact', '--no-audit', '--no-fund', '--registry=https://registry.npmjs.org',
-    ...platforms.map(platform => `@feedbackrelay/${platform}@0.1.0`)], resolve(root, app));
+    ...platforms.map(platform => `@feedbackrelay/${platform}@0.1.1`)], resolve(root, app));
 }

@@ -39,6 +39,7 @@ final class RelayExpoUITests: XCTestCase {
             payload = submissions.compactMap { $0["submission"] as? [String: Any] }.last { $0["submissionId"] as? String == id }
         }.resume()
         wait(for: [done], timeout: 5); XCTAssertNil(failure)
+        XCTAssertEqual((payload?["sdk"] as? [String: Any])?["version"] as? String, "0.1.1")
         return try XCTUnwrap(payload)
     }
     func testCustomDataAndBinaryScreenshotHaveNoSDKUI() throws {

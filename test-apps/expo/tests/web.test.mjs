@@ -57,7 +57,9 @@ try {
       const accepted = async () => {
         await status('Accepted:');
         const id = (await page.getByTestId('test.status').innerText()).split('Accepted: ')[1];
-        return (await rows()).find(row => row.submission.submissionId === id).submission;
+        const body = (await rows()).find(row => row.submission.submissionId === id).submission;
+        assert.equal(body.sdk.version, '0.1.1');
+        return body;
       };
       const failure = async code => {
         await status(`Error [${code}]`);
