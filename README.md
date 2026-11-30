@@ -10,13 +10,13 @@ A [plain HTML form](sdk/web/README.md#plain-html-without-javascript) can post di
 
 ## Start here
 
-Install the package for your app:
+Release `0.1.1` is being prepared for npm. The commands below target that patch release:
 
 | App | Install |
 | --- | --- |
-| Browser | `npm install @feedbackrelay/web@0.1.0` |
-| React Native | `npm install @feedbackrelay/react-native@0.1.0` |
-| Optional React Native replay | `npm install @feedbackrelay/react-native-replay@0.1.0` |
+| Browser | `npm install @feedbackrelay/web@0.1.1` |
+| React Native | `npm install @feedbackrelay/react-native@0.1.1` |
+| Optional React Native replay | `npm install @feedbackrelay/react-native-replay@0.1.1` |
 
 Native Swift and Android registry releases are not available yet. Their guides describe the APIs and optional local development setup; the planned package URLs and Maven coordinates are not working installers.
 

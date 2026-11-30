@@ -11,12 +11,12 @@ Use React Native `>=0.86.3 <0.87`, New Architecture and compatible React `^19.2.
 From your app folder, install the core SDK and optional replay addon:
 
 ```sh
-npm install @feedbackrelay/react-native@0.1.0 @feedbackrelay/react-native-replay@0.1.0
+npm install @feedbackrelay/react-native@0.1.1 @feedbackrelay/react-native-replay@0.1.1
 ```
 
 Install pods/rebuild using your host's normal native workflow. Expo can use `npx expo run:ios` or `npx expo run:android`. JavaScript reload alone cannot install the module. The package includes its canonical recorder sources and privacy resources; do not install separate Swift/Kotlin replay packages in the same app.
 
-The Android `Stream Closed` upload fix in this checkout is not included in npm `0.1.0`. Published versions are immutable; that fix needs a new release.
+Version `0.1.1` includes the Android upload connection handling change for `Stream Closed` failures.
 
 ## 2. Attach a recorder
 
@@ -104,7 +104,7 @@ After a receipt, cancelling the completed send does not stop its separate media 
 
 ## Contributor development
 
-To test unpublished source changes, including the Android upload fix, use Node.js 26/npm and a complete repository checkout to pack the core first, then this addon:
+To test future source changes locally, use Node.js 26/npm and a complete repository checkout to pack the core first, then this addon:
 
 ```sh
 cd "/path/to/relay-sdk/sdk/react-native"
@@ -118,7 +118,7 @@ npm pack
 Install both generated archives in a separate app:
 
 ```sh
-npm install "/path/to/feedbackrelay-react-native-0.1.0.tgz" "/path/to/feedbackrelay-react-native-replay-0.1.0.tgz"
+npm install "/path/to/feedbackrelay-react-native-0.1.1.tgz" "/path/to/feedbackrelay-react-native-replay-0.1.1.tgz"
 ```
 
 Reinstall the archives after source changes and restart the bundler. Rebuild when native code changes. Normal app integration uses npm above.

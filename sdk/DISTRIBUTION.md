@@ -8,14 +8,14 @@ Keep `relay-sdk` as the source of truth. Edit Swift/Kotlin there, including the 
 
 | Platform | Distribution | Name | Status |
 | --- | --- | --- | --- |
-| Web | npm | `@feedbackrelay/web` | Published `0.1.0` |
-| React Native | npm | `@feedbackrelay/react-native` | Published `0.1.0` |
-| React Native replay | npm | `@feedbackrelay/react-native-replay` | Published `0.1.0` |
+| Web | npm | `@feedbackrelay/web` | Preparing `0.1.1` |
+| React Native | npm | `@feedbackrelay/react-native` | Preparing `0.1.1` |
+| React Native replay | npm | `@feedbackrelay/react-native-replay` | Preparing `0.1.1` |
 | Native Android | Planned Maven Central | `app.feedbackrelay:relay-sdk` | Not published |
 | Native Android replay | Planned Maven Central | `app.feedbackrelay:relay-replay` | Not published |
 | Native iOS | Planned Swift Package Manager | `RelaySDK` and `RelayReplay` from `apal21/relay-sdk-swift` | Not published |
 
-The npm packages are published at `0.1.0`. Published versions are immutable: fix a released package by publishing a new version. Keep package versions and the SDK-reported version aligned. The Android upload fix currently in source is not part of npm `0.1.0`.
+All three npm packages are being prepared at `0.1.1`, including the Android upload connection handling change. The existing `0.1.0` releases remain unchanged. Published versions are immutable: fixes use a new version. Keep package versions and the SDK-reported version aligned.
 
 React Native needs only its npm packages, pods and a native rebuild. Its native sources, resources and Codegen configuration are included; do not also install the standalone native SDKs.
 
@@ -91,23 +91,23 @@ Then, from `sdk/android`, run:
 ./gradlew centralBundle --max-workers=2 --no-daemon
 ```
 
-The output is `build/distributions/relay-android-0.1.0.zip`. It contains both modules, their sources, documentation, POM/dependency metadata, signatures and checksums. The command refuses to create an unsigned Central bundle and does not upload it. The documentation JAR contains the actual integration guide and license; no documentation framework is added.
+The output is `build/distributions/relay-android-VERSION.zip`, using the version in `sdk/android/build.gradle.kts`. It contains both modules, their sources, documentation, POM/dependency metadata, signatures and checksums. This local artifact does not mean a native Maven release exists. The command refuses to create an unsigned Central bundle and does not upload it. The documentation JAR contains the actual integration guide and license; no documentation framework is added.
 
 ## 3. Prepare a tagged release in GitHub Actions
 
-Commit the reviewed source and publishing files, then push its version tag, such as `v0.1.0`. The source and all package versions must agree. Tags and ordinary pushes do not publish automatically.
+Commit the reviewed source and publishing files, then push its version tag, such as `v0.1.1`. The source and all package versions must agree. Tags and ordinary pushes do not publish automatically.
 
 After the intended commit is pushed and `git status --short` shows no pending changes:
 
 ```sh
-git tag v0.1.0
-git push origin v0.1.0
+git tag v0.1.1
+git push origin v0.1.1
 ```
 
 1. Open the repository's **Actions** tab and select the workflow in `.github/workflows/distribution.yml`.
-2. Choose **Run workflow**. In **Use workflow from**, select the tag `v0.1.0`, then set the `tag` input to the same value. Leave `publish_npm` unchecked. Do not select `main`.
+2. Choose **Run workflow**. In **Use workflow from**, select the tag `v0.1.1`, then set the `tag` input to the same value. Leave `publish_npm` unchecked. Do not select `main`.
 3. Wait for the serial package/native checks to finish.
-4. Download the `relay-distribution-v0.1.0` artifact.
+4. Download the `relay-distribution-v0.1.1` artifact.
 
 The artifact contains `npm/` with the three archives, hashes and release metadata; `swift/` with the exported package; and `android/` with an unsigned local Maven repository. The workflow requires the selected tag and its input to match, keeping the files and npm's build record tied to the same commit. Preparing that artifact does not create the Swift repository, publish to npm or upload to Central.
 
@@ -121,15 +121,15 @@ Publish from these reviewed files. Signed Android Central bundles still require 
 
 ## 4. Publish npm packages
 
-Only run these commands when you have scope access, the intended release is reviewed, and its version is not already published. `npm publish` uploads immediately. For a new release, update every package/SDK version and use its matching archive filenames below; the example uses `0.1.0`.
+Only run these commands when you have scope access, the intended release is reviewed, and its version is not already published. `npm publish` uploads immediately. For a new release, update every package/SDK version and use its matching archive filenames below; the example uses `0.1.1`.
 
 Use the exact prepared archives. Set `relayReleaseDir` to their parent folder if you downloaded them from the workflow rather than preparing locally:
 
 ```sh
 npm whoami
-npm publish "$relayReleaseDir/npm/feedbackrelay-web-0.1.0.tgz" --access public --ignore-scripts
-npm publish "$relayReleaseDir/npm/feedbackrelay-react-native-0.1.0.tgz" --access public --ignore-scripts
-npm publish "$relayReleaseDir/npm/feedbackrelay-react-native-replay-0.1.0.tgz" --access public --ignore-scripts
+npm publish "$relayReleaseDir/npm/feedbackrelay-web-0.1.1.tgz" --access public --ignore-scripts
+npm publish "$relayReleaseDir/npm/feedbackrelay-react-native-0.1.1.tgz" --access public --ignore-scripts
+npm publish "$relayReleaseDir/npm/feedbackrelay-react-native-replay-0.1.1.tgz" --access public --ignore-scripts
 ```
 
 Approve the requested npm two-factor challenges. Publish the React Native core before its addon, because the addon requires the core package.
@@ -152,16 +152,16 @@ Create the matching `npm-release` environment in the GitHub repository settings.
 
 ## 5. Publish Swift and Android
 
-For Swift, copy the exported `swift` folder's contents into the root of the distribution repository. Commit them, then create and push the matching semantic version tag, such as `0.1.0`. Do not edit the generated sources. Xcode users can then add the distribution repository URL and select `RelaySDK`, plus `RelayReplay` when needed.
+For a future Swift release, copy the exported `swift` folder's contents into the root of the distribution repository. Commit them, then create and push the matching semantic version tag for that native release. Do not edit the generated sources. Xcode users can then add the distribution repository URL and select `RelaySDK`, plus `RelayReplay` when needed.
 
-For Android, upload the signed ZIP in Central Portal. Review Central's validation result and explicitly publish the deployment. Do not upload the unsigned local Maven repository as a release. After Central exposes both artifacts, verify a fresh host resolves `app.feedbackrelay:relay-replay:0.1.0` and its core dependency from `mavenCentral()`.
+For a future Android release, upload the signed ZIP in Central Portal. Review Central's validation result and explicitly publish the deployment. Do not upload the unsigned local Maven repository as a release. After Central exposes both artifacts, verify a fresh host resolves the released replay artifact and its core dependency from `mavenCentral()`.
 
 ## Browser CDN use
 
-[jsDelivr](https://www.jsdelivr.com/documentation) can serve the web package's existing ES modules directly from npm. For version `0.1.0`, the module URL is:
+[jsDelivr](https://www.jsdelivr.com/documentation) can serve the web package's existing ES modules directly from npm. After npm `0.1.1` is available, its module URL is:
 
 ```text
-https://cdn.jsdelivr.net/npm/@feedbackrelay/web@0.1.0/dist/index.js
+https://cdn.jsdelivr.net/npm/@feedbackrelay/web@0.1.1/dist/index.js
 ```
 
 Use it from a module script and pin the full version. Relative chunks remain in the same npm package. No extra global script bundle or hosting service is needed. Plain HTML form actions remain independent and require no JavaScript.

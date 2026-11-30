@@ -1,6 +1,6 @@
 # Relay API and data reference
 
-This reference defines the version-2 API used by SDK 0.1.0. Use a platform README to install an SDK. The production service is separate and is not deployed by this repository.
+This reference defines the version-2 API used by SDK 0.1.1. Use a platform README to install an SDK. The production service is separate and is not deployed by this repository.
 
 ## Local configuration and endpoints
 
@@ -33,7 +33,7 @@ X-Relay-Key: your-publishable-key
 
 Let the SDK/transport generate the matching multipart boundary; do not set that header yourself. Each file part has its own MIME type, such as `text/plain` or `image/png`, which does not replace the request's multipart Content-Type.
 
-**Unreleased Android React Native change:** The current checkout adds `Expect: 100-continue` to multipart submissions and PNG/MP4 uploads. Published npm `0.1.0` is unchanged; use the platform guides' local archive steps for this fix.
+**Android React Native uploads:** SDK `0.1.1` adds `Expect: 100-continue` to multipart submissions and PNG/MP4 uploads. The earlier npm `0.1.0` release does not include this fix.
 
 This handshake checks the connection before consuming native file streams. The system HTTP client may reconnect before sending the body; the SDK adds no retry loop. API/upload servers and proxies must handle HTTP `100 Continue`; [S3 POST supports it](https://docs.aws.amazon.com/AmazonS3/latest/developerguide/RESTObjectPOST.html). JSON, iOS and web requests are unchanged.
 
@@ -49,7 +49,7 @@ For browser use, allow the intended origins through CORS with POST/OPTIONS and t
   "kind": "data",
   "data": { "message": "The checkout button did not respond", "rating": 3 },
   "app": { "id": "com.example.app", "version": "1.0", "build": "1" },
-  "sdk": { "name": "@feedbackrelay/web", "version": "0.1.0", "platform": "web" },
+  "sdk": { "name": "@feedbackrelay/web", "version": "0.1.1", "platform": "web" },
   "device": { "language": "en", "viewport": { "width": 390, "height": 844, "scale": 3, "orientation": "portrait" } },
   "context": { "screen": "Checkout" }
 }

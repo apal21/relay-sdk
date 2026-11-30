@@ -41,7 +41,7 @@ struct RelayEnvelope: Encodable, Sendable {
     let kind: String
     let data: JSONValue?
     let app: JSONValue
-    let sdk: JSONValue = .object(["name": .string("relay-ios"), "version": .string("0.1.0"), "platform": .string("ios")])
+    let sdk: JSONValue = .object(["name": .string("relay-ios"), "version": .string("0.1.1"), "platform": .string("ios")])
     let device: JSONValue
     let context: [String: JSONValue]
     var screenshot: RelayScreenshot?

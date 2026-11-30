@@ -2,9 +2,13 @@
 
 Updated 1 December 2026. The current revision adds local collection/media previews and a read-only selected-FPS getter. SDK configuration remains local. The version-2 event envelope and receipt stay unchanged; replay uses a separate version-1 media protocol.
 
-## Unreleased Android multipart upload fix
+## npm 0.1.1 release preparation
 
-Checked locally on 1 December 2026. This patch is **not published**. The three npm `0.1.0` packages from source commit `4930ffe` remain unchanged. These Android results use locally packed patched sources, not the published release.
+Version `0.1.1` includes the Android multipart fix described below. Publication and registry-consumer checks are being prepared; completed results will be recorded separately from the earlier local checks.
+
+## Pre-release Android multipart upload checks
+
+Checked locally on 1 December 2026, before preparing `0.1.1`. The three npm `0.1.0` packages from source commit `4930ffe` remained unchanged. These Android results used locally packed patched sources, not the published release.
 
 The native failure was confirmed: a reused HTTP connection returned EOF after the first write, then the native HTTP client retried with an already closed file stream. The small fix adds `Expect: 100-continue` to React Native multipart requests on Android. JSON requests, iOS, web and the standalone Swift/Kotlin SDKs are unchanged. It adds no library, native code or SDK retry loop.
 
@@ -120,9 +124,9 @@ Three matched minimal hosts used AGP 8.13.2, Kotlin 2.2, JDK 17, compile API 36 
 
 DEX is compiled Android code; it is compressed inside the APK. Store processing, shared host code and optimizer choices can change the final increase. Keep the control and SDK builds from the same measurement set.
 
-## React Native JavaScript size: unreleased upload fix
+## React Native JavaScript size: pre-release upload fix
 
-Locally packed JavaScript before Metro/Hermes, counting the exact runtime file list. These measurements include the unreleased Android multipart fix. Measurements use Node.js 26.13.1 `gzipSync` at level 6 separately per file:
+Locally packed JavaScript before Metro/Hermes, counting the exact runtime file list. These measurements include the Android multipart fix before the `0.1.1` version bump. Measurements use Node.js 26.13.1 `gzipSync` at level 6 separately per file:
 
 | Package portion | Runtime files | Raw | gzip |
 | --- | ---: | ---: | ---: |

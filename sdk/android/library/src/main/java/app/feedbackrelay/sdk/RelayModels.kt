@@ -4,7 +4,7 @@ import org.json.JSONObject
 import org.json.JSONArray
 import java.util.concurrent.atomic.AtomicReference
 
-internal data class RelaySdk(val name: String = "relay-android", val version: String = "0.1.0", val platform: String = "android")
+internal data class RelaySdk(val name: String = "relay-android", val version: String = "0.1.1", val platform: String = "android")
 
 data class RelayConfiguration(
     val teamId: String,

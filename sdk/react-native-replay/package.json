@@ -1,6 +1,6 @@
 {
   "name": "@feedbackrelay/react-native-replay",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Optional local video replay for Relay React Native",
   "main": "lib/index.js",
   "types": "lib/index.d.ts",
@@ -31,7 +31,7 @@
     "prepack": "npm run stage-native && npm run build"
   },
   "peerDependencies": {
-    "@feedbackrelay/react-native": "^0.1.0",
+    "@feedbackrelay/react-native": "^0.1.1",
     "react": "^19.2.3",
     "react-native": ">=0.86.3 <0.87"
   },

@@ -5,7 +5,7 @@ plugins {
 }
 
 group = "app.feedbackrelay"
-version = "0.1.0"
+version = "0.1.1"
 
 subprojects {
     if (name in listOf("library", "replay")) {

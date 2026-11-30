@@ -4,9 +4,9 @@ Read [README.md](README.md) and the host instructions. This optional package ext
 
 ## Public integration
 
-Install @feedbackrelay/react-native@0.1.0 and @feedbackrelay/react-native-replay@0.1.0 from npm. Contributors can build/install both archives as shown in README.md to test source changes. Native sources and resources are already included; do not add standalone Swift/Kotlin packages to the same host.
+Install @feedbackrelay/react-native@0.1.1 and @feedbackrelay/react-native-replay@0.1.1 from npm. Contributors can build/install both archives as shown in README.md to test source changes. Native sources and resources are already included; do not add standalone Swift/Kotlin packages to the same host.
 
-The Android upload-handshake fix is source-only; npm `0.1.0` is unchanged. A published fix requires a new version. Contributor-only archive steps can test both patched packages locally.
+Version `0.1.1` includes the Android upload connection handling change for `Stream Closed` failures.
 
 Use Node.js 26/npm for this checkout's build and packaging commands; Node is a development tool, not a device/browser requirement.
 
