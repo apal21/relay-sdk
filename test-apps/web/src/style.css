@@ -5,8 +5,9 @@ h1 { font-size: 26px; }
 h2 { font-size: 19px; margin-top: 0; }
 section { background: #fff; border: 1px solid #c9ced4; padding: 20px; margin-top: 20px; }
 label { display: block; margin: 10px 0 5px; }
-button, input, select { font: inherit; }
-button, select, input:not([type=checkbox]) { padding: 8px 10px; max-width: 100%; }
+button, input, select, textarea { font: inherit; }
+button, select, input:not([type=checkbox]), textarea { padding: 8px 10px; max-width: 100%; }
+textarea { display: block; width: 100%; min-height: 90px; box-sizing: border-box; }
 button { margin-top: 12px; cursor: pointer; }
 .check { display: flex; gap: 8px; align-items: center; }
 .hint { font-size: 13px; color: #4e5965; }

@@ -5,6 +5,6 @@ plugins {
 }
 
 // Build the canonical sources without writing generated files into the SDK project.
-project(":feedbackSdk") {
-    layout.buildDirectory.set(rootProject.layout.buildDirectory.dir("feedback-sdk"))
+project(":relaySdk") {
+    layout.buildDirectory.set(rootProject.layout.buildDirectory.dir("relay-sdk"))
 }

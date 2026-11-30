@@ -2,11 +2,11 @@
 import PackageDescription
 
 let package = Package(
-    name: "FeedbackSDK",
+    name: "RelaySDK",
     platforms: [.iOS(.v15)],
-    products: [.library(name: "FeedbackSDK", targets: ["FeedbackSDK"])],
+    products: [.library(name: "RelaySDK", targets: ["RelaySDK"])],
     targets: [
-        .target(name: "FeedbackSDK", resources: [.process("Resources")]),
-        .testTarget(name: "FeedbackSDKTests", dependencies: ["FeedbackSDK"])
+        .target(name: "RelaySDK", resources: [.process("Resources")]),
+        .testTarget(name: "RelaySDKTests", dependencies: ["RelaySDK"])
     ]
 )

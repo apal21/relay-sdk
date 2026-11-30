@@ -1,0 +1,213 @@
+package app.feedbackrelay.reactnative
+
+import android.app.Activity
+import android.app.Application
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.os.CancellationSignal
+import android.provider.OpenableColumns
+import com.facebook.react.bridge.Promise
+import com.facebook.react.bridge.ReactApplicationContext
+import com.facebook.react.module.annotations.ReactModule
+import app.feedbackrelay.sdk.RelayCapture
+import app.feedbackrelay.sdk.RelayNativeSupport
+import app.feedbackrelay.sdk.RelayScreenshot
+import org.json.JSONObject
+import org.json.JSONArray
+import java.io.File
+import java.util.UUID
+import java.lang.ref.WeakReference
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.Future
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
+
+@ReactModule(name = RelaySDKModule.NAME)
+class RelaySDKModule(private val context: ReactApplicationContext) : NativeRelaySDKSpec(context) {
+    companion object { const val NAME = "RelaySDK" }
+    private class Operation(activity: Activity?, var promise: Promise? = null) {
+        val host = WeakReference(activity)
+        var capture: RelayCapture? = null
+        var file: File? = null
+        var bytes: ByteArray? = null
+        var work: Future<*>? = null
+        var io: CancellationSignal? = null
+        @Volatile var cancelled = false
+    }
+    private val main = Handler(Looper.getMainLooper())
+    private val support = RelayNativeSupport()
+    private val files = ThreadPoolExecutor(1, 1, 0, TimeUnit.MILLISECONDS, ArrayBlockingQueue(4)) { task ->
+        Thread(task, "RelayFiles").apply { isDaemon = true }
+    }
+    private val operations = mutableMapOf<String, Operation>()
+    private var directory: File? = null
+    private var invalidated = false
+
+    override fun createId(): String = UUID.randomUUID().toString()
+
+    override fun collect(optionsJson: String, promise: Promise) = onMain(promise) {
+        val options = JSONObject(optionsJson)
+        val id = options.getString("operationId")
+        require(id.matches(Regex("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"))) { "Invalid operation ID." }
+        check(!operations.containsKey(id)) { "Relay operation already exists." }
+        val activity = context.currentActivity
+        val appId = options.getString("appId")
+        val metadata = try {
+            RelayNativeSupport.snapshot(context.applicationContext as Application, activity,
+                appId, options.stringOrNull("appVersion"), options.stringOrNull("appBuild"))
+        } catch (_: Exception) { JSONObject().put("app", JSONObject().put("id", appId)).put("device", JSONObject()) }
+        val operation = Operation(activity, promise)
+        operations[id] = operation
+        resolve(operation, metadata.toString())
+    }
+
+    override fun inspectFiles(optionsJson: String, promise: Promise) = onMain(promise) {
+        val options = JSONObject(optionsJson)
+        val id = options.getString("operationId")
+        val operation = checkNotNull(operations[id]) { "Relay operation was cancelled." }
+        check(operation.promise == null) { "A Relay native operation is already pending." }
+        val uris = options.getJSONArray("attachmentURIs")
+        val limits = options.getJSONObject("uploadLimits")
+        val maxFiles = limits.getLong("maxFiles")
+        val maxFileBytes = limits.getLong("maxFileBytes")
+        val maxTotalFileBytes = limits.getLong("maxTotalFileBytes")
+        require(maxFiles >= 0 && maxFileBytes >= 0 && maxTotalFileBytes >= 0 && uris.length() <= 1000 && uris.length() <= maxFiles)
+        require(uris.length() == 0 || (maxFiles > 0 && maxFileBytes > 0 && maxTotalFileBytes > 0))
+        val attachments = List(uris.length()) { uris.getString(it) }
+        operation.promise = promise
+        val cancellation = CancellationSignal(); operation.io = cancellation
+        try {
+            operation.work = files.submit {
+                val sizes = runCatching { attachmentSizes(attachments, maxFileBytes, maxTotalFileBytes, operation, cancellation) }
+                main.post {
+                    if (operations[id] !== operation || invalidated) return@post
+                    operation.work = null; operation.io = null
+                    sizes.fold(onSuccess = { resolve(operation, JSONObject().put("attachments", JSONArray(it)).toString()) },
+                        onFailure = { operation.promise?.reject("E_ATTACHMENTS", "Files must be readable, have a known size and fit the relay upload limits. Copy unavailable files into your app cache."); operation.promise = null })
+                }
+            }
+        } catch (_: RejectedExecutionException) {
+            operation.io = null; operation.promise = null
+            promise.reject("E_BUSY", "Relay file processing is busy. Try again after the current work finishes.")
+        }
+    }
+
+    private fun attachmentSizes(uris: List<String>, maxFileBytes: Long, maxTotalFileBytes: Long, operation: Operation, cancellation: CancellationSignal): List<Long> {
+        var total = 0L
+        return uris.map { value ->
+            check(!operation.cancelled)
+            require(value.length <= 8192)
+            val uri = Uri.parse(value)
+            require(uri.fragment == null)
+            val size = when (uri.scheme) {
+                "file" -> {
+                    require(uri.query == null)
+                    require(uri.authority.isNullOrEmpty() || uri.authority == "localhost")
+                    val file = File(requireNotNull(uri.path))
+                    require(file.isFile && file.canRead())
+                    file.inputStream().use { file.length() }
+                }
+                "content" -> {
+                    context.contentResolver.openAssetFileDescriptor(uri, "r", cancellation)?.use { descriptor ->
+                        val length = when {
+                            descriptor.declaredLength >= 0 -> descriptor.declaredLength
+                            descriptor.parcelFileDescriptor.statSize >= descriptor.startOffset -> descriptor.parcelFileDescriptor.statSize - descriptor.startOffset
+                            else -> context.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null, cancellation)?.use { cursor ->
+                                val column = cursor.getColumnIndex(OpenableColumns.SIZE)
+                                if (cursor.moveToFirst() && column >= 0 && !cursor.isNull(column)) cursor.getLong(column) else -1
+                            } ?: -1
+                        }
+                        // RN's URI transport uses available() as Content-Length.
+                        descriptor.createInputStream().use { require(it.available().toLong() == length) }
+                        length
+                    } ?: -1
+                }
+                else -> -1
+            }
+            require(size >= 0 && size <= maxFileBytes && size <= maxTotalFileBytes - total)
+            total += size; size
+        }
+    }
+
+    override fun capture(optionsJson: String, promise: Promise) = onMain(promise) {
+        val options = JSONObject(optionsJson)
+        val id = options.getString("operationId")
+        val operation = checkNotNull(operations[id]) { "Relay operation was cancelled." }
+        check(operation.promise == null) { "Relay capture is already pending." }
+        operation.promise = promise
+        val activity = operation.host.get()
+        val remaining = (options.optLong("captureDeadline", 0) - System.currentTimeMillis()).coerceIn(0, 5_000)
+        if (activity != null && remaining > 0) {
+            val capture = support.capture(activity, remaining) { image -> prepare(id, operation, image) }
+            if (operations[id] === operation && operation.promise != null) operation.capture = capture else capture.cancel()
+        } else prepare(id, operation, null)
+    }
+
+    private fun prepare(id: String, operation: Operation, image: RelayScreenshot?) {
+        operation.capture = null
+        if (operations[id] !== operation || invalidated) { image?.clear(); return }
+        if (image == null) { resolve(operation, "null"); return }
+        val folder = try {
+            directory ?: File(context.cacheDir, "relay-rn-${UUID.randomUUID()}").also {
+                check(it.mkdirs() || it.isDirectory); directory = it
+            }
+        } catch (_: Exception) { image.clear(); resolve(operation, "null"); return }
+        val bytes = image.data
+        operation.bytes = bytes
+        val descriptor = JSONObject().put("mimeType", image.mimeType).put("width", image.width)
+            .put("height", image.height).put("byteSize", image.byteSize)
+        image.clear()
+        try {
+            operation.work = files.submit {
+                val file = File(folder, "$id.png")
+                val written = try { file.writeBytes(bytes); true } catch (_: Exception) { file.delete(); false }
+                finally { bytes.fill(0) }
+                main.post {
+                    if (operations[id] !== operation || invalidated) { file.delete(); if (directory !== folder) folder.delete(); return@post }
+                    operation.work = null; operation.bytes = null
+                    if (written) {
+                        operation.file = file
+                        descriptor.put("uri", Uri.fromFile(file).toString())
+                    }
+                    resolve(operation, if (written) descriptor.toString() else "null")
+                }
+            }
+        } catch (_: RejectedExecutionException) { bytes.fill(0); operation.bytes = null; resolve(operation, "null") }
+    }
+
+    private fun resolve(operation: Operation, result: String) {
+        val promise = operation.promise ?: return
+        operation.promise = null
+        promise.resolve(result)
+    }
+    override fun release(operationId: String, promise: Promise) = onMain(promise) { releaseOperation(operationId); promise.resolve(null) }
+    private fun releaseOperation(id: String) {
+        val operation = operations.remove(id) ?: return
+        operation.cancelled = true
+        operation.io?.cancel(); operation.io = null; operation.work?.cancel(true); operation.work = null; files.purge()
+        operation.bytes?.fill(0); operation.bytes = null
+        operation.capture?.cancel(); operation.capture = null
+        operation.file?.delete(); operation.file = null; operation.host.clear()
+        operation.promise?.reject("E_CANCELLED", "Relay operation was cancelled."); operation.promise = null
+        if (operations.isEmpty()) { directory?.delete(); directory = null }
+    }
+    override fun invalidate() {
+        main.post {
+            invalidated = true
+            operations.keys.toList().forEach(::releaseOperation)
+            support.destroy(); files.shutdown()
+            directory?.deleteRecursively(); directory = null
+        }
+        super.invalidate()
+    }
+    private fun onMain(promise: Promise, action: () -> Unit) {
+        val work = Runnable {
+            try { check(!invalidated) { "Relay module was invalidated." }; action() }
+            catch (_: Exception) { promise.reject("E_RELAY", "Could not collect Relay diagnostics.") }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) work.run() else main.post(work)
+    }
+}
+private fun JSONObject.stringOrNull(key: String): String? = if (has(key) && !isNull(key)) getString(key) else null

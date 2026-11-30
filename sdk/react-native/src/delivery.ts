@@ -1,85 +1,124 @@
-import type { FeedbackDelivery, SubmissionHandler } from "./types";
+import { utf8ByteSize } from './payload';
+import type { JSONValue, RelayReceipt } from './types';
+import type { FormPart } from './data';
 
-export class ScreenshotTooLargeError extends Error {
-  constructor() { super("Screenshot exceeds 8 MiB. Remove it and try again."); }
+export interface Screenshot {
+  uri: string; mimeType: 'image/png'; width: number; height: number; byteSize: number;
 }
+export interface Snapshot {
+  app: { id: string; version?: string; build?: string };
+  device: Record<string, JSONValue>;
+  screenshot?: Screenshot;
+}
+export interface Envelope {
+  schemaVersion: 2; submissionId: string; invokedAt: string; kind: 'data' | 'diagnostic';
+  data?: JSONValue; app: Snapshot['app']; sdk: { name: string; version: string; platform: 'react-native' };
+  device: Snapshot['device']; context: Record<string, JSONValue>;
+}
+export class TransportError extends Error {
+  constructor(readonly code: 'configuration' | 'delivery' | 'screenshot-too-large', message: string) { super(message); }
+}
+export interface UploadLimits { maxFiles: number; maxFileBytes: number; maxTotalFileBytes: number }
 
-function httpURL(value: string, base: boolean): string {
+export function httpURL(value: string, base = false): string {
   const url = new URL(value);
   if (!/^https?:$/.test(url.protocol) || !url.hostname || url.username || url.password || url.hash || (base && url.search)) {
-    throw new TypeError("Feedback delivery requires an HTTP(S) URL without credentials, a fragment or a base query.");
+    throw new TypeError('Relay requires an HTTP(S) URL without credentials, fragments or a base query.');
   }
-  return base ? url.href.replace(/\/+$/, "") : url.href;
+  return base ? url.href.replace(/\/+$/, '') : url.href;
 }
 
-/** Uses React Native fetch/FormData with the native temporary PNG URI. */
-export function createDelivery(configuration: FeedbackDelivery): SubmissionHandler {
-  if (!configuration || typeof configuration !== "object") throw new TypeError("Feedback requires delivery configuration.");
-  const values = [configuration.baseUrl, configuration.projectId, configuration.triggerId, configuration.publishableKey];
-  if (values.some(value => typeof value !== "string" || !value.trim())) throw new TypeError("Feedback delivery fields must be nonempty strings.");
-  const [base, project, trigger, key] = values as [string, string, string, string];
-  if (/[^\x21-\x7e]/.test(key)) throw new TypeError("Feedback publishableKey must contain visible ASCII characters.");
-  const timeoutMs = configuration.timeoutMs ?? 30_000;
-  if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0 || timeoutMs > 2_147_483_647) throw new TypeError("Feedback timeoutMs must be a positive timer-safe integer.");
-  const endpoint = `${httpURL(base.trim(), true)}/v1/sdk/projects/${encodeURIComponent(project.trim())}/triggers/${encodeURIComponent(trigger.trim())}`;
-  return async (report, { signal }) => {
-    const request = async (url: string, init: RequestInit, readJSON = false): Promise<unknown> => {
-      const controller = new AbortController();
-      const abort = () => controller.abort(signal.reason);
-      if (signal.aborted) abort();
-      else signal.addEventListener("abort", abort, { once: true });
-      const timer = setTimeout(() => controller.abort(new Error("Feedback request timed out.")), timeoutMs);
-      const checkAbort = () => { if (controller.signal.aborted) throw controller.signal.reason ?? new Error("Feedback submission cancelled."); };
-      try {
-        checkAbort();
-        const response = await fetch(url, { ...init, signal: controller.signal, credentials: "omit", redirect: "error" });
-        checkAbort();
-        if (!response.ok) throw new Error("Feedback delivery failed.");
-        const result: unknown = readJSON ? await response.json() : undefined;
-        checkAbort();
-        return result;
-      } finally {
-        clearTimeout(timer);
-        signal.removeEventListener("abort", abort);
-      }
-    };
-    const json = async (route: string, body: unknown): Promise<Record<string, unknown>> => {
-      const result = await request(route ? `${endpoint}/${route}` : endpoint, {
-        method: "POST", headers: { "Content-Type": "application/json", "X-Feedback-Key": key }, body: JSON.stringify(body),
-      }, true);
-      if (!result || typeof result !== "object" || Array.isArray(result)) throw new Error("Invalid feedback response.");
-      return result as Record<string, unknown>;
-    };
-    const accepted = (body: Record<string, unknown>): boolean => {
-      if (!("receipt" in body)) return false;
-      const receipt = body.receipt as Record<string, unknown> | null;
-      if (!receipt || typeof receipt.eventId !== "string" || !receipt.eventId || receipt.reportId !== report.id || typeof receipt.receivedAt !== "string" || !receipt.receivedAt) {
-        throw new Error("Invalid feedback receipt.");
-      }
-      return true;
-    };
-    const { screenshot: image, ...metadata } = report;
+function aborted(signal: AbortSignal) { if (signal.aborted) throw new Error('Relay submission cancelled.'); }
+async function request(url: string, init: RequestInit, signal: AbortSignal, json = true): Promise<Record<string, unknown>> {
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  if (signal.aborted) abort(); else signal.addEventListener('abort', abort, { once: true });
+  const timer = setTimeout(abort, 30_000);
+  try {
+    aborted(controller.signal);
+    // Expo's replacement fetch rejects native file-URI parts. RN's installed
+    // transport uploads them without reading PNG bytes into JavaScript.
+    const transport: typeof fetch = init.body instanceof FormData
+      ? require('react-native/Libraries/Network/fetch').fetch : fetch;
+    const response = await transport(url, { ...init, signal: controller.signal, credentials: 'omit', redirect: 'error' });
+    aborted(controller.signal);
+    if (!response.ok) throw new Error('Relay request failed.');
+    if (!json) return {};
+    const text = await response.text();
+    aborted(controller.signal);
+    if (utf8ByteSize(text) > 64 * 1024) throw new Error('Relay response is too large.');
+    const result: unknown = JSON.parse(text);
+    if (!result || typeof result !== 'object' || Array.isArray(result)) throw new Error('Invalid Relay response.');
+    return result as Record<string, unknown>;
+  } finally { clearTimeout(timer); signal.removeEventListener('abort', abort); }
+}
+
+export async function loadSettings(endpoint: string, key: string, signal: AbortSignal): Promise<{ enabled: boolean; screenshotEnabled: boolean; uploadLimits: UploadLimits }> {
+  try {
+    const value = await request(endpoint, { method: 'GET', headers: { 'X-Relay-Key': key, 'Cache-Control': 'no-cache' } }, signal);
+    if (value.schemaVersion !== 2 || typeof value.enabled !== 'boolean' || typeof value.screenshotEnabled !== 'boolean') throw new Error();
+    let uploadLimits: UploadLimits = { maxFiles: 10, maxFileBytes: 3 * 1024 * 1024, maxTotalFileBytes: 3 * 1024 * 1024 };
+    if (Object.hasOwn(value, 'uploadLimits')) {
+      const limits = value.uploadLimits as Record<string, unknown> | null;
+      if (!limits || typeof limits !== 'object' || Array.isArray(limits) || ['maxFiles', 'maxFileBytes', 'maxTotalFileBytes'].some(name => !Number.isSafeInteger(limits[name]) || (limits[name] as number) < 0)) throw new Error();
+      uploadLimits = { maxFiles: limits.maxFiles as number, maxFileBytes: limits.maxFileBytes as number, maxTotalFileBytes: limits.maxTotalFileBytes as number };
+    }
+    return { enabled: value.enabled, screenshotEnabled: value.screenshotEnabled, uploadLimits };
+  } catch { throw new TransportError('configuration', 'Could not load Relay configuration. Try again.'); }
+}
+
+export async function deliver(endpoint: string, key: string, envelope: Envelope, image: Screenshot | undefined, signal: AbortSignal, parts?: FormPart[]): Promise<RelayReceipt> {
+  const json = async (route: string, body: unknown) => {
+    const text = JSON.stringify(body);
+    if (utf8ByteSize(text) > 128 * 1024) throw new TransportError('delivery', 'Relay submission exceeds 128 KiB.');
+    return request(route ? `${endpoint}/${route}` : endpoint, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Relay-Key': key }, body: text,
+    }, signal);
+  };
+  const receipt = (body: Record<string, unknown>): RelayReceipt | undefined => {
+    if (!Object.hasOwn(body, 'receipt')) return undefined;
+    const value = body.receipt as Record<string, unknown> | null;
+    if (!value || typeof value.id !== 'string' || !value.id || value.submissionId !== envelope.submissionId || typeof value.receivedAt !== 'string' || !Number.isFinite(Date.parse(value.receivedAt))) {
+      throw new Error('Invalid Relay receipt.');
+    }
+    return { id: value.id, submissionId: value.submissionId as string, receivedAt: value.receivedAt };
+  };
+  try {
     let uploadId: string | undefined;
-    let screenshot: { mimeType: "image/png"; width: number; height: number; byteSize: number } | undefined;
+    let screenshot: Omit<Screenshot, 'uri'> | undefined;
     if (image) {
-      if (!Number.isSafeInteger(image.byteSize) || image.byteSize <= 0) throw new Error("Invalid feedback screenshot size.");
-      if (image.byteSize > 8 * 1024 * 1024) throw new ScreenshotTooLargeError();
+      if (!Number.isSafeInteger(image.byteSize) || image.byteSize <= 0 || image.mimeType !== 'image/png' || !Number.isSafeInteger(image.width) || image.width <= 0 || !Number.isSafeInteger(image.height) || image.height <= 0 || !image.uri.startsWith('file://')) throw new Error('Invalid native screenshot.');
+      if (image.byteSize > 8 * 1024 * 1024) throw new TransportError('screenshot-too-large', 'Screenshot exceeds 8 MiB. Retry with screenshot: false and the same submissionId.');
       screenshot = { mimeType: image.mimeType, width: image.width, height: image.height, byteSize: image.byteSize };
-      const ticket = await json("uploads", { reportId: report.id, screenshot });
-      if (accepted(ticket)) return;
-      if (typeof ticket.uploadId !== "string" || !ticket.uploadId || typeof ticket.url !== "string" || typeof ticket.expiresAt !== "string" || !ticket.fields || typeof ticket.fields !== "object" || Array.isArray(ticket.fields)) {
-        throw new Error("Invalid feedback upload ticket.");
-      }
+      const ticket = await json('uploads', { submissionId: envelope.submissionId, screenshot });
+      const existing = receipt(ticket);
+      if (existing) return existing;
+      if (typeof ticket.uploadId !== 'string' || !ticket.uploadId || typeof ticket.url !== 'string' || typeof ticket.expiresAt !== 'string' || !Number.isFinite(Date.parse(ticket.expiresAt)) || !ticket.fields || typeof ticket.fields !== 'object' || Array.isArray(ticket.fields)) throw new Error('Invalid Relay upload ticket.');
       const multipart = new FormData();
       for (const [name, value] of Object.entries(ticket.fields)) {
-        if (typeof value !== "string") throw new Error("Invalid feedback upload field.");
+        if (typeof value !== 'string') throw new Error('Invalid Relay upload field.');
         multipart.append(name, value);
       }
-      multipart.append("file", { uri: image.uri, type: image.mimeType, name: `${report.id}.png` } as unknown as Blob);
-      await request(httpURL(ticket.url, false), { method: "POST", body: multipart });
+      multipart.append('file', { uri: image.uri, type: image.mimeType, name: `${envelope.submissionId}.png` } as unknown as Blob);
+      await request(httpURL(ticket.url), { method: 'POST', body: multipart }, signal, false);
       uploadId = ticket.uploadId;
     }
-    const result = await json("", { ...metadata, ...(screenshot ? { screenshot, uploadId } : {}) });
-    if (!accepted(result)) throw new Error("Missing feedback receipt.");
-  };
+    const metadata = { ...envelope, ...(screenshot ? { screenshot, uploadId } : {}) };
+    let response: Record<string, unknown>;
+    if (parts) {
+      const multipart = new FormData();
+      for (const [name, value] of parts) multipart.append(name, typeof value === 'string' ? value : value as unknown as Blob);
+      const { data: _data, ...withoutData } = metadata;
+      const encoded = JSON.stringify(withoutData);
+      if (utf8ByteSize(encoded) > 128 * 1024) throw new TransportError('delivery', 'Relay metadata exceeds 128 KiB.');
+      multipart.append('_relay_metadata', encoded);
+      response = await request(endpoint, { method: 'POST', headers: { 'X-Relay-Key': key }, body: multipart }, signal);
+    } else response = await json('', metadata);
+    const accepted = receipt(response);
+    if (!accepted) throw new Error('Missing Relay receipt.');
+    return accepted;
+  } catch (error) {
+    if (error instanceof TransportError) throw error;
+    throw new TransportError('delivery', 'Could not submit to Relay. Retry with the same submissionId.');
+  }
 }

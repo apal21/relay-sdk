@@ -1,0 +1,17 @@
+package app.feedbackrelay.reactnative
+
+import com.facebook.react.BaseReactPackage
+import com.facebook.react.bridge.NativeModule
+import com.facebook.react.bridge.ReactApplicationContext
+import com.facebook.react.module.model.ReactModuleInfo
+import com.facebook.react.module.model.ReactModuleInfoProvider
+
+class RelaySDKPackage : BaseReactPackage() {
+    override fun getModule(name: String, reactContext: ReactApplicationContext): NativeModule? =
+        if (name == RelaySDKModule.NAME) RelaySDKModule(reactContext) else null
+    override fun getReactModuleInfoProvider() = ReactModuleInfoProvider {
+        mapOf(RelaySDKModule.NAME to ReactModuleInfo(
+            RelaySDKModule.NAME, RelaySDKModule::class.java.name, false, false, false, true,
+        ))
+    }
+}

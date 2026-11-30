@@ -1,4 +1,4 @@
-import type { FeedbackPayload, JSONValue } from "./types";
+import type { RelayDiagnosticPayload, JSONValue } from "./types";
 
 const sensitive = /password|passwd|secret|token$|authorization|cookie|api.?key|private.?key/i;
 
@@ -12,7 +12,7 @@ export function utf8ByteSize(text: string): number {
 }
 
 /** Snapshot supplied data only. Never inspect the application heap or invoke toJSON. */
-export function snapshotPayload(input: unknown): FeedbackPayload {
+export function snapshotPayload(input: unknown): RelayDiagnosticPayload {
   const seen = new WeakMap<object, string>();
   const started = Date.now();
   let remaining = 24 * 1024;

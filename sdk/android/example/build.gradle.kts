@@ -3,10 +3,10 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 android {
-    namespace = "dev.feedback.example"
+    namespace = "app.feedbackrelay.example"
     compileSdk = 36
     defaultConfig {
-        applicationId = "dev.feedback.example"
+        applicationId = "app.feedbackrelay.example"
         minSdk = 24
         targetSdk = 36
         versionCode = 1

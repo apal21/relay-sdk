@@ -12,20 +12,39 @@ beforeEach(() => { render.mockReset(); document.body.innerHTML = ""; });
 afterEach(() => { controllers.splice(0).forEach(controller => controller.abort()); vi.useRealTimers(); });
 
 describe("bounded private DOM capture", () => {
+  it("allows a later capture after an early viewport getter fails", async () => {
+    const previous = Object.getOwnPropertyDescriptor(window, "innerWidth")!;
+    Object.defineProperty(window, "innerWidth", { configurable: true, get() { throw new Error("Viewport unavailable"); } });
+    try {
+      await expect(captureViewport({ signal: signal() })).resolves.toBeUndefined();
+      expect(render).not.toHaveBeenCalled();
+    } finally { Object.defineProperty(window, "innerWidth", previous); }
+    render.mockImplementation(async () => {
+      const canvas = document.createElement("canvas"); canvas.toBlob = callback => callback(new Blob(["png"], { type: "image/png" })); return canvas;
+    });
+    await expect(captureViewport({ signal: signal() })).resolves.toMatchObject({ mimeType: "image/png" });
+    expect(render).toHaveBeenCalledTimes(1);
+  });
+
   it("gives up after five seconds when the renderer never settles and removes its clone", async () => {
     vi.useFakeTimers();
+    let finish!: (canvas: HTMLCanvasElement) => void;
     render.mockImplementation(() => {
       const frame = document.createElement("iframe"); frame.className = "html2canvas-container"; document.body.append(frame);
-      return new Promise(() => {});
+      return new Promise(resolve => { finish = resolve; });
     });
     const capture = captureViewport({ signal: signal() });
     await vi.advanceTimersByTimeAsync(5_100);
     await expect(capture).resolves.toBeUndefined();
     expect(document.querySelector("iframe.html2canvas-container")).toBeNull();
+    await expect(captureViewport({ signal: signal() })).resolves.toBeUndefined();
+    expect(render).toHaveBeenCalledTimes(1);
+    finish(document.createElement("canvas"));
+    for (let i = 0; i < 8; i++) await Promise.resolve();
   });
 
   it("filters original private nodes, including custom hosts and scoped selectors, without changing the live page", async () => {
-    document.body.innerHTML = '<input type="password" value="secret"><secret-panel data-feedback-private><span>Account 123</span></secret-panel><div class="custom-secret">Another secret</div><div id="public">Public</div>';
+    document.body.innerHTML = '<input type="password" value="secret"><secret-panel data-relay-private><span>Account 123</span></secret-panel><div class="custom-secret">Another secret</div><div id="public">Public</div>';
     render.mockImplementation(async (_element, options) => {
       for (const selector of ["input", "secret-panel", ".custom-secret"]) {
         expect(options!.ignoreElements!(document.querySelector(selector)!)).toBe(true);
@@ -42,7 +61,7 @@ describe("bounded private DOM capture", () => {
     const result = await captureViewport({ signal: signal(), privateSelectors: [":scope .custom-secret"] });
     expect(result?.mimeType).toBe("image/png"); expect(result?.blob).toBeInstanceOf(Blob);
     expect(document.querySelector<HTMLInputElement>("input")!.value).toBe("secret");
-    expect(document.querySelector<HTMLElement>("[data-feedback-private]")!.style.opacity).toBe("");
+    expect(document.querySelector<HTMLElement>("[data-relay-private]")!.style.opacity).toBe("");
     expect(document.querySelector("iframe.html2canvas-container")).toBeNull();
     expect(render.mock.calls[0]![1]).toMatchObject({ width: innerWidth, height: innerHeight, allowTaint: false, useCORS: true, logging: false });
   });
@@ -54,16 +73,16 @@ describe("bounded private DOM capture", () => {
 
   it.each(["html", "body"])("omits capture when the whole %s is private", async (selector) => {
     const element = document.querySelector(selector)!;
-    element.setAttribute("data-feedback-private", "");
+    element.setAttribute("data-relay-private", "");
     try {
       await expect(captureViewport({ signal: signal() })).resolves.toBeUndefined();
       expect(render).not.toHaveBeenCalled();
-    } finally { element.removeAttribute("data-feedback-private"); }
+    } finally { element.removeAttribute("data-relay-private"); }
   });
 
   it("filters private content added while the lazy renderer loads", async () => {
     const pending = captureViewport({ signal: signal() });
-    const privateNode = document.createElement("div"); privateNode.setAttribute("data-feedback-private", "");
+    const privateNode = document.createElement("div"); privateNode.setAttribute("data-relay-private", "");
     document.body.append(privateNode);
     render.mockImplementation(async (_element, options) => {
       expect(options!.ignoreElements!(privateNode)).toBe(true);
@@ -76,7 +95,7 @@ describe("bounded private DOM capture", () => {
 
   it("omits a shadow component when its slot is private", async () => {
     const host = document.createElement("div");
-    host.attachShadow({ mode: "open" }).innerHTML = '<slot data-feedback-private></slot>';
+    host.attachShadow({ mode: "open" }).innerHTML = '<slot data-relay-private></slot>';
     host.append("Private assigned text"); document.body.append(host);
     render.mockImplementation(async (_element, options) => {
       expect(options!.ignoreElements!(host)).toBe(true);
@@ -97,9 +116,10 @@ describe("bounded private DOM capture", () => {
   it("keeps a pre-existing external capture iframe when its own capture is canceled", async () => {
     const existing = document.createElement("iframe"); existing.className = "html2canvas-container"; document.body.append(existing);
     let owned: HTMLIFrameElement | undefined;
+    let finish!: (canvas: HTMLCanvasElement) => void;
     render.mockImplementation(() => {
       owned = document.createElement("iframe"); owned.className = "html2canvas-container"; document.body.append(owned);
-      return new Promise(() => {});
+      return new Promise(resolve => { finish = resolve; });
     });
     const controller = new AbortController(); controllers.push(controller);
     const pending = captureViewport({ signal: controller.signal });
@@ -108,5 +128,9 @@ describe("bounded private DOM capture", () => {
     await expect(pending).resolves.toBeUndefined();
     expect(existing.isConnected).toBe(true);
     expect(owned?.isConnected).toBe(false);
+    await expect(captureViewport({ signal: signal() })).resolves.toBeUndefined();
+    expect(render).toHaveBeenCalledTimes(1);
+    finish(document.createElement("canvas"));
+    for (let i = 0; i < 8; i++) await Promise.resolve();
   });
 });

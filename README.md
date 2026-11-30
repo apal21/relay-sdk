@@ -1,52 +1,52 @@
-# Feedback SDKs
+# Relay SDKs
 
-Small feedback SDKs for iOS, Android, React Native and the web. A backend trigger chooses whether to open a fixed feedback form or send supplied data without UI. The form has a text area, an optional screenshot, **Submit** and **Close**. App and device diagnostics accompany either report.
+Small SDKs for sending app data and diagnostics directly to a compatible Relay API. Available for iOS, Android, React Native and web. Your app owns its screens and forms; the SDK does not display UI.
 
-Choose a custom asynchronous submission handler or built-in delivery to a compatible feedback API. A local handler lets you integrate the form without a server. Server implementation and deployment are outside this repository.
+Call `send` with JSON, errors, custom objects or multipart form data. JSON stays exact; errors and non-JSON objects are automatically turned into size-limited diagnostic summaries. Forms can include real files. Optional screenshots and inexpensive device details accompany SDK submissions.
 
-## Get the source
+A [plain HTML form](sdk/web/README.md#plain-html-without-javascript) can post directly without installing a package or adding a script.
+
+## Start here
 
 ```sh
 git clone https://github.com/apal21/relay-sdk.git
 cd relay-sdk
 ```
 
-The repository root is the folder containing `sdk/` and `test-apps/`. In the guides, replace `<repo>` with this folder's absolute path. Keep quotes around paths containing spaces.
+The checkout contains:
 
-## Integrate an SDK
+| Folder | Contents |
+| --- | --- |
+| `sdk/` | SDK source, tests and independent integration guides |
+| `test-apps/` | Minimal consumer apps and a separate local test endpoint |
 
-Each guide starts with requirements and installation, then provides working code for your own app. No separate consumer app is required.
+Choose your integration guide:
 
-| Platform | Minimum requirement | Guide |
+| Platform | Requirements | Guide |
 | --- | --- | --- |
-| Native iOS | iOS 15, Swift 5.9 | [iOS](sdk/ios/README.md) |
-| Native Android | Android API 24, JDK 17 | [Android](sdk/android/README.md) |
+| iOS | iOS 15+, Swift 5.9+ | [Swift](sdk/ios/README.md) |
+| Android | API 24+, JDK 17 for builds | [Kotlin](sdk/android/README.md) |
 | React Native | RN 0.86.3, New Architecture | [React Native](sdk/react-native/README.md) |
-| Web | Modern browser; no UI framework required | [Web](sdk/web/README.md) |
+| Web | Modern browser; no framework required | [TypeScript / HTML](sdk/web/README.md) |
 
-The integration flow is the same:
+Each integration follows the same steps:
 
-1. Install the SDK in your app.
-2. Create one client with your service values; it loads the backend's settings before enabling feedback.
-3. Call `invoke(data)` from a button or your own error handler. Use one trigger ID per client.
-4. Configure the trigger type, capture and optional shake/shortcut in the backend; keep app context and privacy exclusions in the host.
-5. Complete submission only when your handler's work finishes, and release the client when its owner is retired.
+1. Install the package in your app.
+2. Create a client with your team ID, relay ID and publishable key. The default API address is `https://api.feedbackrelay.app`; set `baseUrl` for another compatible service.
+3. Call `send(data)` from your own action. There is no diagnostic flag or converter. Each client sends to its configured relay; create separate clients for separate destinations.
+4. Await the receipt and show success or failure in your app. Retry a failed submission only when requested, using its original input and submission ID.
+5. Destroy the client when retiring its owner.
 
-## Repository layout
+Each send fetches current settings before capture or submission. The app chooses when to send; the SDK installs no UI, automatic error handler or background queue.
 
-```text
-sdk/         SDK source, independent integration guides and SDK tests
-test-apps/   Separate consumer apps and their own setup guides
-```
+## Develop and test
 
-For optional hands-on SDK testing, follow the [consumer-app guide](test-apps/README.md). Those apps handle reports locally and do not upload feedback. Their setup and operating instructions stay in that folder.
+Use the [test-app guide](test-apps/README.md) to run one platform at a time. Its loopback endpoint needs no production account, database or AWS. The production backend is separate and excluded from this repository.
 
-## Reference
+- [SDK overview](sdk/README.md): shared behavior and choosing an API.
+- [API reference](sdk/CONTRACT.md): endpoints, payloads, limits, diagnostics and HTML submissions.
+- [Verification record](sdk/VALIDATION.md): completed checks and measurement limits.
 
-- [SDK overview](sdk/README.md): common behavior, defaults and delivery modes.
-- [Report contract](sdk/CONTRACT.md): fields, units, image lifetime and retry rules.
-- [Verification](sdk/VALIDATION.md): completed SDK checks, size measurements and known limits.
+React Native packages the shared Swift and Kotlin sources. Edit those sources under `sdk/ios` and `sdk/android`, not generated package copies. Tests, examples and build tools do not ship as SDK runtime code.
 
-React Native packaging stages the canonical Swift and Kotlin implementations. Edit the native source in `sdk/ios` or `sdk/android`, not generated `native/` copies. Tests and development tools are excluded from distributed SDK runtime code.
-
-The packages have not been published to registries. Licensing remains `UNLICENSED`; no repository license has been selected yet.
+The packages are not published to registries. Licensing remains `UNLICENSED`; no open-source license has been selected.

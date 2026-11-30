@@ -1,4 +1,4 @@
-import type { FeedbackPayload, JSONValue } from "./types";
+import type { DiagnosticData, JSONValue } from "./types";
 
 const sensitive = /password|passwd|secret|token$|authorization|cookie|api.?key|private.?key/i;
 
@@ -12,7 +12,7 @@ export function utf8ByteSize(text: string): number {
 }
 
 /** Snapshot supplied data only. Never inspect the application heap or invoke toJSON. */
-export function snapshotPayload(input: unknown): FeedbackPayload {
+export function snapshotPayload(input: unknown): DiagnosticData {
   const seen = new WeakMap<object, string>();
   const started = Date.now();
   let remaining = 24 * 1024;
@@ -44,6 +44,12 @@ export function snapshotPayload(input: unknown): FeedbackPayload {
       const descriptor = Object.getOwnPropertyDescriptor(current, key);
       if (!descriptor) continue;
       if ("value" in descriptor) return descriptor.value;
+      if (typeof DOMException !== "undefined" && (key === "name" || key === "message" || key === "code")) {
+        try {
+          const getter = Object.getOwnPropertyDescriptor(DOMException.prototype, key)?.get;
+          if (getter) return getter.call(object);
+        } catch { /* Not a platform DOMException; keep ordinary accessors unread. */ }
+      }
       // V8/Hermes can expose the runtime stack through a native accessor.
       if (errorStack && descriptor.get && Function.prototype.toString.call(descriptor.get).includes("[native code]")) return Reflect.get(object, key);
       return { $type: "accessor" };
@@ -57,7 +63,18 @@ export function snapshotPayload(input: unknown): FeedbackPayload {
   };
   const isError = (value: unknown): value is Error => {
     const check = (Error as ErrorConstructor & { isError?: (value: unknown) => boolean }).isError;
-    return check ? check(value) : value instanceof Error;
+    if (check ? check(value) : value instanceof Error) return true;
+    if (!value || typeof value !== "object") return false;
+    if (typeof DOMException !== "undefined" && (value instanceof DOMException || typeName(value) === "DOMException")) {
+      try { Object.getOwnPropertyDescriptor(DOMException.prototype, "name")!.get!.call(value); return true; } catch {}
+    }
+    if (check) return false;
+    let prototype: object | null = Object.getPrototypeOf(value);
+    for (let depth = 0; prototype && depth < 5; depth++, prototype = Object.getPrototypeOf(prototype)) {
+      const constructor = Object.getOwnPropertyDescriptor(prototype, "constructor")?.value;
+      if (typeof constructor === "function" && Function.prototype.toString.call(constructor) === Function.prototype.toString.call(Error)) return true;
+    }
+    return false;
   };
   function walk(value: unknown, path: string, depth: number): JSONValue {
     if (++nodes > 500 || depth > 8 || full()) { truncated = true; return marker("truncated"); }

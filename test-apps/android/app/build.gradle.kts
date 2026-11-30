@@ -4,10 +4,10 @@ plugins {
 }
 
 android {
-    namespace = "dev.feedback.testapp.android"
+    namespace = "app.feedbackrelay.testapp.android"
     compileSdk = 36
     defaultConfig {
-        applicationId = "dev.feedback.testapp.android"
+        applicationId = "app.feedbackrelay.testapp.android"
         minSdk = 24
         targetSdk = 36
         versionCode = 1
@@ -20,4 +20,4 @@ android {
     kotlinOptions { jvmTarget = "17" }
 }
 
-dependencies { implementation(project(":feedbackSdk")) }
+dependencies { implementation(project(":relaySdk")) }

@@ -1,0 +1,8 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <provider
+            android:name="app.feedbackrelay.reactnative.InspectionProvider"
+            android:authorities="app.feedbackrelay.reactnative.inspection-tests"
+            android:exported="true" />
+    </application>
+</manifest>

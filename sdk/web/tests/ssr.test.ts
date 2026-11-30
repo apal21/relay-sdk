@@ -1,23 +1,25 @@
 // @vitest-environment node
-import { expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 
-it("imports the package without browser globals", async () => {
-  expect(typeof window).toBe("undefined");
-  const sdk = await import("../src/index");
-  expect(typeof sdk.createFeedback).toBe("function");
-  const client = sdk.createFeedback({ appId: "example.ssr", onSubmit: async () => {}, screenshot: false });
-  await expect(client.open()).rejects.toThrow(/browser/);
-  await expect(client.invoke(new Error("SSR"))).rejects.toThrow(/browser/);
-  client.destroy();
+afterEach(() => vi.unstubAllGlobals());
+
+it("imports and constructs without browser globals, requests or UI exports", async () => {
+  expect(typeof window).toBe("undefined"); expect(typeof document).toBe("undefined");
+  const fetcher = vi.fn(); vi.stubGlobal("fetch", fetcher); const sdk = await import("../src/index");
+  expect(Object.keys(sdk).sort()).toEqual(["RelaySendError", "createRelayClient"]);
+  const client = sdk.createRelayClient({ appId: "example.ssr", teamId: "team", relayId: "contact", publishableKey: "pk_example" });
+  expect(Object.keys(client).sort()).toEqual(["clearContext", "destroy", "send", "setContext"]);
+  expect(fetcher).not.toHaveBeenCalled();
+  await expect(client.send({ message: "SSR" })).rejects.toMatchObject({ message: expect.stringContaining("browser"), submissionId: expect.any(String) });
+  await expect(client.send(new Error("SSR"))).rejects.toMatchObject({ message: expect.stringContaining("browser"), submissionId: expect.any(String) });
+  expect(fetcher).not.toHaveBeenCalled(); client.destroy(); client.destroy();
 });
 
-it("does not start a configuration request during server rendering", async () => {
-  const fetcher = vi.spyOn(globalThis, "fetch");
-  const { createFeedback } = await import("../src/index");
-  const client = createFeedback({ appId: "example.ssr", delivery: { baseUrl: "https://api.example.test", projectId: "project", triggerId: "form", publishableKey: "pk_example" } });
-  try {
-    await expect(client.open()).rejects.toThrow(/browser/);
-    await expect(client.invoke("SSR")).rejects.toThrow(/browser/);
-    expect(fetcher).not.toHaveBeenCalled();
-  } finally { client.destroy(); fetcher.mockRestore(); }
+it("keeps server-side validation and context changes local", async () => {
+  const fetcher = vi.fn(); vi.stubGlobal("fetch", fetcher); const { createRelayClient } = await import("../src/index");
+  expect(() => createRelayClient({ appId: "app", teamId: "", relayId: "contact", publishableKey: "pk_example" })).toThrow();
+  const client = createRelayClient({ appId: "app", teamId: "team", relayId: "contact", publishableKey: "pk_example", context: { initial: true } });
+  client.setContext({ replacement: { value: 1 } }); client.clearContext(); expect(fetcher).not.toHaveBeenCalled(); client.destroy();
+  expect(() => client.setContext({ late: true })).toThrow(/destroy/);
+  await expect(client.send({})).rejects.toMatchObject({ code: "destroyed" }); expect(fetcher).not.toHaveBeenCalled();
 });

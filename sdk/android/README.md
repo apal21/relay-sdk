@@ -1,282 +1,197 @@
-# Android feedback SDK
+# Relay for Android
 
-Version 0.1.0 follows a backend trigger: `form` opens feedback text, an optional removable screenshot, Submit and Close; `event` sends supplied data without UI. The form uses Android Views over a Views or Compose host, with optional foreground shake.
+A small Kotlin library for sending JSON and diagnostics. It does not present UI. Your Views or Compose app owns its form, error handling and outcome messages. Requires API 24+; this checkout builds with JDK 17 and compile SDK 36.
 
-Production setup uses a compatible deployed API, project/trigger IDs and a publishable key. Each client has one trigger ID. The SDK fetches its behavior from that backend and submits directly to it. Custom callbacks and an explicit backend-free local mode remain available. A package ID is metadata, not proof of an authentic installation.
+## Before you start
 
-For agent-assisted integration, explicitly point your coding agent to [AGENTS.md](AGENTS.md). Instructions inside an SDK may not be discovered automatically from your app's working folder.
+You need a compatible API URL, team ID, relay ID and publishable key. The default URL is `https://api.feedbackrelay.app`; this repository does not deploy that production backend or create credentials. Set `baseUrl` for another compatible service.
 
-## 1. Requirements
+A client always sends to its configured team/relay. Reuse it for repeated sends; create another client for another destination. Up to four sends can run at once per client.
 
-- Android 7.0 / API 24 or newer; install Android SDK Platform 36.
-- JDK 17 for this checkout's Gradle build.
-- The source-install recipe below uses Gradle 8.13, Android Gradle Plugin 8.13.2 and Kotlin 2.2.0, the known-good checkout toolchain. The checked-in wrapper selects Gradle for SDK development; an existing app keeps its own wrapper.
-- An existing Android Studio Kotlin project, such as Empty Views Activity or Empty Activity with Compose. Keep its existing UI dependencies and theme.
+## 1. Include the library
 
-Install platforms through [SDK Manager](https://developer.android.com/studio/intro/update#sdk-manager), then select JDK 17 under Android Studio's Gradle settings ([instructions](https://developer.android.com/build/jdks#gradle-jdk-configuration-in-android-studio)). For terminal builds, set `JAVA_HOME` to that JDK and `ANDROID_HOME` to Studio's Android SDK Location. Use `gradlew.bat` on Windows.
-
-## 2. Add the source library to your existing app
-
-The SDK is not published to Maven. Include its library module from a local checkout; do not open a second app project or copy individual Kotlin files.
-
-Example locations:
-
-```text
-workspace/
-├── sdk-checkout/sdk/android/library/
-└── MyApp/
-    ├── settings.gradle.kts
-    ├── build.gradle.kts
-    └── app/build.gradle.kts
-```
-
-In **MyApp/settings.gradle.kts**, append:
+The SDK is not published to Maven. Keep the complete `sdk/android/library` folder, including its manifest, and include it in your host's `settings.gradle.kts`:
 
 ```kotlin
-include(":feedbackSdk")
-project(":feedbackSdk").projectDir = file("../sdk-checkout/sdk/android/library")
+include(":relay-sdk")
+project(":relay-sdk").projectDir = file("/absolute/path/to/relay-sdk/sdk/android/library")
 ```
 
-Replace that relative path with the real library directory. Existing plugin repositories must include `google()`, `mavenCentral()` and `gradlePluginPortal()`; dependency repositories need `google()` and `mavenCentral()`.
-
-The library uses the host build's Android/Kotlin plugins. In **MyApp/build.gradle.kts**, ensure these are available. The example versions match this checkout:
-
-```kotlin
-plugins {
-    id("com.android.library") version "8.13.2" apply false
-    id("org.jetbrains.kotlin.android") version "2.2.0" apply false
-}
-```
-
-Merge missing declarations into the existing block; do not duplicate plugins already supplied through aliases/version catalogs. The library and application Android plugins must use the same AGP version. Other toolchain combinations are not covered by this checkout's standalone validation; check compatibility before changing an existing app's versions.
-
-In **MyApp/app/build.gradle.kts**, add the dependency and ensure `minSdk >= 24` and `compileSdk >= 36`:
+Add this dependency to the app module:
 
 ```kotlin
 dependencies {
-    implementation(project(":feedbackSdk"))
+    implementation(project(":relay-sdk"))
 }
 ```
 
-Sync Project with Gradle Files. This builds the complete library module, including its manifest and resources, alongside your app.
+Replace the absolute path. Use your host's compatible Android/Kotlin plugins; this checkout uses AGP 8.13.2 and Kotlin 2.2.0. The library manifest supplies normal INTERNET and ACCESS_NETWORK_STATE permissions; no runtime permission dialog is added. No UI resource, media asset or third-party runtime library is required.
 
-## 3. Initialize one Application-owned client
+## 2. Create a client
 
-An Application survives Activity recreation. Keep one client there rather than recreating it with each screen or Compose recomposition.
-
-Create **app/src/main/java/com/example/myapp/FeedbackApplication.kt**; replace the package consistently with your app's namespace:
+Retain one client in your existing Application or another suitable app owner. This example uses an Application subclass; keep your app's package declaration above the imports:
 
 ```kotlin
-package com.example.myapp
-
 import android.app.Application
-import dev.feedback.sdk.FeedbackClient
-import dev.feedback.sdk.FeedbackDeliveryConfiguration
+import app.feedbackrelay.sdk.RelayClient
+import app.feedbackrelay.sdk.RelayConfiguration
 
-class FeedbackApplication : Application() {
-    lateinit var feedback: FeedbackClient
+class ExampleApplication : Application() {
+    lateinit var relay: RelayClient
         private set
+
     override fun onCreate() {
         super.onCreate()
-        feedback = FeedbackClient(this, delivery = FeedbackDeliveryConfiguration(
-            baseUrl = "https://your-api.example.com",
-            projectId = "your-project-uuid",
-            triggerId = "your-trigger-uuid",
-            publishableKey = "your-publishable-project-key",
+        relay = RelayClient(this, RelayConfiguration(
+            teamId = "your-team-id",
+            relayId = "your-relay-id",
+            publishableKey = "your-publishable-key",
         ))
     }
 }
 ```
 
-Add `android:name="com.example.myapp.FeedbackApplication"` to the existing `<application>` element in **app/src/main/AndroidManifest.xml**. If you already have an Application subclass, merge the property and initialization into it instead.
+Register that subclass as `android:name=".ExampleApplication"` on your existing manifest's `<application>`. If you already have an Application subclass, add the property/setup there instead of creating another.
 
-Replace all four service placeholders. Initialization starts a configuration request automatically; no local shake or screenshot preference is needed.
+App identity/version/build default to the package; optional `appId`, `appVersion`, `appBuild`, `context` and screenshot restriction are configurable. `connectTimeoutMillis` defaults to 15,000 and `readTimeoutMillis` to 30,000; both must be positive. Construction does not fetch settings.
 
-### Backend configuration and delivery
+## 3. Send data, errors and objects
 
-The initialization above uses built-in delivery. The service must return configuration from:
+Put this in your Activity's button/action handler:
 
-```http
-GET /v1/sdk/projects/{projectId}/triggers/{triggerId}
-X-Feedback-Key: your-publishable-project-key
+```kotlin
+import app.feedbackrelay.sdk.RelaySendException
+import app.feedbackrelay.sdk.RelaySendOptions
+
+val relay = (application as ExampleApplication).relay
+val operation = relay.send(
+    data = mapOf("message" to "Checkout did not respond", "rating" to 3),
+    activity = this,
+) { result ->
+    result.onSuccess { receipt ->
+        // Show success. receipt has id, submissionId and receivedAt.
+    }.onFailure { error ->
+        if (error is RelaySendException) {
+            // Show failure; retain error.submissionId for manual retry.
+        }
+    }
+}
 ```
+
+Callbacks run once on the main thread. The returned `RelayOperation` exposes its submission ID and `cancel()`. The send runs asynchronously; no coroutine library is needed.
+
+`send` accepts Char/CharSequence (including StringBuilder and Android Editable) as exact strings, plus finite JSON primitives, string-keyed maps, lists and JSONObject/JSONArray. Kotlin arrays, including ByteArray, are exact JSON arrays unless wrapped as an attachment. Errors, cycles and non-JSON objects become size-limited diagnostic JSON automatically. Oversized/deep valid JSON fails instead of being truncated. Pass an error or custom object directly to the same `send` method:
+
+```kotlin
+relay.send(caughtThrowable, this) { result ->
+    // Handle reporting success/failure separately from app recovery.
+}
+relay.send(
+    mapOf("screen" to model.screen, "itemCount" to model.itemCount),
+    this,
+) { result -> /* Update your UI. */ }
+```
+
+These snippets belong inside your existing error handler/Activity, where `caughtThrowable` or `model` is available. Available app-defined stored fields (including private fields) are inspected without getters; private platform internals are skipped. R8 can rename/strip reflected fields, so use maps for stable business-data names. Diagnostic cycles are supported. Throwable includes available type/message/stack/cause/suppressed errors. Do not stringify it first.
+
+## 4. Send multipart fields and files
+
+```kotlin
+import app.feedbackrelay.sdk.RelayFormData
+
+val form = RelayFormData()
+    .append("tag", "one")
+    .append("tag", "two")
+    .append("attachment", "Example notes".toByteArray(), "note.txt", "text/plain")
+relay.send(form, this) { result -> /* Update your UI. */ }
+```
+
+Byte append copies the bytes. Existing files use `.append("attachment", file = localFile, contentType = "text/plain")`; an optional `filename` overrides `file.name`. For a readable Android Uri, use `.append("attachment", uri = localUri, filename = "note.txt", contentType = "text/plain")`. Supply an existing host URI grant; the SDK requests no permission or picker. Keep File/Uri inputs readable and unchanged through completion and retry; the SDK never deletes them.
+
+Form text, names and file paths must be valid Unicode; malformed text returns invalid-data. Repeated names/order are preserved. Caller fields cannot start `_relay_`; `_relay_metadata` is added internally. Attachments are real binary multipart, not JSON/base64 or screenshot fields. Multipart bodies are assembled in memory; keep backend file allowances suitable for your target devices.
+
+## 5. Retry, cancel and clean up
+
+Save original input and the failure's submission ID. An explicit Retry action uses:
+
+```kotlin
+relay.send(
+    originalData, this,
+    RelaySendOptions(submissionId = failedSubmissionId, screenshotEnabled = false),
+) { result -> /* Handle retry result. */ }
+```
+
+Do not immediately run this after failure; connect it to your Retry action. New occurrences omit `submissionId`. Retries keep the same original input/files and ID.
+
+`operation.cancel()` cancels that send. `relay.destroy()` cancels all owned sends and permanently retires the client. Retire a screen's pending operations when that screen's work is no longer needed; do not destroy an Application-owned client on every rotation. Cancellation cannot undo already accepted data.
+
+Retry only on the same client/relay with the saved input/files and ID; a new occurrence gets a new ID. Clear saved retries when replacing the client. A server may have accepted a request before cancellation or a lost response, so it must return the original receipt for that ID.
+
+## Context
+
+Use `relay.setContext(mapOf("screen" to "Checkout"))` to replace stored context, or `relay.clearContext()` to empty it. `RelaySendOptions(context = ...)` replaces context for one send. Context must be valid JSON; invalid values leave the previous context unchanged. Values are copied when sending; later changes affect future sends. Cancel old-user sends before clearing identity context on logout.
+
+## Capture and privacy
+
+The backend decides whether capture is allowed. Pass the intended foreground Activity; use client/per-send `screenshotEnabled = false` to prohibit capture. Without an Activity, sends still work but omit capture/window readings. `FLAG_SECURE` is honored. PixelCopy is used on API 26+; API 24–25 View rendering may miss hardware surfaces. Native images are not automatically masked.
+
+Device details are collected once per send without a runtime permission prompt or background monitoring.
+
+Capture failure, no foreground host or an expired capture budget sends without an image. Drawing cannot always be interrupted; late images are ignored. An image upload failure fails the send. For `screenshot-too-large`, your UI can offer a retry with capture disabled and the same submission ID.
+
+Device details are one-time snapshots such as OS/model, viewport, language, RAM and network hints. No persistent device ID, location, clipboard, logs or disk scan is collected. See the [field reference](https://github.com/apal21/relay-sdk/blob/main/sdk/CONTRACT.md#device-information-and-units) for exact readings and units.
+
+## Service configuration
+
+HTTP Content-Type follows the request body: strings, JSON and automatic diagnostics travel inside a JSON envelope as `application/json`. RelayFormData uses `multipart/form-data` with a boundary added by the SDK or transport. File parts keep their own MIME type, such as `text/plain` or `image/png`. Do not override the multipart header yourself.
+
+Every send uses `GET` and final `POST` at `/v1/sdk/teams/{teamId}/relays/{relayId}`, with header `X-Relay-Key`. The default service base is configurable. GET must return:
 
 ```json
 {
-  "schemaVersion": 1,
-  "type": "form",
+  "schemaVersion": 2,
   "enabled": true,
   "screenshotEnabled": true,
-  "shakeEnabled": true,
-  "shortcut": null
+  "uploadLimits": {
+    "maxFiles": 2,
+    "maxFileBytes": 1048576,
+    "maxTotalFileBytes": 2097152
+  }
 }
 ```
 
-`type` must be `form` or `event`; the three booleans are required. `shortcut` is for web. Events ignore shake/shortcut; their screenshots still follow `screenshotEnabled`. Invalid types/settings/versions leave a new client unavailable. `invoke` waits for initial loading. `refreshConfiguration { result -> ... }` reloads settings; simultaneous callers share a request and callbacks run on the main thread. The form-only `open` method requires successful loading first.
+`schemaVersion`, `enabled` and `screenshotEnabled` are required. The optional `uploadLimits` example allows two files, 1 MiB each and 2 MiB combined. All three limit values must be nonnegative safe whole numbers.
 
-Settings stay in memory until refresh or destruction, with no polling or disk cache. Failed refreshes preserve the last valid settings; disabling or changing type cancels active work. Changes are not pushed instantly.
+If a valid, enabled response omits limits, defaults are 10 files, 3 MiB (3,145,728 bytes) each and 3 MiB combined. Backend limits can raise or lower these defaults. Any zero disables file parts, including empty files. Null/incomplete/invalid limits reject the response. Failed requests and disabled relays never permit a fallback submission.
 
-POST report JSON to **the exact GET URL**, with `Content-Type: application/json` and `X-Feedback-Key`. An image first requests a ticket at the URL's `/uploads` child, uploads PNG bytes to the returned storage URL without the key, then POSTs metadata and `uploadId` to the trigger URL. Acceptance requires `{ receipt: { eventId, reportId, receivedAt } }` with the matching report ID; the service must deduplicate retries. There are no `/configuration` or `/events` suffixes, and the old `formId` setting is removed.
+After GET, the SDK checks file count and sizes before reading contents, capturing or uploading. The service must also check the received bytes; client checks are not abuse protection.
 
-Connect/read timeouts default to 15,000/30,000 ms, including configuration; override `connectTimeoutMillis` and `readTimeoutMillis` if needed. An image over 8 MiB preserves a form for removal/retry; an event can retry with capture disabled. There is no persistent queue or automatic background retry.
+The send result is a receipt with `id`, `submissionId` and `receivedAt` (Swift spells the second field `submissionID`). The [API reference](https://github.com/apal21/relay-sdk/blob/main/sdk/CONTRACT.md) defines the full server contract.
 
-## 4. Open it from your Activity
+## Limits and data handling
 
-For a complete one-button Views screen, **app/src/main/java/com/example/myapp/MainActivity.kt** can contain:
+| Resource | Limit |
+| --- | --- |
+| JSON data / context | 64 KiB each; 32 levels and 10,000 values |
+| Diagnostic summary | 32 KiB; 8 levels, 500 nodes, 50 entries/container, 8 KiB strings; best-effort 25 ms inspection budget |
+| Final JSON or multipart metadata | 128 KiB |
+| Multipart structure | 1,000 caller parts; 64 KiB field names/text |
+| Field name / filename / MIME | 128 / 255 / 127 UTF-8 bytes |
+| Screenshot | 8 MiB; five-second capture budget, late images ignored |
 
-```kotlin
-package com.example.myapp
+Sizes use encoded UTF-8 bytes; KiB/MiB use 1,024-byte units. These resource limits are separate from backend file allowances. Custom objects can run app code during inspection; the time budget cannot forcibly stop that code.
 
-import android.app.Activity
-import android.os.Bundle
-import android.widget.Button
-import android.widget.Toast
+Only diagnostic summaries redact common credential keys. Exact JSON, form fields/files and context are not redacted. Secrets inside strings, stacks or screenshots are not detected. Send only data your app intends to share.
 
-class MainActivity : Activity() {
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        val feedback = (application as FeedbackApplication).feedback
-        setContentView(Button(this).apply {
-            text = "Send feedback"
-            setOnClickListener {
-                feedback.invoke(mapOf("source" to "feedback-button"), activity = this@MainActivity) { result ->
-                    if (result.isFailure) {
-                        Toast.makeText(this@MainActivity, "Feedback unavailable. Try again.", Toast.LENGTH_SHORT).show()
-                    }
-                }
-            }
-        })
-    }
-}
-```
+Publishable keys identify submission scope, not app authenticity. The service must enforce access, size and rate limits. Licensing stays `UNLICENSED`.
 
-Keep your existing launcher registration and theme. For an existing Views layout, copy the button's listener instead of replacing the screen.
+## Development checks
 
-For **Compose**, retain your generated `ComponentActivity`. Inside its `onCreate`, use your existing `setContent`/theme with this button. Imports are `androidx.activity.compose.setContent`, `androidx.compose.material3.Button` and `androidx.compose.material3.Text`:
-
-```kotlin
-val feedback = (application as FeedbackApplication).feedback
-setContent {
-    Button(onClick = {
-        feedback.invoke(activity = this@MainActivity) { result ->
-            // Show your app's error message if result.isFailure.
-        }
-    }) {
-        Text("Send feedback")
-    }
-}
-```
-
-A form needs an attached, visible and focused Activity. `result.getOrNull()?.status` is `presented`, `alreadyOpen` or `submitted`; only `submitted` confirms acceptance and includes `reportId`. A form result returns after presentation, before the user submits. `isOpen` reports an active form, and another invocation keeps its original data/options. A second call during an event fails as busy. Presentation can fail if the host leaves the foreground.
-
-`feedback.open(activity)` remains a form-only convenience after configuration has loaded; it reports presentation and rejects an event trigger.
-
-### Send strings, objects or errors
-
-From your own error handler, use `feedback.invoke(error, activity = this) { result -> ... }`, where `error` is the caught Throwable. With backend `type: "event"`, it submits without UI and waits for the handler/service before calling back. An event may omit `activity`; then it sends without an image or window-specific diagnostics. No global exception handler is installed.
-
-Input becomes `report.data` with `type`, JSON-safe `value` and `truncated`. Maps, lists, arrays, JSONObject/JSONArray, scalars, dates, enums and public instance fields are supported. Throwable adds its type, message, up to 50 stack frames, cause and suppressed errors. Private fields, ordinary property getters and custom `toString` are skipped. Pass a map to choose fields from a Kotlin data class. Circular/shared identities use `$ref` paths; special values use `$type` markers. Byte arrays record length only.
-
-Limits are 8 nested levels, 500 nodes, 50 entries per container, 8 KiB strings and a 32 KiB encoded envelope, with a soft 25 ms traversal budget. Custom iterators/error implementations cannot be preempted. Large content sets `truncated: true`. Common credential keys are redacted, but secrets in strings/stacks are not detected. Context retains its stricter JSON rules.
-
-On event delivery failure, `result.exceptionOrNull()` is `FeedbackInvocationException` with `reportId`. Save the input/ID, then explicitly retry using `FeedbackInvocationOptions(reportId = failed.reportId)`; there is no retained event draft. For an oversized event image, also set `screenshotEnabled = false`. Backend screenshot disabling and host privacy restrictions always win. Event capture has no preview or user Submit step. `close()` cancels the current invocation cooperatively.
-
-## 5. Optional context, capture and shake
-
-In an Activity method, obtain `val feedback = (application as FeedbackApplication).feedback`. Then:
-
-```kotlin
-feedback.setContext(mapOf("screen" to "checkout", "userId" to "app-user-id"))
-feedback.open(this, dev.feedback.sdk.FeedbackOpenOptions(
-    context = mapOf("screen" to "settings"),
-    screenshotEnabled = false,
-))
-feedback.setScreenshotEnabled(false)
-feedback.setShakeEnabled(false) // Optional host suppression; backend controls normal enablement.
-```
-
-Per-open context **replaces** global context. Context accepts strings, booleans, null, finite standard numbers, lists and string-keyed maps, up to 32 levels. Arbitrary objects, byte arrays and non-finite numbers are rejected. Keep context small and exclude secrets; a delivery service may impose additional byte limits.
-
-Context and diagnostics are detached at invocation. In connected mode, the backend controls capture/shake; `FeedbackConfiguration` is still available for app metadata and host privacy restrictions. Its local shake preference is ignored in connected mode. Backend or host capture disabling wins over per-opening enabling. `setShakeEnabled(true)` only removes a host suppression and cannot override the backend.
-
-Global capture disabling removes an active image and drops pending capture results. Re-enabling affects future openings and never restores a discarded image. It cannot recall bytes your handler already copied.
-
-Shake listens only while foregrounded, suppresses triggers while a draft is active and applies a two-second cooldown. Ordinary accelerometer access needs no runtime prompt. If initializing after an Activity already resumed, call `feedback.setHostActivity(this)` from that visible, focused Activity before relying on shake. Code opening needs no separate shake integration.
-
-## 6. Reports, completion, cancellation and lifecycle
-
-| Report field                 | Meaning                                                            |
-| ---------------------------- | ------------------------------------------------------------------ |
-| `type`, `id`, `invokedAt`, `trigger` | Form/event, report UUID, UTC invocation time, invocation method `code` or `shake` |
-| `message`, `data`             | Nonempty trimmed form text (empty for events), optional normalized supplied data |
-| `app`, `sdk`                 | App ID/version/build and SDK name/version/platform                 |
-| `device`, `context`          | Invocation-time diagnostic and custom snapshots                    |
-| `screenshot`                 | Optional PNG: `mimeType`, pixel `width`/`height`, `byteSize` and copied `data: ByteArray` |
-
-`report.toJson()` contains metadata and the screenshot descriptor, never binary image bytes. Read/copy `report.screenshot?.data` **before either completion result**; the SDK erases its attempt image afterward, including failure. The original draft image remains available for retry. Copies you make are your responsibility to release.
-
-Call `completion.success()` only after work succeeds; it closes and clears the draft. Call `completion.failure("Try again")` to show a chosen message and retain the text, selected image and ID. Unexpected exceptions show a generic error instead of exposing their details. Completion is safe from any thread; duplicate/late results are ignored. While pending, editing/Submit/removal are disabled and Close remains available. Custom callbacks have no SDK submission timeout.
-
-For backend-free development, replace client initialization with this callback overload. Local mode defaults to screenshots on and shake off; use `FeedbackConfiguration` or setters to change those local defaults:
-
-```kotlin
-feedback = FeedbackClient(this) { _, completion ->
-    val handler = android.os.Handler(android.os.Looper.getMainLooper())
-    val finish = Runnable { completion.failure("Local test failure. Submit to retry.") }
-    completion.onCancel { handler.removeCallbacks(finish) }
-    handler.postDelayed(finish, 800)
-}
-```
-
-This local mode always uses the fixed form. The example fails after 800 ms; Close cancels the task. Replace it with your actual asynchronous operation and call success when it finishes. The callback runs on the UI thread: return promptly. A cancellation hook registered after cancellation runs immediately. To combine a custom callback with backend settings, pass `remoteConfiguration = FeedbackDeliveryConfiguration(...)` with the same four service fields instead of `delivery`.
-
-The form is a Dialog in the host Activity and does not pause its timers. A presented draft survives that host's rotation/configuration recreation in memory; backgrounding hides it until the same host resumes. Moving to another Activity cancels the old draft. Process death loses it.
-
-On logout, use `feedback.close()` then `feedback.clearContext()`. To permanently retire the integration, call `feedback.destroy()`; it cancels work and releases lifecycle/sensor listeners. Destroy is terminal. Do not call it from every Activity's `onDestroy`, because rotation also destroys Activities.
-
-## 7. Capture, diagnostics and privacy
-
-Capture begins before the form is added. Its five-second budget drops late results; it cannot interrupt a draw/PNG encoding already running. The PNG's longest edge is capped at 1,600 pixels. API 26+ uses PixelCopy; API 24–25 draws ordinary views. Video, GL/camera surfaces, protected media and other windows may be missing. Capture failure still allows text feedback.
-
-The SDK honors `FLAG_SECURE` and capture disabling, including changes before asynchronous image delivery. It does not record the whole device, import gallery media or automatically detect sensitive text. Disable capture on sensitive screens; users can remove the screenshot before Submit.
-
-Diagnostic fields are optional and preserved across retries:
-
-| Fields                                                                          | Units/meaning                                                                                                                                |
-| ------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| `osName`, `osVersion`, `osApiLevel`, `model`, `manufacturer`                    | Android build/device family metadata                                                                                                         |
-| `viewport`, `safeAreaInsets`                                                    | Viewport width/height and top/right/bottom/left in **dp**; viewport scale is density. Insets exclude keyboard and cover system bars/cutouts. |
-| `displayWidthPixels`, `displayHeightPixels`, `displayRefreshRateHz`             | Reported display mode pixels/Hz; refresh rate is not measured app FPS                                                                        |
-| `language`, `appearance`, `fontScale`, `layoutDirection`                        | App language tag, light/dark, font setting, effective host ltr/rtl                                                                           |
-| `memoryTotalBytes`, `memoryAvailableSystemBytes`, `memoryLow`, `processorCount` | Kernel-accessible/system-available RAM bytes, OS pressure flag, available logical processors                                                 |
-| `batteryLevel`, `batteryState`, `lowPowerMode`, `thermalState`                  | Charge fraction 0–1, charging/full/unplugged/unknown, saver boolean, API29+ thermal severity category                                        |
-| `isInMultiWindowMode`, `isInPictureInPictureMode`                               | Host window-mode booleans                                                                                                                    |
-| `networkType`, `networkMetered`, `networkValidated`, `dataSaverEnabled`         | Transport none/wifi/cellular/ethernet/other and OS policy/validation booleans                                                                |
-
-Available RAM includes reclaimable memory; it is not guaranteed allocation headroom or app memory use. Thermal categories are none/light/moderate/severe/critical/emergency/shutdown, not temperatures. Data Saver can be on while this app is exempt. Network validation does not guarantee the service is reachable. Unsupported readings are omitted.
-
-There is no polling, disk-space query, directory scan, speed test or process profiling. No user-assigned device name, persistent ID, SSID, IP, location, timezone, permission inventory, logs, clipboard or account identity is fetched automatically.
-
-The library manifest merges `INTERNET` and `ACCESS_NETWORK_STATE`, both normal permissions without runtime prompts. Native PNGs stay in memory; delivery starts after form Submit or explicit event invocation. Explain collection and update applicable store/privacy disclosures; permission-free access does not waive those obligations.
-
-## 8. SDK development checks and troubleshooting
-
-From the checkout's **sdk/android** directory:
+From this SDK folder, with JDK 17 and the Android SDK configured:
 
 ```sh
-./gradlew --no-daemon --max-workers=2 :library:testDebugUnitTest :library:lintRelease :library:assembleRelease
+./gradlew --no-daemon --max-workers=2 \
+  :library:testDebugUnitTest :library:lintRelease :library:assembleRelease
 ```
 
-The library is `library/build/outputs/aar/library-release.aar`; an AAR is not an installable app. For SDK instrumentation development, the internal `example` module hosts the tests: with a connected development device, run `./gradlew --no-daemon --max-workers=2 :example:connectedDebugAndroidTest`. Test-only AndroidX dependencies are not library runtime dependencies.
-
-| Problem                                          | Check                                                                                |
-| ------------------------------------------------ | ------------------------------------------------------------------------------------ |
-| JDK/SDK build error                              | Select JDK17, install Platform36 and check `JAVA_HOME`/`ANDROID_HOME`.               |
-| Missing `:feedbackSdk` or Kotlin/plugin conflict | Check the library path, repository settings and single matching plugin declarations. |
-| Application cast fails                           | Register/merge the Application subclass and use your actual package/class names.     |
-| Form does not open                               | Use a live focused Activity; inspect the presentation callback error.                |
-| Submit stays pending                             | Finish the callback with success/failure; register cancellation for your operation.  |
-| Missing screenshot or shake                      | Check capture flags/limits, foreground host and accelerometer availability.          |
-| Context rejected                                 | Use supported JSON-safe values and nesting; do not pass arbitrary objects.           |
-
-The [report contract](https://github.com/apal21/relay-sdk/blob/main/sdk/CONTRACT.md) is supplementary protocol reference; the usage above does not depend on another app or guide.
+Use one device for example/instrumented checks and run builds serially. Rebuild your host after SDK edits; it links source directly. See [AGENTS.md](AGENTS.md) and [verification](https://github.com/apal21/relay-sdk/blob/main/sdk/VALIDATION.md).

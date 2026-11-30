@@ -1,17 +1,19 @@
 module.exports = {
   expo: {
-    name: 'Feedback Expo Test',
-    slug: 'feedback-expo-test',
+    name: 'Relay Expo Test',
+    slug: 'relay-expo-test',
     version: '1.0.0',
-    platforms: ['ios', 'android'],
-    scheme: 'feedback-expo-test',
-    orientation: 'portrait',
+    platforms: ['ios', 'android', 'web'],
+    scheme: 'relay-expo-test',
+    orientation: 'default',
     newArchEnabled: true,
-    ios: { bundleIdentifier: 'dev.feedback.test.expo', supportsTablet: true },
-    android: { package: 'dev.feedback.test.expo' },
+    ios: {
+      bundleIdentifier: 'app.feedbackrelay.test.expo', supportsTablet: true,
+      infoPlist: { NSAppTransportSecurity: { NSAllowsLocalNetworking: true } },
+    },
+    android: { package: 'app.feedbackrelay.test.expo' },
     plugins: [
       ['expo-build-properties', { ios: { enableSceneSupport: true } }],
-      './plugins/with-feedback-shake',
     ],
   },
 };

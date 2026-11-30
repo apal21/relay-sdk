@@ -1,90 +1,227 @@
-# Report and behavior reference
+# Relay API and data reference
 
-This is the shared contract for SDK version **0.1.0**. Read a [platform integration guide](README.md#2-choose-a-platform) first if you are installing the SDK. This reference explains the data and lifecycle rules in one place; method names differ by platform.
+This reference defines the version-2 API used by SDK 0.1.0. Use a platform README to install an SDK. The production service is separate and is not deployed by this repository.
 
-Choose either a custom submission handler or built-in delivery to a compatible feedback API. They are mutually exclusive. Direct delivery requires a deployed service and an issued project ID, trigger ID and publishable key. Each client has one trigger ID. Server implementation is outside this repository.
+## Endpoints and configuration
 
-## 1. Terms
+The base URL defaults to `https://api.feedbackrelay.app` and is configurable. Use HTTPS in production. Team/relay IDs are required at client initialization; `send(data, options)` always uses that fixed destination. Two destinations require separate clients, each with its own context/resources. URL-encode IDs as path components.
 
-| Term | Meaning |
-| --- | --- |
-| Client | The SDK object, or the React Native singleton, kept alive by the host app. |
-| Host app | The app or webpage using the SDK. |
-| Trigger | Backend configuration selecting a `form` or `event` action for a client. |
-| Context | Extra JSON values the host deliberately supplies, such as a screen name. |
-| Draft | The feedback currently open in memory. |
-| Report | The form or event data given to the submission handler. |
-| Attempt | One submission. Retrying a failed form creates another attempt. |
-| Submission handler | The function the SDK calls to accept or deliver a report. |
-| Metadata | The report's descriptive fields, excluding binary image bytes. |
-
-## 2. Report fields
-
-This TypeScript-like shape shows the common fields, not a constructor to paste into an app. Use the SDK's own exported types in code.
-
-```ts
-interface FeedbackReport {
-  type: 'form' | 'event';
-  id: string;
-  invokedAt: string;
-  trigger: 'code' | 'shake' | 'shortcut';
-  message: string;
-  app: { id: string; version?: string; build?: string };
-  sdk: {
-    name: string;
-    version: '0.1.0';
-    platform: 'ios' | 'android' | 'web' | 'react-native';
-  };
-  device: Record<string, unknown>;
-  context: Record<string, JSONValue>;
-  data?: { type: string; value: JSONValue; truncated: boolean };
-  screenshot?: { mimeType: 'image/png'; width: number; height: number; byteSize: number };
-}
-
-type JSONValue =
-  | string | number | boolean | null
-  | JSONValue[]
-  | { [key: string]: JSONValue };
+```http
+GET /v1/sdk/teams/{teamId}/relays/{relayId}
+X-Relay-Key: your-publishable-key
 ```
 
-The screenshot above shows its common descriptor. The actual report also supplies the platform-specific binary value or URI listed below.
+Every send fetches fresh settings. Return HTTP 200, `Content-Type: application/json`, `Cache-Control: no-store` and:
+
+```json
+{
+  "schemaVersion": 2,
+  "enabled": true,
+  "screenshotEnabled": true,
+  "uploadLimits": {
+    "maxFiles": 2,
+    "maxFileBytes": 1048576,
+    "maxTotalFileBytes": 2097152
+  }
+}
+```
+
+The first three fields are required with the exact types shown. `uploadLimits` is optional; if present it must be a non-null object with all three nonnegative safe integers. Sizes are bytes; any zero limit disables file parts, including empty files. Unknown additional fields are ignored. Responses are limited to 64 KiB. Invalid/missing/unsupported settings stop the send before capture or POST; disabled settings return a disabled error. Failed requests do not reuse a previous configuration response. There is no polling or refresh API.
+
+The limits above are an example backend policy, not SDK quotas. If an otherwise valid enabled GET omits `uploadLimits`, SDK fallback is 10 files, 3,145,728 bytes per file and 3,145,728 bytes combined. Valid backend values can raise or lower these defaults. Present null/partial/malformed values reject configuration, and failed/disabled GETs do not permit a fallback send. Exceeding the effective allowances produces invalid-data. The SDK checks count and known per-file/total sizes after GET, before reading file contents, capture, ticket/upload or finalization. The service must recheck actual received bytes, including plain HTML. Keep advertised allowances within your transport's total request budget.
+
+Use the same URL for final submission. Ordinary data/diagnostics use JSON; form data/files use multipart as described below:
+
+```http
+POST /v1/sdk/teams/{teamId}/relays/{relayId}
+Content-Type: application/json
+X-Relay-Key: your-publishable-key
+```
+
+### Request body and Content-Type
+
+| Request | Actual body | Request Content-Type |
+| --- | --- | --- |
+| SDK string, finite JSON or automatic diagnostic | Version-2 JSON object containing data and metadata | `application/json` |
+| SDK FormData / native RelayFormData / browser File or Blob | Original multipart fields/files plus `_relay_metadata` | `multipart/form-data; boundary=...` |
+| Screenshot ticket request | JSON descriptor | `application/json` |
+| Screenshot binary upload | Ticket fields plus PNG file part | `multipart/form-data; boundary=...`; file part is `image/png` |
+| Plain HTML POST with default encoding | URL-encoded named fields | `application/x-www-form-urlencoded` |
+| Plain HTML with `enctype`/submit-button `formenctype` set to multipart | Original fields and file parts | `multipart/form-data; boundary=...` |
+
+`send('hello')` preserves `data` as the string `hello` inside a JSON envelope, which uses `application/json`.
+
+Let the SDK/transport generate the matching multipart boundary; do not set that header yourself. Each file part has its own MIME type, such as `text/plain` or `image/png`, which does not replace the request's multipart Content-Type.
+
+For browser use, allow the intended origins through CORS with GET/POST/OPTIONS and the Content-Type/X-Relay-Key headers. Browser requests omit cookies and reject redirects.
+
+## SDK envelope
+
+```json
+{
+  "schemaVersion": 2,
+  "submissionId": "019a0000-0000-7000-8000-000000000001",
+  "invokedAt": "2026-11-30T10:00:00.000Z",
+  "kind": "data",
+  "data": { "message": "The checkout button did not respond", "rating": 3 },
+  "app": { "id": "com.example.app", "version": "1.0", "build": "1" },
+  "sdk": { "name": "@feedbackrelay/web", "version": "0.1.0", "platform": "web" },
+  "device": { "language": "en", "viewport": { "width": 390, "height": 844, "scale": 3, "orientation": "portrait" } },
+  "context": { "screen": "Checkout" }
+}
+```
 
 | Field | Meaning |
 | --- | --- |
-| `type` | `form` for user-submitted feedback or `event` for a submission without UI. |
-| `id` | A UUID created at invocation. Form retries retain it; an event retry can explicitly reuse it through invocation options. |
-| `invokedAt` | Invocation time as a UTC ISO 8601 string. Form retries retain it; a new explicit event invocation gets a new timestamp. |
-| `trigger` | Invocation method: `code`, mobile `shake` or web `shortcut`. This is separate from the backend's `triggerId`. Events use `code`. |
-| `message` | Trimmed, nonempty user feedback for a form; an empty string for an event. Supplied errors/objects belong in `data`. |
-| `app` | App identity, version and build where available. Native defaults come from the app bundle/package; web requires an explicit app ID. |
-| `sdk` | Implementation name, SDK version and integration platform. Names can differ between native implementations; React Native sets `platform` to `react-native`. |
-| `device` | The available readings from the allowlist below. Missing values are omitted. |
-| `context` | The host's custom JSON values copied for this opening. These cannot replace top-level SDK fields. |
-| `data` | Optional normalized input from `invoke(data)`; see the supplied-data rules below. `open()` and automatic openings do not attach input. |
-| `screenshot` | Optional PNG descriptor and platform image value. Absent when disabled, removed, protected, timed out or unavailable. |
+| `schemaVersion` | Payload format, currently 2 |
+| `submissionId` | SDK-generated UUID, or the original UUID explicitly supplied for a retry |
+| `invokedAt` | Time this send began, as a UTC ISO 8601 string |
+| `kind` | `data` for strict JSON or `diagnostic` for normalized input |
+| `data` | Exact accepted JSON, or `{ type, value, truncated }` for diagnostics |
+| `app` | App ID and available version/build |
+| `sdk` | SDK name, version and integration platform |
+| `device` | Available readings from the allowlist below |
+| `context` | Explicit strict JSON object copied for this send |
+| `screenshot` | Optional PNG descriptor, never image bytes, base64 or a local URI |
+| `uploadId` | Added only when finalizing a completed image upload |
 
-App IDs, user-supplied context and report IDs are metadata, not authentication credentials. The SDK does not verify app ownership or the truth of a user's feedback.
+The app defines its own fields in `data`. The SDK adds metadata; it does not render or validate a form schema.
 
-## 3. Screenshot values and lifetime
+After durable acceptance, return:
 
-| SDK | Image field | Important handling rule |
-| --- | --- | --- |
-| Swift | `screenshot.data: Data` | Native PNG bytes. `metadataJSONData()` excludes these bytes. |
-| Kotlin | `screenshot.data: ByteArray` | Read/copy during submission. The getter makes a copy; SDK-owned buffers are cleared during cleanup. `toJson()` excludes bytes. |
-| React Native | `screenshot.uri: string` | Private temporary file URI. Read/copy before that handler settles or is canceled. |
-| Web | `screenshot.blob: Blob` | Browser PNG bytes. Built-in delivery uploads them; a custom handler must handle binary upload separately from JSON. |
+```json
+{
+  "receipt": {
+    "id": "019a0000-0000-7000-8000-000000000002",
+    "submissionId": "019a0000-0000-7000-8000-000000000001",
+    "receivedAt": "2026-11-30T10:00:01.000Z"
+  }
+}
+```
 
-The SDK does not bridge screenshots as base64. Swift and Kotlin metadata serialization includes the image's MIME type, dimensions and byte size, never its bytes. JavaScript reports have an image value that must be handled separately from ordinary JSON in custom-handler mode; built-in delivery handles this separation.
+SDK methods resolve/call back only after validating a receipt with the matching submission ID. Use the receipt's `id` as the server record ID. App IDs and publishable keys do not establish app authenticity.
 
-**React Native files belong to an attempt, not the whole draft.** Success, rejection, cancellation or runtime teardown can delete the attempt's PNG. Failure may leave the form and native in-memory image open; retry then creates a new URI. Stop reading when the callback's `AbortSignal` is aborted. Do not persist a URI and expect the file to exist later.
+## Strict data and context
 
-Close/removal releases SDK-owned image data or references. It cannot delete copies already retained by host code or retract an upload already started by the host.
+`send` detects input automatically. Finite JSON (null, booleans, strings, finite numbers, arrays and string-keyed objects) is preserved exactly. JavaScript exact objects are plain data objects/dense arrays. Errors, cycles, dates, collections and custom native objects use bounded diagnostic normalization. Valid JSON that exceeds size/depth/node limits fails; it does not fall back to truncation. FormData/File/Blob and native RelayFormData take the multipart path, not diagnostic normalization.
 
-## 4. Device information and units
+Swift accepts Any? and typed JSONValue; nil/Optional.none maps to JSON null and Optional.some preserves JSON values. Kotlin Char/CharSequence (including StringBuilder/Android Editable) becomes exact text. Other JSON-compatible values include ordinary primitive numbers, maps/lists/native arrays and JSONObject/JSONArray with string keys. Native arrays, including ByteArray, become JSON arrays unless explicitly appended as attachments. Native objects are inspected only through safe selected/stored fields; private platform internals and ordinary getters are not read. Use explicit dictionaries/maps when exact field selection matters.
 
-Synchronous snapshots are taken at invocation, before SDK UI is added. The iOS network snapshot uses the existing short-lived probe. Form submission and retry reuse the opening's readings; a new explicit event invocation takes a new snapshot. Without a native window/Activity, window-specific values are omitted. The SDK adds no polling, speed tests, file scans, profiling, permission requests or dependencies for diagnostics.
+`setContext` replaces stored context. `clearContext` empties it. Per-send context replaces stored context for that send, rather than merging. Data and context are snapshotted at the call; later edits do not change in-flight values. Rejected context does not replace valid stored context. Exact data and context are not redacted; normalized diagnostics use the rules below.
 
-All additional diagnostic fields below are optional. Unsupported APIs, unavailable services, invalid values and failed optional reads omit the affected fields. A reported `false` or meaningful zero is different from a missing reading. OS/browser hints do not establish identity, actual CPU load or endpoint reachability.
+| Limit | Maximum |
+| --- | --- |
+| Strict data | 64 KiB encoded JSON |
+| Context | 64 KiB encoded JSON object |
+| Strict nesting / values | 32 levels / 10,000 values |
+| Diagnostic envelope | 32 KiB |
+| Final JSON | 128 KiB |
+| Configuration/receipt response | 64 KiB |
+| PNG | 8 MiB |
+| Active sends per client | 4 |
+| Caller multipart parts | 1,000 |
+| Multipart field names/text values | 64 KiB |
+| Field name / filename / MIME | 128 / 255 / 127 UTF-8 bytes |
+
+Individual limits do not override the final JSON limit. For example, two near-64 KiB values can exceed 128 KiB after metadata is added. Numbers use platform floating-point precision; use strings for exact decimals and identifiers.
+
+## Multipart fields and files
+
+Browser/RN FormData and native RelayFormData preserve original field order, repeated names and binary files. Text parts remain strings; choose JSON when values must retain numeric/boolean types. A top-level browser File/Blob becomes a multipart `file` part; File keeps its name and a Blob uses `blob`. Empty file parts are preserved and count toward limits, including an unselected browser file input's empty part. If the app wants to omit these empty parts, remove them before calling send. Do not place file bytes in JSON/base64. Binary values nested inside a diagnostic object are summaries, not uploaded attachments.
+
+SDK final submission uses `Content-Type: multipart/form-data` with a transport-generated boundary and `X-Relay-Key`. Original parts are followed by one reserved text part named `_relay_metadata`. Its value is the schema-version-2 JSON envelope with `kind: "data"` and **no `data` member**. It contains identity, diagnostics, context and optional screenshot descriptor/uploadId. The service reads text/file content from the actual multipart parts. Never manually set the multipart Content-Type without its boundary.
+
+The SDK rejects caller fields beginning `_relay_`. An enhanced HTML form must remove its hidden `_relay_key` before passing FormData to the SDK. Plain HTML instead uses that field to authenticate scope. Treat filenames as metadata, not storage paths. Field names are limited to 128 UTF-8 bytes, filenames to 255 and MIME types to 127; CR, LF and NUL are invalid. Native multipart text, names and local paths must be valid Unicode; malformed text returns invalid-data instead of changing during encoding. JSON preserves escaped code units. The SDK does not open a file picker.
+
+React Native 0.86 transport URL-encodes the entire filename, including percent signs. When `sdk.platform` is `react-native`, the service must decode a filename once; preserve browser, plain-HTML and standalone native filenames without this decoding. RN field names reject control characters, quotes and backslashes because its installed transport does not escape them; the installed RN transport handles the upload.
+
+Keep host-owned files readable and unchanged until the send finishes or is canceled. Retrying also requires the original files to remain available. SDK cleanup does not delete caller-owned files. Browser File/Blob data is immutable; form entries are snapshotted before network work. Screenshot capture is separate and still uses its own ticket/upload flow before multipart finalization.
+
+The service sets `uploadLimits` and enforces actual count/per-file/total sizes plus its raw request limit. SDK structural guards (1,000 caller parts and 64 KiB field names/text values) protect device/transport resources; they are separate from backend file allowances. Raising an allowance does not raise an API gateway/Lambda request budget. Larger attachments may require a direct-upload protocol and backend design; do not silently truncate or normalize file bytes.
+
+## Diagnostics and arbitrary objects
+
+`send` automatically recognizes errors and other non-JSON diagnostic objects. No option or converter is required. The JSON wire envelope then has `kind: "diagnostic"` and data shaped as:
+
+```json
+{
+  "type": "object",
+  "value": { "screen": "Checkout", "self": { "$ref": "#" } },
+  "truncated": false
+}
+```
+
+Repeated/circular identities become `$ref` paths rooted at `#`; path segments escape `~` as `~0` and `/` as `~1`. Special values use `$type` markers, for example date, number, bytes, redacted, accessor and unavailable. Collections use arrays where needed. Treat markers as diagnostic data, never executable values.
+
+| Platform | Available input details |
+| --- | --- |
+| Web / React Native | Own enumerable string-keyed data, arrays, dates, maps/sets, bigint and binary length. Errors include available name/message/stack/cause/code, aggregate errors and own data. |
+| Kotlin | Scalars, collections, JSON values, dates, enums, app-defined stored fields (including private) and public inherited fields. Throwable includes type/message, up to 50 frames, cause and suppressed exceptions. Getters/private platform internals are skipped; static/transient/synthetic/delegate fields are omitted. R8 may rename/strip fields; use maps for stable names. |
+| Swift | Scalars, collections, dictionaries and stored fields. NSError includes domain/code/description/userInfo/underlying errors. No original throw-site stack is available. Computed properties/custom mirrors are skipped; use a dictionary for precise fields. |
+
+Limits: 8 levels, 500 nodes, 50 entries per container, 8 KiB strings, 32 KiB envelope and a soft 25 ms inspection budget. `truncated` indicates omitted/bounded data. Binary bytes are not embedded.
+
+Common credential keys are redacted. Secrets inside strings, stacks, screenshots or unrecognized fields are not detected. Normalizers avoid ordinary getters and custom serialization where possible, but proxies, iterators, error formatters and native implementations can still execute host code. Such work cannot always be interrupted. Prefer small selected objects; keep application error recovery separate from failure to send a diagnostic.
+
+## Screenshots and upload
+
+Capture is enabled only if backend, client and per-send settings permit it. A global/backend prohibition cannot be overridden by an individual send. Capture follows successful configuration, has a five-second waiting budget and is best effort. Missing host, protected content, capture failure or deadline permits data-only submission. Late capture results are discarded.
+
+Native capture requires the explicitly supplied UIWindow/Activity; React Native selects its active host internally. Native images are not redacted. Android honors FLAG_SECURE, uses PixelCopy on API 26+, and ordinary View rendering on API 24–25. Hardware surfaces can be missing. UIKit/browser drawing cannot guarantee CPU preemption when canceled.
+
+Web lazily loads its DOM renderer. It excludes password fields, `data-relay-private`, configured private selectors and all iframe content, including exclusions found in open shadow roots. Private slots omit their owning shadow component. It does not change the live page or request screen sharing. CSS/cross-origin/video/canvas limitations remain; existing page assets may be fetched during rendering.
+
+For a PNG, first request a ticket:
+
+```http
+POST /v1/sdk/teams/{teamId}/relays/{relayId}/uploads
+Content-Type: application/json
+X-Relay-Key: your-publishable-key
+```
+
+```json
+{
+  "submissionId": "019a0000-0000-7000-8000-000000000001",
+  "screenshot": { "mimeType": "image/png", "width": 390, "height": 844, "byteSize": 100000 }
+}
+```
+
+Return either `{ "receipt": { ... } }` for already accepted work, or a ticket:
+
+```json
+{
+  "uploadId": "issued-upload-id",
+  "url": "https://your-private-upload-host.example.com/",
+  "fields": { "key": "issued-object-key", "policy": "issued-policy" },
+  "expiresAt": "2026-11-30T10:02:00.000Z"
+}
+```
+
+The SDK sends ticket fields plus a binary PNG `file` in multipart form data to `url`, without `X-Relay-Key`. It then finalizes at the relay URL using JSON or multipart metadata with the PNG descriptor and `uploadId`. No base64, arbitrary screenshot URL or caller bucket is accepted as report metadata. Temporary RN files stay internal until upload/finalization completes or cancellation cleans them up.
+
+Upload failure fails the send; it does not silently remove a selected capture. An oversized image returns `screenshot-too-large`. The host can offer an explicit retry with capture disabled and the same submission ID. The app owns file selection, previews and retry input; the SDK keeps no persistent queue.
+
+## Retry, cancellation and server responsibilities
+
+The host owns retry input. Retries use the same client/relay; replacing a client or switching destinations must clear retry state. Let the SDK create a new UUID for new work; reuse the error's submission ID only for a retry of that occurrence. A retry fetches settings again and snapshots current diagnostics/capture. The first server-accepted payload must remain immutable.
+
+The service must atomically deduplicate `(teamId, submissionId)`, return the original receipt for repeated acceptance and reject ID reuse under another relay. A canceled/timed-out request might already be accepted. Client cancellation cannot retract it. `destroy` cancels owned work and prevents future sends; a fifth active send fails as busy. There is no automatic retry or offline queue.
+
+Client error codes are `invalid-data`, `invalid-options`, `configuration`, `disabled`, `busy`, `cancelled`, `destroyed`, `delivery` and `screenshot-too-large`. Show useful feedback in your UI. A receipt is the acceptance signal; the original application error and a reporting error are separate concerns.
+
+Production needs tenant-scoped authorization, key validation/revocation, rate/storage limits, upload tickets bound to the submission, PNG verification, private storage and cleanup. Recheck settings/key validity during acceptance. A publishable key cannot prevent forged/spam requests. These protections belong in the service; the local fixture is not production infrastructure.
+
+## Plain HTML submission
+
+The plain-HTML service contract accepts `application/x-www-form-urlencoded` or `multipart/form-data` with files at the same relay POST URL. The reserved `_relay_key` field supplies the publishable key and is removed from submitted data. Other `_relay_` names are reserved. Ordinary repeated text names remain repeatable values; text stays strings and file parts stay binary. The service must enforce its attachment policy for HTML too.
+
+No JavaScript, SDK installation or script tag is needed. A deployed compatible service must implement this route; this repository does not deploy the production backend. There is no SDK envelope, device diagnostic collection or screenshot; the service wraps accepted fields as a data submission and generates its ID. Return the same JSON receipt/error format, not redirects or hosted success pages. The browser displays JSON after native navigation. Without a caller-supplied SDK submission ID, resubmitting a native HTML form is a new occurrence.
+
+## Device information and units
+
+Diagnostics are copied for each send. The iOS network snapshot uses a short-lived probe. A manual retry takes fresh readings. Without a native window/Activity, window-specific values are omitted. The SDK adds no polling, speed tests, file scans, profiling, permission requests or dependencies for diagnostics.
+
+All device fields below are optional. Unsupported APIs, unavailable services, invalid values and failed optional reads omit the affected fields. A reported `false` or meaningful zero is different from a missing reading. OS/browser hints do not establish identity, actual CPU load or endpoint reachability.
 
 | Key | Native | Web |
 | --- | --- | --- |
@@ -100,7 +237,7 @@ All additional diagnostic fields below are optional. Unsupported APIs, unavailab
 
 `viewport` contains `width`, `height`, `scale` and `orientation` (`portrait` or `landscape`). Width and height are **points on iOS**, **dp on Android** and **CSS pixels on web**. Scale is screen density or the browser's device pixel ratio.
 
-The native SDKs also include these inexpensive snapshots. React Native inherits the same fields for its underlying OS; it adds no second collector.
+Native SDKs also collect these readings. React Native inherits the same fields for its underlying OS; it adds no second collector.
 
 | Key | Available on | Meaning and unit |
 | --- | --- | --- |
@@ -161,154 +298,4 @@ Screenshot width and height are **PNG pixels**. They are not guaranteed to equal
 
 The SDK omits disk space, device uptime/boot time, keyboard inventories, permission inventories, assistive-technology inventories, user-assigned device names, persistent identifiers, location, timezone, Wi-Fi names, IP addresses, clipboard, intercepted requests and logs. Web also omits battery, physical network type, full page URL and site-storage usage. No combined device fingerprint is created. A host may add identifying values through context, but must decide how to handle and disclose that data.
 
-The existing iOS privacy manifest and Android permissions are unchanged. These additions need no new runtime permission, entitlement or required-reason API declaration. This is not an app-review exemption: host privacy disclosures must still accurately describe collected report data. A service with a strict device-field allowlist must accept the documented optional fields before clients using these additions submit to it.
-
-## 5. Context rules
-
-Context is copied for each opening. Later mutations to a caller-owned object or configured context do not change an open draft. A per-opening context replaces the configured context completely; there is no merge. Repeated `open` calls while a draft is active do not apply new options.
-
-Use finite JSON values: strings, ordinary numbers, booleans, null, arrays/lists and objects/maps with string keys. Do not pass functions, dates as native objects, undefined values or circular structures. Convert a date to a string first.
-
-| SDK | Additional rules |
-| --- | --- |
-| Swift | Uses typed `JSONValue` values and checks them with `JSONEncoder`; non-finite numbers fail validation. No matching explicit 32-level/64 KiB cap is defined by this SDK. |
-| Kotlin | Objects use string-keyed maps; arrays use lists. Numbers must be `Byte`, `Short`, `Int`, `Long`, `Float` or `Double`, and finite. Custom number classes are rejected. Nesting beyond 32 levels is rejected. |
-| React Native | Plain JSON objects/arrays only. Nesting beyond 20 levels and serialized UTF-8 context beyond 64 KiB are rejected. |
-| Web | Plain JSON objects/arrays only. Nesting beyond 32 levels is rejected. There is no matching 64 KiB cap in the current implementation. |
-
-Changing or clearing context affects future openings only. On logout or account change, close an open draft before clearing user-related context; otherwise that draft still contains the earlier snapshot.
-
-## 6. Opening and capture
-
-1. Configure one client with built-in delivery or a custom submission handler.
-2. Call `invoke(data)`. It snapshots supplied data/context and waits for initial backend settings. Local mode uses the fixed form without a configuration request.
-3. For `form`, capture before showing SDK UI, attach data to the draft and return a presentation result. The user must still enter text and press Submit.
-4. For `event`, capture only when the backend permits it, submit without UI and return only after the handler/service accepts the report.
-5. Capture failure permits a report without an image. Only one invocation may run per client. An existing form returns `alreadyOpen` and keeps its original data.
-
-Results are `presented`, `alreadyOpen` or `submitted`; only `submitted` includes a report ID and confirms acceptance. `open()` remains a form-only convenience and rejects/unavailable-results for event triggers. Swift/Kotlin `open` needs configuration loaded first; asynchronous `invoke` waits for it. Native event calls may omit a presenter/Activity and then omit their screenshot. Web invocation still needs a browser document; imports remain safe during server rendering.
-
-Capture has a five-second waiting budget. Synchronous UIKit drawing cannot be interrupted mid-call; iOS discards results completed after the deadline. Browser DOM rendering also has no true CPU cancellation. Late results are ignored and owned resources are released when work can finish.
-
-Swift form opening returns when presentation starts; it is not an animation-completion or submission receipt. Other SDKs use their documented callback/Promise presentation results. Native forms need a valid foreground host; React Native iOS form presentation currently requires one foreground key window. An unavailable form host produces an error/result instead of silently choosing another app window.
-
-Connected capture follows backend settings. Host/global disabling also wins over per-opening options, discards pending image results and removes the active image. Enabling at the host cannot override the backend or restore a discarded image. Only backend-free local mode defaults to capture enabled.
-
-Capture is app-only and best effort. Android honors `FLAG_SECURE`, including a secure flag added before asynchronous capture delivery. On API 26+, Android uses `PixelCopy`; API 24–25 draws normal Views and may miss separate hardware surfaces. Native SDKs do not automatically mask personal information.
-
-Web reconstructs the visible viewport and never requests screen sharing. Before cloning, it excludes passwords, `data-feedback-private` elements, configured private selectors and SDK UI, including inside open shadow roots. A private slot excludes its owning shadow component. All iframe content is omitted. Exclusion can affect the image layout but does not modify the live page. Unsupported CSS and cross-origin/video/canvas content can be missing or inaccurate; rendering may fetch the page's existing assets.
-
-## 7. Submission, retry and cancellation
-
-For custom-handler delivery, completion works as follows:
-
-| SDK | Success | Failure | Cancellation signal |
-| --- | --- | --- | --- |
-| Swift | Return from `async throws` handler | Throw an error | Task cancellation |
-| Kotlin | `completion.success()` | `completion.failure(message)` | `completion.onCancel { ... }` |
-| React Native / web | Resolve/return from an `async` handler | Throw/reject | Second argument's `AbortSignal` |
-
-JavaScript handlers must return a Promise. A handler may ignore the second argument for an immediate local example, but real pending work must observe it to stop cooperatively. Do not report success before the delivery operation has completed. HTTP helpers can return a response for a failed status; check that status too.
-
-While submitting, the SDK disables editing, Submit and Remove screenshot. Close remains available. Blank text and repeated Submit actions do not start another attempt. There is no arbitrary custom-handler timeout. Built-in delivery has configurable network timeouts and follows the same draft and cancellation rules.
-
-- Success dismisses the form and releases the draft.
-- Failure preserves text, the remaining screenshot and the report ID, and allows retry.
-- Close discards the draft and signals cancellation. Late/duplicate results cannot change a closed or newer form.
-
-A retry may use edited text or omit a removed image while retaining the draft's ID and opening data. A delivery service should deduplicate successfully accepted reports and define how it handles changed bytes for an already-accepted ID. A failed attempt must not be confused with successful acceptance.
-
-For events, `invoke` awaits the same submission handler/transport without UI. On delivery failure, `FeedbackInvocationError` (Kotlin `FeedbackInvocationException`) exposes `reportID`/`reportId`. Pass it back in invocation options for an explicit retry; preserve your original input if needed. The client does not retain a failed event draft or retry automatically. Validation, disabled-trigger and cancellation errors are separate from delivery failures. An explicit retry creates a new snapshot/time, so the service must return the first immutable accepted receipt for a reused report ID.
-
-Drafts are in memory only. Form uploads start after Submit; event uploads start during explicit `invoke`. There is no background queue or recovery after process death. Close cancels the current form or event cooperatively. Cancellation cannot retract a request already accepted by a server.
-
-## 8. Triggers and client cleanup
-
-Automatic shake/shortcut is enabled only for a `form` trigger after valid backend configuration permits it. Local mode defaults to automatic triggers disabled. These gestures run only in the foreground, have a two-second cooldown and are suppressed while a draft or event invocation is active. They never send events automatically.
-
-- iOS shake needs explicit UIKit motion-event forwarding. The helpers do not swizzle methods, replace windows at runtime or take first-responder ownership.
-- Android registers its accelerometer listener only for a foreground host, and stops it during feedback, backgrounding or destruction.
-- Web shortcuts need an explicit key combination. They ignore editable controls, repeated keys and text composition, and only operate in the focused, visible document. Reserved browser/OS shortcuts may not reach the SDK.
-
-`close()` discards the current draft or cancels an event but leaves the client available. Swift/Kotlin/web `destroy()` permanently ends that client instance; create another before reuse. React Native `shutdown()` releases its client/listeners and allows a later awaited `initialize()`. Native bridge invalidation during a React Native runtime reload releases that bridge's pending work.
-
-## 9. React Native bridge and package layout
-
-The `FeedbackSDK` native module uses React Native's **New Architecture**. **Codegen** is React Native's build tool for generating bindings from the TypeScript native-module specification. These are build requirements, not extra UI libraries.
-
-The bridge exchanges typed events containing report JSON and an optional file URI. Each submission, including a UI-free event, creates a fresh attempt ID; JavaScript runs the handler and acknowledges success/failure. A report ID identifies the report across retries; an attempt ID identifies one pending callback. Cancellation invalidates that attempt. Stale acknowledgements are ignored, and listeners are installed before initialization/triggers. JavaScript normalizes input before crossing the bridge; native code reuses that JSON snapshot.
-
-Swift and Kotlin source in `sdk/ios` and `sdk/android` is the source of truth. Packing React Native copies the required native source, resources and manifest into its generated `native/` directory. A packed package works without sibling repository folders. Do not edit generated copies or install another standalone copy of the same native core alongside the React Native package.
-
-Web is an ESM package: it uses JavaScript `import`/`export` and ships TypeScript declarations. It has its own independent UI and capture implementation. Development fixtures and build dependencies are excluded from shipped SDK runtime artifacts.
-
-## 10. Backend runtime configuration
-
-Built-in delivery automatically uses its service values for configuration. With a custom callback, the optional `remoteConfiguration` uses the same service fields. Do not also supply `delivery`. Without either service option, the SDK runs in explicit local mode.
-
-```http
-GET /v1/sdk/projects/{projectId}/triggers/{triggerId}
-X-Feedback-Key: your-publishable-project-key
-```
-
-Return HTTP 200 with `Content-Type: application/json`, `Cache-Control: no-store` and JSON:
-
-```json
-{
-  "schemaVersion": 1,
-  "type": "form",
-  "enabled": true,
-  "screenshotEnabled": true,
-  "shakeEnabled": true,
-  "shortcut": { "key": "h", "meta": true, "alt": true }
-}
-```
-
-- `schemaVersion` must be 1 and `type` must be `form` or `event`. The three booleans are required, actual JSON booleans; responses are limited to 16 KiB. Missing, invalid or unsupported settings do not enable a fresh client.
-- `enabled` gates all invocations. Refreshing to false or changing `type` cancels active work.
-- `screenshotEnabled` permits capture for this trigger, including error/event submission. The host's global/per-invocation privacy restriction and Android protected-content restrictions still win. Refreshing to false removes the active image; refreshing to true never recaptures an existing draft.
-- `shakeEnabled` applies only to native form triggers. Existing UIKit motion forwarding remains necessary. Connected `setShakeEnabled(false)` suppresses shake locally; true only restores the backend choice. Local initializer shake preferences cannot enable a backend-disabled trigger.
-- `shortcut` applies to web. Omit it or return null to disable it. Otherwise supply a nonblank `key` and at least one of `meta`, `ctrl` or `alt`; modifiers are booleans. `shift` is optional. Native clients ignore this web-only field. Connected web clients reject manual `setShortcut` changes.
-- `event` ignores both shake and shortcut settings. Unknown additional properties are ignored. This response does not define dynamic fields; `form` still renders the fixed text area and optional screenshot.
-
-Initialization starts a fetch automatically. `invoke` waits for initial settings. Swift/Kotlin `open` is unavailable while loading; use `refreshConfiguration` before that form-only method. React Native `initialize` awaits native configuration, and web `open` awaits the initial request. Refresh calls share an in-flight request. Fetches use existing transport timeouts and reject redirects. No account token is added; web omits browser credentials and the Swift session disables cookies/credential storage.
-
-Valid settings stay in memory until explicit refresh, destruction or process termination. There is no polling, disk cache or push connection. A failed refresh preserves the previous valid settings. An initial failure can be retried through refresh, or reinitialization after a rejected React Native initialization. Closing while web initialization is pending cannot cause late presentation; destruction/runtime invalidation cancels owned configuration requests and rejects stale results.
-
-The service validates the project/trigger/key and returns only publishable settings. The key identifies submission scope, not app authenticity. Browsers need CORS for GET, POST, OPTIONS, `Content-Type` and `X-Feedback-Key`. Initialization/GET never uploads report data. Submission starts after form Submit or explicit event invocation.
-
-### Submission at the same URL
-
-POST report metadata to the **exact GET URL**, with `Content-Type: application/json` and `X-Feedback-Key`. There is no `/configuration` or `/events` suffix. A report without an image needs one POST. For an image, first POST `{ reportId, screenshot: { mimeType, width, height, byteSize } }` to that URL's `/uploads` child. The service returns either `{ alreadyAccepted: true, receipt }` or `{ uploadId, url, fields, expiresAt }`. The SDK uploads a multipart PNG to the returned `url` using `fields`, without the API key, then POSTs report metadata plus `uploadId` to the trigger URL. Never put binary bytes or a temporary URI in metadata JSON.
-
-Acceptance returns `{ receipt: { eventId, reportId, receivedAt } }` with the matching report ID. The service must validate trigger ownership/type, deduplicate project/report IDs and reject reuse under another trigger. Publishable keys cannot prevent fabricated requests; server authorization, quotas and upload validation remain essential.
-
-This replaces the earlier `formId` routes. Update configuration and submission together; no compatibility alias is included in this unpublished SDK.
-
-## 11. Supplied data and errors
-
-Call `invoke(data)` with a string, error or another value. The SDK snapshots only that supplied value, not app memory or global state. The report adds:
-
-```json
-{
-  "data": {
-    "type": "object",
-    "value": { "message": "Checkout failed", "self": { "$ref": "#" } },
-    "truncated": false
-  }
-}
-```
-
-`type` describes the input (`string`, `error`, `object`, etc.). `value` is safe JSON. Repeated/circular object identities become `$ref` paths into `value`, starting at `#`; path segments escape `~` as `~0` and `/` as `~1`. Special values use `$type` objects, such as `date`, `number`, `bytes`, `redacted`, `accessor` or `unavailable`. Sets and non-string-key maps use `values` arrays. These markers are diagnostic data; do not evaluate or automatically reconstruct them as live objects.
-
-| Platform | What can be preserved |
-| --- | --- |
-| Web / React Native | Own enumerable properties with string keys, arrays, native maps/sets/dates, special numbers, bigint and binary byte length. Errors add name, message, available stack, cause, aggregate errors, code and own extra data. |
-| Kotlin | Scalars, maps, iterables, arrays, JSONObject/JSONArray, dates, enums and public instance fields. Throwable adds type, message, up to 50 stack frames, cause and suppressed exceptions. Private fields and Kotlin property getters are not inspected; pass a map for chosen details. |
-| Swift | Scalars, Swift arrays/sets/dictionaries and stored fields exposed by standard reflection. NSError adds type, domain, code, description and userInfo (including underlying errors). Arbitrary Objective-C collections and custom mirrors receive a type summary. Swift errors do not carry an original throw-site stack automatically. |
-
-Binary values add their byte length, not contents. Functions and unsupported/unreadable objects receive summaries. Ordinary property getters, `toJSON`, custom `toString` and custom Swift mirrors are not invoked. Reading an error's native stack/description or a supplied custom iterator can still execute host/runtime code; proxies and native error implementations cannot be made side-effect-free by the SDK. Prefer a small map/plain object when you need exact control.
-
-Traversal stops at 8 nested levels, 500 visited nodes or 50 entries per container, with strings limited to 8 KiB of UTF-8. It checks a best-effort 25 ms traversal budget and caps the encoded envelope at 32 KiB. A single host getter, iterator, error formatter or synchronous runtime operation cannot be preempted. Oversized/omitted content sets `truncated: true`; summaries and reference/redaction markers alone do not indicate size truncation. The snapshot is intentionally incomplete rather than an unbounded serializer.
-
-Common password, secret, token, authorization, cookie and API/private-key field names are redacted. This does not discover secrets inside messages, stacks, screenshots or arbitrary strings. Pass only data appropriate to send, and configure event screenshots explicitly in the backend; event submission has no preview or user Submit step. Context remains a separate strict-JSON field and does not use this normalizer.
+Keep the iOS privacy manifest and Android normal networking permissions. Diagnostic snapshots need no runtime permission prompt, additional entitlement or required-reason API declaration. Host privacy disclosures must describe the data actually sent. A service that validates device keys must allow these optional fields.

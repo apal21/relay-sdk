@@ -4,7 +4,7 @@ plugins {
 }
 
 android {
-    namespace = "dev.feedback.sdk"
+    namespace = "app.feedbackrelay.sdk"
     compileSdk = 36
     defaultConfig {
         minSdk = 24

@@ -1,123 +1,71 @@
-# Swift UIKit test app
+# Native iOS test app
 
-This small app lets you try the native iOS feedback SDK without a backend, account, or project key. It links the real local package at `../../sdk/ios`; no SDK source is copied into the app.
+A small UIKit host for the local Swift package. The app owns its JSON/error controls and status; Relay displays no UI. Requires macOS, Xcode and an iOS 15+ simulator runtime. No npm or CocoaPods step is needed. Use synthetic data and start the [local endpoint](../server/README.md) first.
 
-## Requirements
+## 1. Run with Xcode
 
-- A Mac with Xcode and Swift 5.9 or later.
-- An installed iOS Simulator runtime, or a physical iPhone/iPad with signing configured.
-- This repository checkout, including `sdk/ios` and `test-apps/ios`.
-
-The app and native SDK target iOS 15 or later. The React Native/Expo test app is [a separate project](../expo/README.md) with different native requirements. Use the [SDK guide](../../sdk/ios/README.md) when you are ready to integrate into your own app.
-
-## 1. Setup
-
-1. In Terminal, go to this repository's root, then run:
-
-   ```sh
-   cd test-apps/ios
-   open FeedbackSwiftTest.xcodeproj
-   ```
-
-2. Wait for Xcode to resolve **FeedbackSDK** from `../../sdk/ios`. The product is already linked to the **FeedbackSwiftTest** app target. No package URL, CocoaPods, npm, or server configuration is needed.
-3. Select the shared **FeedbackSwiftTest** scheme in Xcode's toolbar.
-4. Select an installed iPhone simulator as the run destination. If none appears, install an iOS runtime using Xcode settings. For a physical device, choose a signing team under the app target's **Signing & Capabilities** first.
-
-## 2. Run
-
-### From Xcode
-
-Choose **Product → Run** (⌘R). Xcode 27 opens simulated devices in [Device Hub](https://developer.apple.com/documentation/xcode/device-hub); older Xcode versions open Simulator. The app should show **Feedback SDK · Swift** and **Ready**.
-
-### From Terminal
-
-Run these commands from `test-apps/ios`, using the same Terminal session so the build-path variable stays available. This builds without booting a device and keeps generated files outside the repository:
+From the repository root:
 
 ```sh
-FEEDBACK_IOS_BUILD="${TMPDIR:-/tmp}/cmdh-swift-test-build"
-xcodebuild -project FeedbackSwiftTest.xcodeproj \
-  -scheme FeedbackSwiftTest -configuration Debug \
-  -destination 'generic/platform=iOS Simulator' \
-  -derivedDataPath "$FEEDBACK_IOS_BUILD" \
-  CODE_SIGNING_ALLOWED=NO build
+open test-apps/ios/RelaySwiftTest.xcodeproj
 ```
 
-The resulting app is at `$FEEDBACK_IOS_BUILD/Build/Products/Debug-iphonesimulator/FeedbackSwiftTest.app`. This path is for the simulator build; it cannot be installed on a physical device.
+Select the **RelaySwiftTest** scheme and an installed iOS simulator, then Run. The project resolves `../../sdk/ios` and links **RelaySDK** automatically. Install a runtime through Xcode Settings if no destination exists. Physical devices require their own signing/network setup.
 
-List available simulators:
+## 2. Run from Terminal
+
+From this app folder:
 
 ```sh
+cd "/path/to/relay-sdk/test-apps/ios"
 xcrun simctl list devices available
+RELAY_IOS_SIM='YOUR-INSTALLED-SIMULATOR-UUID'
+RELAY_IOS_BUILD="${TMPDIR:-/tmp}/relay-swift-test-build"
+xcodebuild -project RelaySwiftTest.xcodeproj -scheme RelaySwiftTest \
+  -destination "platform=iOS Simulator,id=$RELAY_IOS_SIM" \
+  -derivedDataPath "$RELAY_IOS_BUILD" -jobs 2 CODE_SIGNING_ALLOWED=NO build
 ```
 
-Choose an **iOS simulator** from that output. Copy its UUID in parentheses into the variable below. Use a device installed on your Mac rather than a model name copied from someone else's instructions:
+Replace the UUID with one from the list and keep these variables in the same Terminal. If the chosen simulator is Shutdown, boot it:
 
 ```sh
-FEEDBACK_IOS_SIM='PASTE-YOUR-SIMULATOR-UUID-HERE'
+xcrun simctl boot "$RELAY_IOS_SIM"
 ```
 
-If the selected device says **Shutdown**, boot it:
+Skip boot if already Booted. Wait, install and launch:
 
 ```sh
-xcrun simctl boot "$FEEDBACK_IOS_SIM"
+xcrun simctl bootstatus "$RELAY_IOS_SIM" -b
+xcrun simctl install "$RELAY_IOS_SIM" \
+  "$RELAY_IOS_BUILD/Build/Products/Debug-iphonesimulator/RelaySwiftTest.app"
+xcrun simctl launch "$RELAY_IOS_SIM" dev.relay.test.swift
 ```
 
-Skip that command if it is already **Booted**. Open the device UI using the command for your Xcode version:
+Open Xcode's Device Hub (Xcode 27) or Simulator to see the device. Keep Android shut down while using it.
+
+## 3. Test sends
+
+The app defaults to `http://localhost:8787`, team `local-team` and key `pk_local_test`. Connect creates a client bound to the selected relay without a network request. Switching relay replaces it and clears old retries. Send JSON to `contact`; Error/circular-object controls use the same `send(data:)` call. Screenshot and sample-context switches affect sends, and accepted metadata is available at [/_test/submissions](http://localhost:8787/_test/submissions).
+
+Send the multipart sample and inspect its attachment size/hash. Use `small-files` and `uploads-disabled` for file policy, then `no-screenshot`, `disabled`, `invalid-config`, `fail-once`, `wait` and `upload-fail`. Retry retains original data/destination/ID; the screenshot switch allows an explicit retry without an image. Cancel stops the running Task. Destroy permanently retires that client; Connect replaces it.
+
+All form fields on this screen belong to the app. Relay does not add a modal, image preview or motion forwarding. NSError diagnostics have no original throw-site stack. Follow [TESTING.md](../TESTING.md) for expected results.
+
+## 4. Run UI checks
+
+With the local endpoint running, from this folder and with the variables above:
 
 ```sh
-# Xcode 27:
-open "$(xcode-select -p)/../Applications/DeviceHub.app"
+xcodebuild -project RelaySwiftTest.xcodeproj -scheme RelaySwiftTest \
+  -destination "platform=iOS Simulator,id=$RELAY_IOS_SIM" \
+  -derivedDataPath "$RELAY_IOS_BUILD" -jobs 2 \
+  -parallel-testing-enabled NO CODE_SIGN_IDENTITY=- test
 ```
 
-```sh
-# Older Xcode:
-open -a Simulator
-```
+These checks use the app-owned controls for JSON/image acceptance, errors/cycles, backend/host restrictions, malformed/disabled configuration, retry, upload failure and cancellation/destruction. See [verification](../../sdk/VALIDATION.md).
 
-Wait for that device to finish booting, then install and launch:
+## Update and troubleshoot
 
-```sh
-xcrun simctl bootstatus "$FEEDBACK_IOS_SIM" -b
-xcrun simctl install "$FEEDBACK_IOS_SIM" \
-  "$FEEDBACK_IOS_BUILD/Build/Products/Debug-iphonesimulator/FeedbackSwiftTest.app"
-xcrun simctl launch "$FEEDBACK_IOS_SIM" com.cmdh.feedback.test.swift
-```
+Edit [App.swift](App.swift) for host changes and `../../sdk/ios` for SDK changes, then rebuild/reinstall. Do not copy SDK sources into the app.
 
-## 3. Try the feedback flows
-
-1. Leave **Success** selected and tap **Open feedback**. The form should show a text area, a screenshot preview, Submit, and Close. Enter text and Submit. The sheet closes and the app shows the attempted report's JSON.
-2. Open again and remove the screenshot before submitting. The JSON should have no `screenshot`. Turn **Capture screenshot** off and repeat to test capture being disabled before opening.
-3. Select **Fail first**, open feedback, enter text, and Submit. The local callback rejects the first attempt so the SDK shows an error and keeps the form. Retry succeeds with the same report ID. A fresh draft gets a new ID and fails its own first attempt.
-4. Select **Wait for Close**, open, enter text, and Submit. The callback stays pending indefinitely; there is no timer that turns it into success. Tap Close in the SDK form. The app should report cancellation, and you can open a new draft.
-5. Enable **Open on shake**. In Xcode 27 Device Hub choose **Controls → Shake**; in older Simulator choose **Device → Shake Gesture**, or shake a physical device. See [Apple's Device Hub controls](https://developer.apple.com/documentation/xcode/interacting-with-your-app-in-device-hub). Shake starts disabled and is independent from screenshot capture.
-
-**Last submitted report** is a scrollable JSON view updated whenever the callback receives a submission attempt, including failed attempts. It contains message, stable report ID, invocation context, and device diagnostics. A screenshot is represented by MIME type, dimensions and byte size; PNG bytes are not displayed or uploaded by this local handler. Blank text cannot be submitted.
-
-For the new diagnostics, inspect `memoryTotalBytes`, `memoryAvailableAppBytes`, `lowPowerMode`, `thermalState`, appearance/text-size settings and display/inset values. App memory headroom is not free device RAM; simulator values can describe the Mac host. Change system appearance or text size, return to the test app and open a new report to take another snapshot. No disk-space or permission-status collection is added. See the [field reference](../../sdk/CONTRACT.md#4-device-information-and-units) for units and optional values.
-
-The chosen submission mode is copied into context when feedback opens. The app uses that snapshot even if its settings later change. Reports remain local and in memory; there is no history service or persistent queue.
-
-## 4. Update the app or SDK
-
-1. Edit [App.swift](App.swift) to change this test host. It contains the app/scene entry points, UI controls, local callback, cancellation handling, and explicit `FeedbackShakeWindow` integration.
-2. Edit the canonical sources under `../../sdk/ios` to change the SDK. The local package reference uses those files directly; no copying, version update, or registry publication is required.
-3. Build and run again in Xcode, or repeat the Terminal build, install, and launch steps above. An already-installed app does not update merely because source files changed.
-
-The controller retains one client. The scene constructs its shake-aware window explicitly, and destroying the owning scene shuts down that client and cancels pending submission work. There are no copied SDK files, extra assets, or test targets in this host.
-
-See [VALIDATION.md](../../sdk/VALIDATION.md) for recorded checks, known gaps, toolchain versions, and size measurements. They are not promises about every machine or host app.
-
-## 5. Troubleshoot
-
-| Problem | What to do |
-|---|---|
-| Xcode cannot find `FeedbackSDK` | Keep the repository layout intact. The project must resolve `../../sdk/ios/Package.swift`; open `FeedbackSwiftTest.xcodeproj`, not a different example. |
-| No simulator or runtime is available | Install an iOS runtime in Xcode settings, then select an available iOS device. Do not paste an assumed UUID or iPhone model. |
-| Terminal uses Command Line Tools rather than full Xcode | Check `xcode-select -p`. In Xcode settings, select the intended Xcode version under **Locations → Command Line Tools** and retry. |
-| `simctl boot` says the device is already booted | Skip boot and continue with `bootstatus`, install, and launch using the same UUID. |
-| Install cannot find the `.app` | The build must finish successfully. Reuse the same `FEEDBACK_IOS_BUILD` value and the `Debug-iphonesimulator` path, or run through Xcode. |
-| Device Hub does not open | Confirm the active Xcode version. Use the Device Hub command for Xcode 27 or `open -a Simulator` for older versions. |
-| Shake does nothing | Enable **Open on shake**, foreground the app, then use the shake menu. Wait for the current form to close before invoking another. |
-| Submit remains disabled or pending | Enter nonempty text. In Wait for Close mode, pending submission is deliberate; tap Close to cancel. |
-| Screenshot is absent | Check the capture switch and whether it was removed. A capture failure or size/deadline limit also falls back to text-only feedback. |
-| The simulator is slow or stuck launching | Start with one mobile simulator/emulator at a time, check that its home screen responds, then retry from Xcode. This is separate from the app's intentional Wait for Close mode. |
+If Xcode cannot resolve the package, preserve the repository layout. If build tools point to Command Line Tools, select full Xcode under Settings → Locations. If an app cannot contact localhost, start the endpoint and confirm its port. Physical phones do not use your computer's localhost.

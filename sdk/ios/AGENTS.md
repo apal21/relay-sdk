@@ -1,81 +1,50 @@
-# iOS FeedbackSDK: agent guide
+# iOS agent guide
 
-Use this guide to integrate the existing SDK into an iOS app. Read the app's own instructions and [README.md](README.md) first. Reuse its UI owner and navigation; do not build another feedback screen or transport.
+Read the host instructions and [README.md](README.md). Reuse its existing owner/window.
 
-## Install and initialize
+## Integrate
 
-1. Use Swift 5.9+ and iOS 15+. Add the local package containing `Package.swift` to the app target and link `FeedbackSDK`. It is not published to a registry.
-2. Import `FeedbackSDK`. Create and retain one `FeedbackClient` in an existing app/UI owner, not on each button tap. Client operations run on `@MainActor`.
-3. Choose exactly one submission mode. Production uses the service values below; replace every placeholder with supplied values. Do not invent an API, account or key.
+Link the complete local RelaySDK package on iOS 15+/Swift 5.9+, including PrivacyInfo.xcprivacy. Keep a main-actor `RelayClient`. Create `RelayConfiguration` with required teamID, relayID and publishableKey.
 
-```swift
-let service = try FeedbackDeliveryConfiguration(
-    baseURL: URL(string: "https://your-api.example.com")!,
-    projectID: "your-project-uuid",
-    triggerID: "your-trigger-uuid",
-    publishableKey: "your-publishable-project-key"
-)
-let client = FeedbackClient(delivery: service)
-```
+`send(data: Any?, from: UIWindow?, options:)` is async throws and returns RelayReceipt. The same-label JSONValue overload supports .object literals. nil becomes JSON null. Errors/cycles/stored objects normalize automatically. No presenter, diagnostic flag or converter is needed. Missing window omits image/window readings.
 
-For an explicitly local integration, use `FeedbackClient { report in ... }` with an `async throws` handler instead. To combine that handler with backend settings, supply `remoteConfiguration: service`; do not also use `delivery`. Callback-only local mode always uses the fixed form.
+## Errors, objects and retry
 
-## Invoke the configured trigger
-
-From an existing async action on the main actor:
+Inside the retained main-actor owner of relay:
 
 ```swift
-let result = try await client.invoke(["screen": "help"], from: presenter)
-```
-
-`presenter` must be a visible controller in a foreground window for a form. `invoke(error)` may omit it for an event; then there is no screenshot or window-specific diagnostic data. Catch errors in the host UI. `invoke` awaits initial configuration; `open(from:)` is form-only and needs `refreshConfiguration()` first.
-
-- `result.status == .presented` means the form opened, not that it was submitted. `.alreadyOpen` keeps the original draft/data. `.submitted` confirms event acceptance and includes `reportID`.
-- The form stays a text area, optional removable screenshot, Submit and Close. Do not add dynamic fields or automatic error/crash interception.
-- Pass strings, errors and objects directly to `invoke`; the SDK creates bounded JSON-safe `data`, including circular-reference markers. Swift errors expose NSError details, not an invented throw-site stack. Use a small dictionary for precise fields; Objective-C collections/custom mirrors may receive summaries.
-- Context is separate typed JSON: `setContext`, `clearContext`, or invocation options. Per-invocation context replaces the configured context. On logout, `close()` before `clearContext()`.
-
-## Backend configuration
-
-One client has one `triggerID`. Built-in delivery fetches settings with GET and submits with POST at the same URL:
-
-```text
-/v1/sdk/projects/{projectId}/triggers/{triggerId}
-```
-
-Both requests use `X-Feedback-Key`. A compatible GET response is:
-
-```json
-{
-  "schemaVersion": 1,
-  "type": "form",
-  "enabled": true,
-  "screenshotEnabled": true,
-  "shakeEnabled": false,
-  "shortcut": null
+import RelaySDK
+var failed: (input: Any?, submissionID: String)?
+func report(_ input: Any?, submissionID: String? = nil) async throws -> RelayReceipt {
+    failed = nil
+    do {
+        return try await relay.send(data: input, options: .init(submissionID: submissionID))
+    } catch let error as RelaySendError {
+        if let id = error.submissionID { failed = (input, id) }
+        throw error
+    }
 }
 ```
 
-`type: "form"` presents feedback; `type: "event"` submits without UI. The backend controls enabled state, screenshots and optional form shake. Do not replace `triggerID` with `formID` or add `/configuration` or `/events` suffixes. The SDK handles `/uploads`, binary upload and the matching acceptance receipt. Refresh explicitly for later settings; there is no polling or persistent cache. A publishable key identifies submission scope, not app authenticity; never embed server credentials.
+Pass caughtError directly and catch reporting failure separately from app recovery. NSError exposes domain/code/description/userInfo/underlying errors, not a throw-site stack. Use a dictionary for selected fields; computed properties/custom mirrors are skipped. Manual Retry copies/checks failed input/ID and calls report again. New occurrences omit the ID.
 
-## Privacy, cancellation and cleanup
+## Files, lifetime and changes
 
-- Host `setScreenshotEnabled(false)` or invocation `screenshotEnabled: false` can restrict capture; neither can override backend disabling. Native screenshots are not automatically redacted. Event screenshots have no preview or user Submit step.
-- Optional iOS shake needs explicit `motionEnded` forwarding through `FeedbackShakeWindow` or the existing responder. Preserve `super`; do not swizzle, replace a live window or take first-responder ownership. SwiftUI's `feedbackSheet` helper presents form triggers only; use the README for anchoring and shake setup.
-- A custom handler must finish its async work before returning; throw on failure and observe Task cancellation. Form failure retains the draft/ID. Event delivery failure exposes `FeedbackInvocationError.reportID`; an explicit retry can pass `.init(reportID: failure.reportID)` with the original input. There is no automatic retry or queue.
-- Images are `Data`; `metadataJSONData()` omits binary bytes. `close()` cancels current work and keeps the client reusable. `destroy()` permanently retires it; call that only when its owner is permanently removed.
-- Preserve `PrivacyInfo.xcprivacy`. Do not add permissions, identifiers, new diagnostic collection, libraries, assets or tracking. Keep host privacy disclosures accurate for supplied data and screenshots.
+RelayFormData append accepts text, Data or local file URLs. Append does not throw; send validates/reads files. Keep URLs readable/unchanged and any security-scoped grant active, or copy to host cache. Data/URL outside the builder is only diagnostic data. Never delete caller files. Bodies are assembled in memory; backend allowances must suit target devices.
 
-## Verify an integration or SDK change
+Cancel the send Task or destroy the client. Native captures are not masked. Keep window-specific capture and late-result cleanup; no swizzling, window replacement, first-responder ownership or motion handlers.
 
-Build the host app and check form presentation, image removal, failure/retry, Close during submission and the configured event path. Do not claim live delivery without testing a compatible service.
+Edit Sources/RelaySDK; RN stages these sources. Use the README's iOS simulator tests; macOS swift test does not check UIKit. Run one build/runtime at a time and report unavailable checks.
 
-For SDK source changes, work in `Sources/FeedbackSDK`; the client/models, delivery, payload and UIKit files are separate. Keep public behavior and README examples aligned. From this SDK checkout on a Mac, select an available simulator using `xcrun simctl list devices available`, replace `SIMULATOR_UDID`, then run:
+## Contract and safety rules
 
-```sh
-xcodebuild -project Examples/FeedbackExample/FeedbackExample.xcodeproj \
-  -scheme FeedbackExample -destination 'platform=iOS Simulator,id=SIMULATOR_UDID' \
-  -derivedDataPath /tmp/feedbacksdk-check CODE_SIGNING_ALLOWED=NO test
-```
+- Bind `teamId`/`relayId` at creation. Use one client per destination, at most four active sends per client. When replacing a client, clear its owner's saved retry state.
+- `send` preserves ordinary JSON. Errors, cycles and other non-JSON values get a size-limited diagnostic summary. Valid JSON over a byte/depth/node limit must fail, never silently truncate. No diagnostic flag, converter or extra send method.
+- GET current settings, then POST to `/v1/sdk/teams/{teamId}/relays/{relayId}` with `X-Relay-Key`. Use the actual body type: JSON envelope is `application/json`; form data is multipart with a generated boundary. Each file part has its own MIME type.
+- Preserve form order/repeats/binary. Reject caller `_relay_` names; append `_relay_metadata` JSON with `kind: data` and no `data` member. Captured screenshots use their separate `/uploads` flow.
+- Apply valid backend uploadLimits after GET, before file reads/capture/upload. Omitted limits on a valid enabled response use 10 files/3 MiB each/total; backend values may raise/lower them. Any zero disables file parts. Null/malformed limits or a failed/disabled GET never authorize fallback sends.
+- Keep the README's resource bounds: JSON/context 64 KiB each, metadata 128 KiB, diagnostics 32 KiB, multipart 1,000 caller parts/64 KiB names+text and screenshot 8 MiB/5-second capture budget. These are separate from file policy.
+- Context replaces rather than merges and is copied per send. Cancel old-user work before clearing identity context. Global/backend capture restrictions win over per-send enabling.
+- Only diagnostic summaries redact common credential keys. Exact JSON, context, fields/files and screenshots are not automatically redacted. Keep app error recovery separate from reporting failure.
 
-Run checks affected by the change; report unavailable device/tool checks. Documentation-only changes need link/example checks, not a full native rebuild. Keep licensing unchanged and do not publish unless requested.
+The app owns all UI and file selection. Add no UI, automatic error interception, polling, gestures, queue, permissions or runtime dependency. Preserve required resources/notices. Licensing stays UNLICENSED; do not publish unless requested.

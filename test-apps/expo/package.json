@@ -1,22 +1,30 @@
 {
-  "name": "feedback-expo-test",
+  "name": "relay-expo-test",
   "version": "1.0.0",
   "private": true,
   "main": "index.ts",
   "scripts": {
     "start": "expo start --dev-client --localhost --max-workers 2",
-    "prebuild": "expo prebuild --no-install",
+    "prebuild": "expo prebuild --clean --no-install",
     "android": "expo run:android",
     "ios": "expo run:ios",
     "typecheck": "tsc --noEmit",
-    "setup": "node ../prepare-sdk.mjs react-native"
+    "setup": "node ../prepare-sdk.mjs react-native",
+    "web": "expo start --web --localhost --max-workers 2",
+    "test:ios-ui": "node scripts/test-ios-ui.mjs",
+    "build:web": "expo export --platform web --max-workers 2",
+    "test:web": "node tests/web.test.mjs"
   },
   "dependencies": {
-    "@feedback-sdk/react-native": "file:../../sdk/react-native/feedback-sdk-react-native-0.1.0.tgz",
+    "@feedbackrelay/react-native": "file:../../sdk/react-native/feedbackrelay-react-native-0.1.0.tgz",
+    "@feedbackrelay/web": "file:../../sdk/web/feedbackrelay-web-0.1.0.tgz",
     "expo": "57.0.34",
     "expo-build-properties": "~57.0.24",
+    "expo-file-system": "57.0.7",
     "react": "19.2.3",
-    "react-native": "0.86.3"
+    "react-dom": "19.2.3",
+    "react-native": "0.86.3",
+    "react-native-web": "~0.21.0"
   },
   "devDependencies": {
     "@types/react": "~19.2.0",

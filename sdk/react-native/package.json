@@ -1,23 +1,25 @@
 {
-  "name": "@feedback-sdk/react-native",
+  "name": "@feedbackrelay/react-native",
   "version": "0.1.0",
-  "description": "Native feedback forms and event reporting for React Native",
+  "description": "Headless data and diagnostic submission for React Native",
   "main": "lib/index.js",
   "types": "lib/index.d.ts",
   "react-native": "lib/index.js",
   "files": [
-    "src/NativeFeedbackSDK.ts",
+    "src/NativeRelaySDK.ts",
     "lib/index.js",
     "lib/client.js",
+    "lib/errors.js",
+    "lib/data.js",
     "lib/delivery.js",
     "lib/payload.js",
-    "lib/NativeFeedbackSDK.js",
+    "lib/NativeRelaySDK.js",
     "lib/index.d.ts",
-    "lib/client.d.ts",
+    "lib/errors.d.ts",
     "lib/types.d.ts",
     "ios",
     "native",
-    "FeedbackSDK.podspec",
+    "RelaySDK.podspec",
     "react-native.config.js",
     "README.md",
     "AGENTS.md",
@@ -26,7 +28,8 @@
   ],
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "test": "node --import tsx --test test/*.test.ts",
+    "test": "node --import tsx --test --test-concurrency=1 test/*.test.ts",
+    "test:android": "node scripts/test-android.mjs",
     "test:ios-bridge": "node scripts/test-ios-bridge.mjs",
     "stage-native": "node scripts/stage-native.mjs",
     "codegen": "node scripts/codegen.mjs",
@@ -46,16 +49,16 @@
     "typescript": "^5.9.0"
   },
   "codegenConfig": {
-    "name": "FeedbackSDKSpec",
+    "name": "RelaySDKSpec",
     "type": "modules",
     "jsSrcsDir": "src",
     "android": {
-      "javaPackageName": "dev.feedback.reactnative"
+      "javaPackageName": "app.feedbackrelay.reactnative"
     },
     "ios": {
       "modules": {
-        "FeedbackSDK": {
-          "className": "RCTFeedbackSDK"
+        "RelaySDK": {
+          "className": "RCTRelaySDK"
         }
       }
     }

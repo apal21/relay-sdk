@@ -25,6 +25,80 @@ it("captures errors, stacks, causes and extra fields with credential redaction",
   expect(JSON.stringify(result)).not.toContain("private");
 });
 
+it.each(["AbortError", "QuotaExceededError"])("preserves native %s details without invoking overridden getters", name => {
+  const descriptor = Object.getOwnPropertyDescriptor(Error, "isError");
+  try {
+    for (const native of [true, false]) {
+      if (native && descriptor) Object.defineProperty(Error, "isError", descriptor);
+      else Object.defineProperty(Error, "isError", { configurable: true, value: undefined });
+      for (const overridden of [false, true]) {
+        const error = new DOMException("Synthetic browser failure", name);
+        const code = error.code;
+        if ("stack" in error) Object.defineProperty(error, "stack", { configurable: true, value: error.stack });
+        let calls = 0;
+        if (overridden) for (const key of ["name", "message", "code"]) Object.defineProperty(error, key, { get() { calls++; throw new Error("Must not read own getter"); } });
+        const result = snapshotPayload(error);
+        expect(result).toMatchObject({ type: "error", value: { name, message: "Synthetic browser failure", code } });
+        expect(calls).toBe(0);
+      }
+    }
+  } finally {
+    if (descriptor) Object.defineProperty(Error, "isError", descriptor);
+    else Reflect.deleteProperty(Error, "isError");
+  }
+});
+
+it("preserves cross-window DOMException fields without native Error.isError", () => {
+  const descriptor = Object.getOwnPropertyDescriptor(Error, "isError");
+  const frame = document.createElement("iframe"); document.body.append(frame);
+  Object.defineProperty(Error, "isError", { configurable: true, value: undefined });
+  try {
+    const realm = frame.contentWindow as Window & typeof globalThis;
+    const error = new realm.DOMException("Foreign browser failure", "QuotaExceededError");
+    expect(error).not.toBeInstanceOf(DOMException);
+    for (const check of [undefined, () => false]) {
+      Object.defineProperty(Error, "isError", { configurable: true, value: check });
+      expect(snapshotPayload(error)).toMatchObject({ type: "error", value: { name: "QuotaExceededError", message: "Foreign browser failure", code: 22 } });
+    }
+  } finally {
+    if (descriptor) Object.defineProperty(Error, "isError", descriptor);
+    else Reflect.deleteProperty(Error, "isError");
+    frame.remove();
+  }
+});
+
+it("keeps ordinary Error accessors opaque when checking native exception fields", () => {
+  const error = new Error("Synthetic failure");
+  Object.defineProperty(error, "stack", { configurable: true, value: error.stack });
+  let calls = 0;
+  for (const key of ["name", "message", "code"]) Object.defineProperty(error, key, { get() { calls++; throw new Error("Must not read own getter"); } });
+  expect(snapshotPayload(error).value).toMatchObject({ name: { $type: "accessor" }, message: { $type: "accessor" }, code: { $type: "accessor" } });
+  expect(calls).toBe(0);
+});
+
+it("preserves foreign-window errors when native Error.isError is unavailable without invoking formatters", () => {
+  const descriptor = Object.getOwnPropertyDescriptor(Error, "isError");
+  const frame = document.createElement("iframe"); document.body.append(frame);
+  Object.defineProperty(Error, "isError", { configurable: true, value: undefined });
+  try {
+    const realm = frame.contentWindow as Window & typeof globalThis;
+    const error = new realm.TypeError("Foreign failure", { cause: new realm.Error("Foreign cause") });
+    expect(error).not.toBeInstanceOf(Error);
+    Object.defineProperty(error, "stack", { configurable: true, value: error.stack });
+    let calls = 0;
+    Object.defineProperty(error, Symbol.toStringTag, { get() { calls++; throw new Error("Must not read tag"); } });
+    error.toString = () => { calls++; throw new Error("Must not stringify error"); };
+    Object.defineProperty(error, "custom", { enumerable: true, get() { calls++; throw new Error("Must not read getter"); } });
+    const result = snapshotPayload(error);
+    expect(result).toMatchObject({ type: "error", value: { name: "TypeError", message: "Foreign failure", stack: expect.stringContaining("Foreign failure"), cause: { message: "Foreign cause" }, custom: { $type: "accessor" } } });
+    expect(calls).toBe(0);
+  } finally {
+    if (descriptor) Object.defineProperty(Error, "isError", descriptor);
+    else Reflect.deleteProperty(Error, "isError");
+    frame.remove();
+  }
+});
+
 it("never calls ordinary getters, toJSON or function name formatters", () => {
   let called = 0;
   const fn = function () {};

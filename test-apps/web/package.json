@@ -1,5 +1,5 @@
 {
-  "name": "@feedback-sdk/test-web",
+  "name": "@feedbackrelay/test-web",
   "version": "0.0.0",
   "private": true,
   "type": "module",
@@ -12,7 +12,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@feedback-sdk/web": "file:../../sdk/web/feedback-sdk-web-0.1.0.tgz"
+    "@feedbackrelay/web": "file:../../sdk/web/feedbackrelay-web-0.1.0.tgz"
   },
   "devDependencies": {
     "typescript": "5.9.3",

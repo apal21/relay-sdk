@@ -2,7 +2,15 @@
   "extends": "expo/tsconfig.base",
   "compilerOptions": {
     "strict": true,
-    "noEmit": true
+    "noEmit": true,
+    "lib": [
+      "DOM",
+      "DOM.Iterable",
+      "ESNext"
+    ]
   },
-  "include": ["App.tsx", "index.ts"]
+  "include": [
+    "*.ts",
+    "*.tsx"
+  ]
 }

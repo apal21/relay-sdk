@@ -5,9 +5,8 @@ import { spawnSync } from 'node:child_process';
 
 const root = dirname(fileURLToPath(import.meta.url));
 const target = process.argv[2];
-const app = { web: 'web', 'react-native': 'expo' }[target];
+const app = target === 'web' ? 'web' : target === 'react-native' ? 'expo' : undefined;
 if (!app) throw new Error('Choose web or react-native.');
-const sdk = resolve(root, '../sdk', target);
 
 function npm(args, cwd) {
   const cli = process.env.npm_execpath;
@@ -18,11 +17,14 @@ function npm(args, cwd) {
   if (result.status !== 0) process.exit(result.status ?? 1);
 }
 
-if (!existsSync(resolve(sdk, 'node_modules/.bin/tsc'))) {
-  npm(['ci', '--no-audit', '--no-fund'], sdk);
+const archives = [];
+// Expo uses the native package on phones and the web package in its .web files.
+for (const platform of target === 'react-native' ? ['react-native', 'web'] : ['web']) {
+  const sdk = resolve(root, '../sdk', platform);
+  if (!existsSync(resolve(sdk, 'node_modules/.bin/tsc'))) npm(['ci', '--no-audit', '--no-fund'], sdk);
+  npm(['pack'], sdk);
+  const { name, version } = JSON.parse(readFileSync(resolve(sdk, 'package.json'), 'utf8'));
+  archives.push(resolve(sdk, `${name.replace(/^@/, '').replace('/', '-')}-${version}.tgz`));
 }
-npm(['pack'], sdk);
-const { name, version } = JSON.parse(readFileSync(resolve(sdk, 'package.json'), 'utf8'));
-const tarball = `${name.replace(/^@/, '').replace('/', '-')}-${version}.tgz`;
-// Explicitly reinstall the tarball so SDK changes refresh the app's lockfile.
-npm(['install', '--no-audit', '--no-fund', resolve(sdk, tarball)], resolve(root, app));
+// Explicitly reinstall archives so SDK changes refresh the app's lockfile.
+npm(['install', '--no-audit', '--no-fund', ...archives], resolve(root, app));

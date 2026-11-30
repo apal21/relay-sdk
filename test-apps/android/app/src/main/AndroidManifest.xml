@@ -1,8 +1,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <application
-        android:name=".FeedbackTestApplication"
+        android:name=".RelayTestApplication"
         android:allowBackup="false"
-        android:label="Feedback SDK test"
+        android:label="Relay SDK test"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
         <activity android:name=".MainActivity" android:exported="true">
             <intent-filter>

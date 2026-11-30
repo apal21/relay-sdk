@@ -1,16 +1,21 @@
 import type { Screenshot } from "./types";
 
 export interface CaptureOptions { signal: AbortSignal; privateSelectors?: readonly string[] }
+let rendering = false;
 
 /** DOM rendering only: never invokes screen sharing, a proxy, or an SDK-owned upload. */
 export async function captureViewport({ signal, privateSelectors = [] }: CaptureOptions): Promise<Screenshot | undefined> {
-  if (signal.aborted) return undefined;
-  const width = window.innerWidth;
-  const height = window.innerHeight;
-  const scrollX = window.scrollX;
-  const scrollY = window.scrollY;
-  const scale = Math.min(window.devicePixelRatio || 1, 2);
-  const selector = ["input[type='password']", "[data-feedback-private]", "[data-feedback-sdk]", ...privateSelectors].join(",");
+  if (signal.aborted || rendering) return undefined;
+  rendering = true;
+  let width: number; let height: number; let scrollX: number; let scrollY: number; let scale: number; let selector: string;
+  try {
+    width = window.innerWidth;
+    height = window.innerHeight;
+    scrollX = window.scrollX;
+    scrollY = window.scrollY;
+    scale = Math.min(window.devicePixelRatio || 1, 2);
+    selector = ["input[type='password']", "[data-relay-private]", ...privateSelectors].join(",");
+  } catch { rendering = false; return undefined; }
   let finished = false;
   let timer: ReturnType<typeof setTimeout>;
   let frame: Element | undefined;
@@ -57,7 +62,7 @@ export async function captureViewport({ signal, privateSelectors = [] }: Capture
         frame = clonedDocument.defaultView?.frameElement ?? frame;
         if (finished || signal.aborted) {
           frame?.remove();
-          throw new Error("Feedback capture cancelled.");
+          throw new Error("Relay capture cancelled.");
         }
       },
     });
@@ -69,11 +74,11 @@ export async function captureViewport({ signal, privateSelectors = [] }: Capture
     if (finished || signal.aborted) { canvas.width = canvas.height = 0; return undefined; }
     const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
     const result = blob && !finished && !signal.aborted
-      ? { mimeType: "image/png" as const, width: canvas.width, height: canvas.height, byteSize: blob.size, blob }
+      ? { mimeType: "image/png" as const, width: canvas.width, height: canvas.height, blob }
       : undefined;
     canvas.width = canvas.height = 0;
     return result;
-  })().catch(() => undefined);
+  })().catch(() => undefined).finally(() => { rendering = false; });
   try {
     return await Promise.race([work, cancelled]);
   } finally {

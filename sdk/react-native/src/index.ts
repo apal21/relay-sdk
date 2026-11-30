@@ -1,7 +1,9 @@
-import NativeFeedbackSDK from './NativeFeedbackSDK';
-import { createFeedbackClient } from './client';
+import NativeRelaySDK from './NativeRelaySDK';
+import { createClient } from './client';
+import type { RelayClient, RelayConfiguration } from './types';
 
-export const Feedback = createFeedbackClient(NativeFeedbackSDK ?? null);
-export default Feedback;
-export { FeedbackInvocationError } from './client';
+export function createRelayClient(configuration: RelayConfiguration): RelayClient {
+  return createClient(NativeRelaySDK, configuration);
+}
+export { RelaySendError } from './errors';
 export type * from './types';

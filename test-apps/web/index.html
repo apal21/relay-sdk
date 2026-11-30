@@ -1,42 +1,113 @@
 <!doctype html>
 <html lang="en">
   <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Feedback SDK browser test</title>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Relay browser test</title>
+    <link rel="icon" href="data:,">
   </head>
   <body>
     <main>
-      <h1>Feedback SDK browser test</h1>
-      <p>This app installs the packed SDK. Submission stays in this page; nothing is uploaded.</p>
-      <section aria-labelledby="controls-title">
-        <h2 id="controls-title">Try the feedback form</h2>
-        <label for="outcome">Submission mode</label>
-        <select id="outcome">
-          <option value="success">Succeed locally</option>
-          <option value="fail-once">Fail once per report, then succeed</option>
-          <option value="pending">Wait until Close cancels</option>
+      <h1>Relay browser test</h1>
+      <p>All controls below belong to this test app. The SDK does not display a form. Use synthetic data only.</p>
+      <section aria-labelledby="connection-title">
+        <h2 id="connection-title">Connection</h2>
+        <label for="base-url">Local test server URL</label>
+        <input id="base-url" type="url" value="http://127.0.0.1:8787">
+        <label class="check"><input id="allow-screenshot" type="checkbox" checked> Allow backend-configured screenshots</label>
+        <button id="apply" type="button">Apply connection</button>
+        <p class="hint">Apply creates a new client and cancels the previous client's work. The team and public key use the local server defaults.</p>
+      </section>
+      <section aria-labelledby="html-title">
+        <h2 id="html-title">Plain HTML form</h2>
+        <p>This form works with JavaScript disabled. Submission leaves this page. No screenshot or SDK diagnostics are collected.</p>
+        <form action="http://127.0.0.1:8787/v1/sdk/teams/local-team/relays/contact" method="post" accept-charset="UTF-8" data-relay-example>
+          <input type="hidden" name="_relay_key" value="pk_local_test">
+          <label for="plain-name">Name</label>
+          <input id="plain-name" name="name" value="Synthetic visitor" required>
+          <label for="plain-message">Message</label>
+          <textarea id="plain-message" name="message" required>Synthetic HTML form submission</textarea>
+          <button type="submit">Submit URL-encoded HTML</button>
+          <button type="submit" formenctype="multipart/form-data">Submit multipart HTML</button>
+        </form>
+        <form id="plain-files" action="http://127.0.0.1:8787/v1/sdk/teams/local-team/relays/contact" method="post" enctype="multipart/form-data" accept-charset="UTF-8" data-relay-example>
+          <input type="hidden" name="_relay_key" value="pk_local_test">
+          <input type="hidden" name="source" value="plain-files">
+          <label for="plain-files-input">Files (no script or SDK needed)</label>
+          <input id="plain-files-input" type="file" name="attachment" multiple>
+          <button type="submit">Submit files without SDK</button>
+        </form>
+      </section>
+      <section aria-labelledby="enhanced-title">
+        <h2 id="enhanced-title">Form with SDK delivery</h2>
+        <p>This app handles Submit and sends its FormData through the SDK. Repeated names become arrays. Without JavaScript, the form uses normal HTML delivery.</p>
+        <form id="enhanced-form" action="http://127.0.0.1:8787/v1/sdk/teams/local-team/relays/contact" method="post" enctype="multipart/form-data" accept-charset="UTF-8" data-relay-example>
+          <input type="hidden" name="_relay_key" value="pk_local_test">
+          <label for="enhanced-email">Email</label>
+          <input id="enhanced-email" name="email" type="email" value="demo@example.test" required>
+          <label for="enhanced-message">Message</label>
+          <textarea id="enhanced-message" name="message" required>Synthetic enhanced form submission</textarea>
+          <label for="enhanced-files">Optional files</label>
+          <input id="enhanced-files" type="file" name="attachment" multiple>
+          <fieldset>
+            <legend>Topics (same field name)</legend>
+            <label class="check"><input name="topic" type="checkbox" value="support" checked> Support</label>
+            <label class="check"><input name="topic" type="checkbox" value="idea" checked> Idea</label>
+          </fieldset>
+          <button type="submit">Send enhanced form</button>
+        </form>
+      </section>
+      <section aria-labelledby="send-title">
+        <h2 id="send-title">Data and diagnostics</h2>
+        <label for="relay-id">Relay ID</label>
+        <input id="relay-id" value="contact" list="relays">
+        <p class="hint">Changing the Relay ID creates a new client and clears the old retry. The HTML form examples keep their own contact relay.</p>
+        <datalist id="relays">
+          <option value="contact"></option><option value="diagnostic"></option><option value="no-screenshot"></option>
+          <option value="disabled"></option><option value="invalid-config"></option><option value="fail-once"></option>
+          <option value="wait"></option><option value="upload-fail"></option><option value="small-files"></option><option value="uploads-disabled"></option>
+        </datalist>
+        <label for="payload">Input</label>
+        <select id="payload">
+          <option value="json">Custom JSON below</option><option value="string">String</option>
+          <option value="error">Error with cause</option><option value="circular">Circular object</option>
+          <option value="types">Dates, collections and unsupported JSON values</option>
+          <option value="getter">Object with a throwing getter</option><option value="large">Oversized object</option>
+          <option value="file">Multipart fields and files</option><option value="blob">Binary Blob</option>
         </select>
-        <label class="check"><input id="screenshot" type="checkbox" checked /> Include screenshot</label>
-        <label class="check"><input id="shortcut" type="checkbox" /> Enable Ctrl+Shift+Y shortcut</label>
-        <p class="hint">The optional shortcut works while this page is focused, outside editable fields. Browsers and operating systems may reserve combinations.</p>
-        <button id="open" type="button">Open feedback</button>
-        <p id="status" role="status" aria-live="polite">Ready. Nothing is uploaded.</p>
+        <label for="sample-files">Files for the multipart sample (or use generated test files)</label>
+        <input id="sample-files" type="file" multiple>
+        <label for="json">Custom JSON</label>
+        <textarea id="json" spellcheck="false">{"message":"Synthetic custom data","count":2,"active":true,"tags":["one","two"]}</textarea>
+        <p class="hint">Send detects JSON, text, errors, circular objects and files. FormData stays multipart. Ordinary JSON stays exact; unusual objects use bounded normalization. File limits come from the backend, with fallback defaults when omitted.</p>
+        <label class="check"><input id="skip-screenshot" type="checkbox"> Skip screenshot for this send</label>
+        <label class="check"><input id="override-context" type="checkbox"> Replace context for this send</label>
+        <button id="send" type="button">Send input</button>
+        <button id="retry" type="button" disabled>Retry last failure with the same ID</button>
+        <button id="cancel" type="button">Cancel active sends</button>
+        <button id="multiple" type="button">Send to two relays</button>
+        <button id="concurrency" type="button">Start five waiting sends</button>
+        <button id="destroy" type="button">Destroy client</button>
+        <button id="set-context" type="button">Set demo context</button>
+        <button id="clear-context" type="button">Clear context</button>
+        <button id="server-results" type="button">Read server records</button>
+        <p class="hint">Use fail-once to test retry, wait to test cancellation, and upload-fail to test screenshot upload errors. Start five waiting sends to check the four-send limit, then cancel them.</p>
+        <p id="status" role="status" aria-live="polite">JavaScript is disabled or loading. The plain HTML forms still work.</p>
       </section>
       <section aria-labelledby="capture-title">
-        <h2 id="capture-title">Capture fixtures</h2>
-        <p class="public-fixture">PUBLIC: this green panel should appear in the screenshot.</p>
-        <div class="private-fixture" data-feedback-private>
-          <label for="private-account">Synthetic private account — this panel is excluded</label>
-          <input id="private-account" value="TEST-ACCOUNT-123" />
+        <h2 id="capture-title">Screenshot privacy</h2>
+        <p class="public-fixture">PUBLIC: this green panel may appear in a screenshot.</p>
+        <div class="private-fixture" data-relay-private>
+          <label for="private-account">Private panel: excluded from capture</label>
+          <input id="private-account" value="SYNTHETIC-ACCOUNT-123">
         </div>
-        <label for="password">Password input — the control is excluded automatically</label>
-        <input id="password" type="password" value="only-a-local-test" autocomplete="off" />
+        <label for="password">Password control: excluded automatically</label>
+        <input id="password" type="password" value="only-a-local-test" autocomplete="off">
       </section>
-      <section aria-labelledby="report-title" data-feedback-private>
-        <h2 id="report-title">Last callback payload</h2>
-        <p>Includes device diagnostics and image dimensions/byte count. Image bytes and Blob objects are never printed.</p>
-        <pre id="report">No feedback submitted yet.</pre>
+      <section aria-labelledby="results-title" data-relay-private>
+        <h2 id="results-title">Results</h2>
+        <p>Shows receipts, errors and local server records. Screenshot bytes are not printed.</p>
+        <pre id="results">No sends yet.</pre>
       </section>
     </main>
     <script type="module" src="/src/main.ts"></script>

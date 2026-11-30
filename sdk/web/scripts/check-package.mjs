@@ -7,20 +7,20 @@ import { gzipSync } from "node:zlib";
 import { readFileSync } from "node:fs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
-const temporary = mkdtempSync(join(tmpdir(), "feedback-web-package-"));
+const temporary = mkdtempSync(join(tmpdir(), "relay-web-package-"));
 try {
   const packed = JSON.parse(execFileSync("npm", ["pack", "--json", "--ignore-scripts", "--cache", join(temporary, "npm-cache"), "--pack-destination", temporary], { cwd: root, encoding: "utf8" }));
   const output = Array.isArray(packed) ? packed : Object.values(packed);
   const tarball = join(temporary, output[0].filename);
   execFileSync("tar", ["-xzf", tarball, "-C", temporary]);
   writeFileSync(join(temporary, "check.mjs"), `
-    import { createFeedback } from './package/dist/index.js';
+    import { createRelayClient } from './package/dist/index.js';
     // Also load the lazy renderer in an isolated directory with no node_modules.
     for (const filename of ${JSON.stringify(output[0].files.filter((file) => file.path.endsWith(".js")).map((file) => file.path))}) await import('./package/' + filename);
-    const client = createFeedback({ appId: 'example.package', onSubmit: async () => {} });
+    const client = createRelayClient({ appId: 'example.package', teamId: 'team', relayId: 'contact', publishableKey: 'pk_example' });
     let failed = false;
-    try { await client.open(); } catch (error) { failed = /browser/.test(error.message); }
-    if (!failed) throw new Error('SSR open should fail predictably');
+    try { await client.send({}); } catch (error) { failed = /browser/.test(error.message); }
+    if (!failed) throw new Error('SSR send should fail predictably');
     client.destroy();
     console.log('Packed package imports in Node without DOM globals.');
   `);

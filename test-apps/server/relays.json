@@ -1,0 +1,12 @@
+{
+  "contact": {},
+  "diagnostic": {},
+  "no-screenshot": { "configuration": { "screenshotEnabled": false } },
+  "small-files": { "configuration": { "screenshotEnabled": false, "uploadLimits": { "maxFiles": 1, "maxFileBytes": 16, "maxTotalFileBytes": 16 } } },
+  "uploads-disabled": { "configuration": { "screenshotEnabled": false, "uploadLimits": { "maxFiles": 0, "maxFileBytes": 0, "maxTotalFileBytes": 0 } } },
+  "disabled": { "configuration": { "enabled": false } },
+  "invalid-config": { "configuration": { "schemaVersion": 999 } },
+  "fail-once": { "outcome": "fail-once" },
+  "wait": { "outcome": "wait" },
+  "upload-fail": { "outcome": "upload-fail" }
+}

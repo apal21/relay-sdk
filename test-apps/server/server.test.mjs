@@ -1,0 +1,559 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { readFile } from 'node:fs/promises';
+import { createHash, randomUUID } from 'node:crypto';
+import { createTestServer, teamId, publishableKey } from './server.mjs';
+
+async function fixture(t, options = {}) {
+  const fixtures = JSON.parse(await readFile(new URL('./relays.json', import.meta.url), 'utf8'));
+  const server = createTestServer({ loadFixtures: async () => fixtures, waitMs: 200, ...options });
+  server.listen(0, '127.0.0.1'); await once(server, 'listening');
+  t.after(() => new Promise(resolve => { server.closeAllConnections(); server.close(resolve); }));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const route = relay => `${base}/v1/sdk/teams/${teamId}/relays/${relay}`;
+  const post = (url, data) => fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Relay-Key': publishableKey }, body: JSON.stringify(data) });
+  const get = url => fetch(url, { headers: { 'X-Relay-Key': publishableKey } });
+  const state = async () => (await fetch(base + '/_test/submissions')).json();
+  return { base, route, post, get, state, fixtures };
+}
+const submission = (kind = 'data') => ({ schemaVersion: 2, submissionId: randomUUID(), invokedAt: new Date().toISOString(), kind,
+  app: { id: 'test' }, sdk: { name: 'relay-test', platform: 'test', version: '0.1.0' }, device: {}, context: { synthetic: true },
+  data: kind === 'diagnostic' ? { type: 'error', value: { name: 'Error', message: 'Synthetic error' }, truncated: false } : { message: '  Synthetic data  ', zero: 0, confirmed: false, value: null } });
+const png = () => { const bytes = Buffer.alloc(33); bytes.set([137, 80, 78, 71, 13, 10, 26, 10]); bytes.writeUInt32BE(13, 8); bytes.write('IHDR', 12); bytes.writeUInt32BE(1, 16); bytes.writeUInt32BE(1, 20); return bytes; };
+const screenshot = { mimeType: 'image/png', width: 1, height: 1, byteSize: 33 };
+const uploadLimits = { maxFiles: 10, maxFileBytes: 3 * 1024 * 1024, maxTotalFileBytes: 3 * 1024 * 1024 };
+const digest = bytes => createHash('sha256').update(bytes).digest('hex');
+function metadata(value = submission()) {
+  const { data, attachments, ...result } = value;
+  return result;
+}
+function formData(value) {
+  const form = new FormData();
+  if (value === undefined) form.append('_relay_key', publishableKey);
+  else form.append('_relay_metadata', JSON.stringify(metadata(value)));
+  return form;
+}
+async function postForm(url, form, sdk = false, options = {}) {
+  const headers = new Headers(options.headers ?? (sdk ? { 'X-Relay-Key': publishableKey } : {}));
+  let body = form;
+  // Node's encoder omits filename for empty names. Emit the browser's explicit
+  // filename="" only for these fixtures; ordinary named files use native fetch.
+  if (form instanceof FormData && [...form.values()].some(value => value instanceof File && value.name === '')) {
+    const boundary = 'relay-test-' + randomUUID(); const chunks = [];
+    const quoted = value => value.replace(/\r/g, '%0D').replace(/\n/g, '%0A').replace(/"/g, '%22');
+    for (const [name, value] of form) {
+      let header = `--${boundary}\r\nContent-Disposition: form-data; name="${quoted(name)}"`;
+      if (typeof value === 'string') {
+        chunks.push(Buffer.from(header + '\r\n\r\n'), Buffer.from(value), Buffer.from('\r\n'));
+      } else {
+        header += `; filename="${quoted(value.name)}"\r\nContent-Type: ${value.type || 'application/octet-stream'}\r\n\r\n`;
+        chunks.push(Buffer.from(header), Buffer.from(await value.arrayBuffer()), Buffer.from('\r\n'));
+      }
+    }
+    chunks.push(Buffer.from(`--${boundary}--\r\n`)); body = Buffer.concat(chunks);
+    headers.set('Content-Type', `multipart/form-data; boundary=${boundary}`);
+  }
+  return fetch(url, { method: 'POST', ...options, headers, body });
+}
+const fileDescriptor = (field, name, mimeType, bytes) => ({ field, name, mimeType, byteSize: bytes.length, sha256: digest(bytes) });
+async function upload(ticket, bytes = png(), headers = {}) {
+  const form = new FormData();
+  for (const [key, value] of Object.entries(ticket.fields)) form.append(key, value);
+  form.append('file', new Blob([bytes], { type: 'image/png' }), 'test.png');
+  return fetch(ticket.url, { method: 'POST', body: form, headers });
+}
+
+for (const multipart of [false, true]) test(`HTML ${multipart ? 'multipart' : 'URL-encoded'} accepts exact strings and repeated names without SDK metadata`, async t => {
+  const { route, state } = await fixture(t);
+  const form = multipart ? new FormData() : new URLSearchParams();
+  for (const [key, value] of [['_relay_key', publishableKey], ['name', '  Person नमस्ते  '], ['interest', 'one'], ['interest', 'two'], ['empty', ''], ['count', '0'], ['flag', 'false'], ['nested[value]', 'literal'], ['__proto__', 'safe'], ['_relay_private', 'excluded']]) form.append(key, value);
+  const response = await fetch(route('contact'), { method: 'POST', body: form, headers: { Origin: 'http://127.0.0.1:4174' } });
+  assert.equal(response.status, 200); assert.equal(response.headers.get('location'), null);
+  assert.match(response.headers.get('content-type'), /application\/json/);
+  const { receipt } = await response.json(); assert.ok(receipt.id); assert.ok(receipt.submissionId); assert.ok(receipt.receivedAt);
+  const { submissions } = await state();
+  assert.equal(submissions[0].source, 'html');
+  assert.equal(submissions[0].encoding, multipart ? 'multipart' : 'urlencoded');
+  assert.deepEqual(submissions[0].submission.data, { name: '  Person नमस्ते  ', interest: ['one', 'two'], empty: '', count: '0', flag: 'false', 'nested[value]': 'literal', ['__proto__']: 'safe' });
+  for (const key of ['sdk', 'app', 'device', 'screenshot']) assert.equal(submissions[0].submission[key], undefined);
+});
+
+test('HTML keys are required and duplicate or conflicting credentials fail', async t => {
+  const { route, state } = await fixture(t);
+  const url = route('contact');
+  const post = (body, headers) => fetch(url, { method: 'POST', body, headers });
+  assert.equal((await post(new URLSearchParams({ message: 'test' }))).status, 401);
+  assert.equal((await post(new URLSearchParams({ _relay_key: 'wrong' }))).status, 401);
+  assert.equal((await post(new URLSearchParams([['_relay_key', publishableKey], ['_relay_key', publishableKey]]))).status, 400);
+  assert.equal((await post(new URLSearchParams({ _relay_key: publishableKey }), { 'X-Relay-Key': 'other' })).status, 400);
+  const duplicate = formData(); duplicate.append('_relay_key', publishableKey);
+  assert.equal((await post(duplicate)).status, 400);
+  const invalidFileKey = new FormData(); invalidFileKey.append('_relay_key', new Blob(['content']), 'key.txt');
+  assert.equal((await post(invalidFileKey)).status, 400);
+  assert.equal((await state()).submissions.length, 0);
+});
+
+test('HTML validates relay state and each POST receives a new ID', async t => {
+  const { route, fixtures } = await fixture(t);
+  const send = id => fetch(route(id), { method: 'POST', body: new URLSearchParams({ _relay_key: publishableKey, message: 'same' }) });
+  assert.equal((await send('disabled')).status, 403);
+  assert.equal((await send('invalid-config')).status, 403);
+  assert.equal((await send('missing')).status, 404);
+  const a = await (await send('contact')).json(); const b = await (await send('contact')).json();
+  assert.notEqual(a.receipt.submissionId, b.receipt.submissionId);
+  for (const configuration of [{ enabled: 'true' }, { enabled: 1 }, { screenshotEnabled: 'false' }, { screenshotEnabled: null }]) {
+    fixtures.contact.configuration = configuration;
+    assert.equal((await send('contact')).status, 403);
+  }
+});
+
+test('GET returns v2 settings with backend file limits and reflects fixture edits', async t => {
+  const { get, route, fixtures } = await fixture(t);
+  assert.deepEqual(await (await get(route('contact'))).json(), { schemaVersion: 2, enabled: true, screenshotEnabled: true, uploadLimits });
+  for (const id of Object.keys(fixtures)) assert.equal((await get(route(id))).status, 200);
+  fixtures.contact.configuration = { enabled: false };
+  assert.equal((await (await get(route('contact'))).json()).enabled, false);
+  fixtures.contact.configuration = { uploadLimits: { maxFiles: 1, maxFileBytes: 17, maxTotalFileBytes: 21 } };
+  assert.deepEqual((await (await get(route('contact'))).json()).uploadLimits, fixtures.contact.configuration.uploadLimits);
+});
+
+test('wrong keys, teams and relays fail', async t => {
+  const { get, post, route } = await fixture(t);
+  assert.equal((await fetch(route('contact'))).status, 401);
+  for (const id of ['missing', 'constructor', 'toString', '__proto__']) {
+    assert.equal((await get(route(id))).status, 404);
+    assert.equal((await post(route(id), submission())).status, 404);
+  }
+  assert.equal((await get(route('contact').replace(teamId, 'other'))).status, 404);
+  assert.equal((await post(route('disabled'), submission())).status, 403);
+  assert.equal((await post(route('invalid-config'), submission())).status, 403);
+});
+
+test('team and relay path components decode once and malformed encoding fails', async t => {
+  const { base, get, post, fixtures, state } = await fixture(t);
+  fixtures['sales/support café'] = {};
+  fixtures['literal%2Fname'] = {};
+  for (const id of ['sales/support café', 'literal%2Fname']) {
+    const url = `${base}/v1/sdk/teams/%6cocal-team/relays/${encodeURIComponent(id)}`;
+    assert.equal((await get(url)).status, 200);
+    assert.equal((await post(url, submission())).status, 200);
+  }
+  assert.deepEqual((await state()).submissions.map(value => value.relayId), ['sales/support café', 'literal%2Fname']);
+  for (const path of ['/teams/%ZZ/relays/contact', '/teams/local-team/relays/%ZZ']) {
+    assert.equal((await get(base + '/v1/sdk' + path)).status, 400);
+  }
+});
+
+test('CORS permits the browser and Expo Web hosts without credentials', async t => {
+  const { base } = await fixture(t);
+  for (const origin of ['http://127.0.0.1:4174', 'http://localhost:8081']) {
+    const response = await fetch(base + '/health', { method: 'OPTIONS', headers: { Origin: origin } });
+    assert.equal(response.status, 204); assert.equal(response.headers.get('access-control-allow-origin'), origin);
+    assert.equal(response.headers.get('access-control-allow-credentials'), null);
+    assert.match(response.headers.get('access-control-allow-headers'), /X-Relay-Key/);
+  }
+  assert.equal((await fetch(base + '/_test/submissions', { headers: { Origin: 'https://unrelated.example' } })).status, 403);
+});
+
+test('retries return the first receipt without replacing content or crossing relays', async t => {
+  const { post, route, state } = await fixture(t); const original = submission();
+  const first = await (await post(route('contact'), original)).json();
+  assert.equal(first.receipt.submissionId, original.submissionId);
+  assert.deepEqual(await (await post(route('contact'), { ...original, data: 'changed' })).json(), first);
+  assert.equal((await post(route('diagnostic'), original)).status, 409);
+  const accepted = await state(); assert.equal(accepted.submissions.length, 1); assert.deepEqual(accepted.submissions[0].submission.data, original.data);
+});
+
+test('concurrent duplicates accept one immutable submission', async t => {
+  const { post, route, state } = await fixture(t); const value = submission();
+  const responses = await Promise.all(Array.from({ length: 4 }, () => post(route('contact'), value).then(response => response.json())));
+  assert.ok(responses.every(response => response.receipt.id === responses[0].receipt.id));
+  assert.equal((await state()).submissions.length, 1);
+});
+
+test('delayed acceptance cannot return a receipt from another relay', async t => {
+  const { post, route, state } = await fixture(t); const value = submission();
+  const pending = post(route('wait'), value);
+  for (let attempt = 0; attempt < 100; attempt++) {
+    if ((await state()).requests.some(entry => entry.path.endsWith('/wait') && entry.status === null)) break;
+    await new Promise(resolve => setTimeout(resolve, 2));
+  }
+  assert.equal((await post(route('contact'), value)).status, 200);
+  assert.equal((await pending).status, 409);
+  assert.equal((await state()).submissions.length, 1);
+});
+
+test('strict data preserves false, zero, null and whitespace; diagnostics remain separate', async t => {
+  const { post, route, state } = await fixture(t);
+  for (const data of [null, false, 0, '', [], { password: 'explicit value', nested: ['  text  ', false, null] }]) assert.equal((await post(route('no-screenshot'), { ...submission(), data })).status, 200);
+  assert.equal((await post(route('diagnostic'), submission('diagnostic'))).status, 200);
+  const accepted = await state(); assert.equal(accepted.submissions.at(-1).submission.kind, 'diagnostic');
+  assert.equal(accepted.submissions.at(-2).submission.data.password, 'explicit value');
+});
+
+test('invalid JSON/envelopes/context and limits fail without stopping the fixture', async t => {
+  const { post, route } = await fixture(t); const url = route('no-screenshot');
+  for (const changed of [{ schemaVersion: 1 }, { submissionId: 'not-a-uuid' }, { kind: 'form' }, { invokedAt: 'bad' }, { context: null }, { context: [] }, { context: { large: 'x'.repeat(65 * 1024) } }, { data: 'x'.repeat(65 * 1024) }, { kind: 'diagnostic', data: { type: 'error', value: 'x'.repeat(33 * 1024), truncated: false } }]) assert.equal((await post(url, { ...submission(), ...changed })).status, 400);
+  const malformed = await fetch(url, { method: 'POST', headers: { 'X-Relay-Key': publishableKey, 'Content-Type': 'application/json' }, body: '{' }); assert.equal(malformed.status, 400);
+  assert.equal((await post(url, { ...submission(), data: 'x'.repeat(140 * 1024) })).status, 413);
+  assert.equal((await post(url, submission())).status, 200);
+});
+
+test('HTML decoded data and total body bounds are enforced', async t => {
+  const { route } = await fixture(t); const send = data => fetch(route('contact'), { method: 'POST', body: new URLSearchParams({ _relay_key: publishableKey, message: data }) });
+  assert.equal((await send('x'.repeat(65 * 1024))).status, 413);
+  assert.equal((await send('x'.repeat(140 * 1024))).status, 413);
+  assert.equal((await send('ok')).status, 200);
+});
+
+for (const sdk of [false, true]) test(`${sdk ? 'SDK' : 'HTML'} multipart derives binary attachments and preserves mixed repeated text fields`, async t => {
+  const { route, state } = await fixture(t); const value = submission();
+  const form = formData(sdk ? value : undefined);
+  const text = Buffer.from('  नमस्ते\nexact text  '); const image = png(); const pdf = Buffer.from([0x25, 0x50, 0x44, 0x46, 0, 0xff, 0x0d, 0x0a]);
+  const expected = [fileDescriptor('documents', 'नमस्ते.txt', 'text/plain', text),
+    fileDescriptor('documents', 'image.png', 'image/png', image), fileDescriptor('documents', 'sample.pdf', 'application/pdf', pdf)];
+  form.append('tag', '  first  '); form.append('tag', 'second'); form.append('empty', ''); form.append('zero', '0');
+  form.append('documents', 'ordinary text shares the file field');
+  form.append('documents', new Blob([text], { type: 'text/plain' }), 'नमस्ते.txt');
+  form.append('documents', new Blob([image], { type: 'image/png' }), 'image.png');
+  form.append('documents', new Blob([pdf], { type: 'application/pdf' }), 'sample.pdf');
+  const response = await postForm(route('contact'), form, sdk);
+  assert.equal(response.status, 200); const { receipt } = await response.json();
+  if (sdk) assert.equal(receipt.submissionId, value.submissionId);
+  const accepted = (await state()).submissions[0];
+  assert.equal(accepted.source, sdk ? 'sdk' : 'html'); assert.equal(accepted.encoding, 'multipart');
+  assert.deepEqual(accepted.submission.data, { tag: ['  first  ', 'second'], empty: '', zero: '0', documents: 'ordinary text shares the file field' });
+  assert.deepEqual(accepted.submission.attachments, expected);
+  assert.equal(accepted.submission.screenshot, undefined);
+  if (sdk) {
+    assert.deepEqual(accepted.submission.app, value.app); assert.deepEqual(accepted.submission.context, value.context);
+  } else for (const key of ['sdk', 'app', 'device', 'context']) assert.equal(accepted.submission[key], undefined);
+  for (const attachment of accepted.submission.attachments) {
+    assert.deepEqual(Object.keys(attachment).sort(), ['byteSize', 'field', 'mimeType', 'name', 'sha256']);
+    assert.match(attachment.sha256, /^[a-f0-9]{64}$/);
+  }
+});
+
+test('empty files, duplicate filenames and unknown MIME types are retained as metadata only', async t => {
+  const { route, state } = await fixture(t); const form = formData(); const bytes = Buffer.from([0, 1, 255]);
+  form.append('', 'empty field name');
+  form.append('files', new Blob([]), '');
+  form.append('files', new Blob([bytes]), 'same.bin');
+  form.append('files', new Blob([bytes], { type: 'application/x-custom' }), 'same.bin');
+  assert.equal((await postForm(route('contact'), form)).status, 200);
+  const accepted = (await state()).submissions[0].submission;
+  assert.deepEqual(accepted.data, { '': 'empty field name' });
+  assert.deepEqual(accepted.attachments, [fileDescriptor('files', '', 'application/octet-stream', Buffer.alloc(0)),
+    fileDescriptor('files', 'same.bin', 'application/octet-stream', bytes), fileDescriptor('files', 'same.bin', 'application/x-custom', bytes)]);
+});
+
+test('empty filenames preserve nonempty binary payloads and cannot bypass disabled file limits', async t => {
+  const { route, fixtures, state } = await fixture(t);
+  const bytes = Buffer.concat([Buffer.from([0, 0xff, 0xfe, 0xc3, 0x28, 0x80]),
+    Buffer.from('\r\nContent-Disposition: form-data; name="pretend"; filename=""\r\n\r\ninside the binary payload\r\n'),
+    Buffer.from([0, 0x81, 0xff])]);
+  const form = formData(); form.append('message', 'ordinary text');
+  form.append('binary', new Blob([bytes], { type: 'application/octet-stream' }), '');
+  assert.equal((await postForm(route('contact'), form)).status, 200);
+  const accepted = (await state()).submissions[0].submission;
+  assert.deepEqual(accepted.data, { message: 'ordinary text' });
+  assert.deepEqual(accepted.attachments, [fileDescriptor('binary', '', 'application/octet-stream', bytes)]);
+  for (const key of Object.keys(uploadLimits)) {
+    fixtures.contact.configuration = { uploadLimits: { ...uploadLimits, [key]: 0 } };
+    const disabled = formData(submission()); disabled.append('binary', new Blob([bytes]), '');
+    assert.equal((await postForm(route('contact'), disabled, true)).status, 413);
+  }
+  assert.equal((await state()).submissions.length, 1);
+});
+
+test('SDK multipart metadata and credentials cannot be duplicated, conflicted or used to supply data or attachment descriptors', async t => {
+  const { route, state } = await fixture(t); const value = submission();
+  const send = (form, options) => postForm(route('contact'), form, true, options);
+  const duplicate = formData(value); duplicate.append('_relay_metadata', JSON.stringify(metadata(value)));
+  assert.equal((await send(duplicate)).status, 400);
+  for (const body of ['{', 'null', '[]', JSON.stringify({ ...metadata(value), kind: 'diagnostic' }),
+    JSON.stringify({ ...metadata(value), data: null }), JSON.stringify({ ...metadata(value), attachments: [] })]) {
+    const form = new FormData(); form.append('_relay_metadata', body);
+    assert.equal((await send(form)).status, 400);
+  }
+  for (const reserved of ['_relay_key', '_relay_private']) {
+    const form = formData(value); form.append(reserved, reserved === '_relay_key' ? publishableKey : 'reserved');
+    assert.equal((await send(form)).status, 400);
+  }
+  const binaryMetadata = new FormData(); binaryMetadata.append('_relay_metadata', new Blob(['{}']), 'metadata.json');
+  assert.equal((await send(binaryMetadata)).status, 400);
+  assert.equal((await send(formData(value), { headers: { 'X-Relay-Key': 'wrong' } })).status, 401);
+  assert.equal((await postForm(route('contact'), formData(value))).status, 401);
+  const missingMetadata = new FormData(); missingMetadata.append('file', new Blob(['a']), 'a.txt');
+  assert.equal((await send(missingMetadata)).status, 400);
+  const encoded = new URLSearchParams({ _relay_metadata: JSON.stringify(metadata(value)) });
+  assert.equal((await send(encoded)).status, 400);
+  const tooLarge = formData({ ...value, app: { id: 'test', extra: 'x'.repeat(128 * 1024) } });
+  assert.equal((await send(tooLarge)).status, 400);
+  assert.equal((await state()).submissions.length, 0);
+});
+
+test('caller text cannot spoof server attachment descriptors or SDK envelope fields', async t => {
+  const { route, post, state } = await fixture(t); const value = submission(); const bytes = Buffer.from('actual bytes');
+  const form = formData(value);
+  for (const [name, text] of [['data', 'caller data'], ['attachments', 'forged descriptor'], ['sdk', 'not an envelope'], ['app', 'not an app']]) form.append(name, text);
+  form.append('file', new Blob([bytes], { type: 'text/plain' }), 'actual.txt');
+  assert.equal((await postForm(route('contact'), form, true)).status, 200);
+  const accepted = (await state()).submissions[0].submission;
+  assert.deepEqual(accepted.data, { data: 'caller data', attachments: 'forged descriptor', sdk: 'not an envelope', app: 'not an app' });
+  assert.deepEqual(accepted.app, value.app); assert.deepEqual(accepted.sdk, value.sdk);
+  assert.deepEqual(accepted.attachments, [fileDescriptor('file', 'actual.txt', 'text/plain', bytes)]);
+  for (const attachments of [null, [], [{ field: 'fake', name: 'fake.pdf', byteSize: 1, sha256: 'forged' }]]) {
+    assert.equal((await post(route('contact'), { ...submission(), attachments })).status, 400);
+  }
+  assert.equal((await post(route('contact') + '/uploads', { submissionId: randomUUID(), screenshot, attachments: [] })).status, 400);
+});
+
+test('screenshot upload tickets accept JSON only, independently from file attachments', async t => {
+  const { route, state } = await fixture(t); const value = { ...submission(), screenshot };
+  const html = formData(); html.append('file', new Blob(['file']), 'file.txt');
+  assert.equal((await postForm(route('contact') + '/uploads', html)).status, 415);
+  const sdk = formData(value); sdk.append('file', new Blob(['file']), 'file.txt');
+  assert.equal((await postForm(route('contact') + '/uploads', sdk, true)).status, 415);
+  const encoded = new URLSearchParams({ _relay_key: publishableKey, screenshot: JSON.stringify(screenshot) });
+  assert.equal((await postForm(route('contact') + '/uploads', encoded)).status, 415);
+  assert.equal((await state()).submissions.length, 0);
+});
+
+test('backend limits enforce file count, individual bytes and aggregate bytes, including empty files', async t => {
+  const { route, state, fixtures } = await fixture(t);
+  fixtures.contact.configuration = { uploadLimits: { maxFiles: 2, maxFileBytes: 4, maxTotalFileBytes: 6 } };
+  const send = sizes => {
+    const form = formData(); for (const size of sizes) form.append('files', new Blob([Buffer.alloc(size, 0x61)]), `${size}.bin`);
+    return postForm(route('contact'), form);
+  };
+  assert.equal((await send([3, 3])).status, 200);
+  for (const sizes of [[0, 0, 0], [5], [4, 3]]) assert.equal((await send(sizes)).status, 413);
+  assert.equal((await state()).submissions.length, 1);
+});
+
+test('zero backend limits disable all file parts while text-only forms still work', async t => {
+  const { route, fixtures } = await fixture(t);
+  for (const key of Object.keys(uploadLimits)) {
+    fixtures.contact.configuration = { uploadLimits: { ...uploadLimits, [key]: 0 } };
+    const form = formData(); form.append('file', new Blob([]), 'empty.txt');
+    assert.equal((await postForm(route('contact'), form)).status, 413);
+    const text = formData(); text.append('message', 'allowed');
+    assert.equal((await postForm(route('contact'), text)).status, 200);
+  }
+});
+
+test('present malformed backend limits fail file submissions instead of silently falling back', async t => {
+  const { route, fixtures, state } = await fixture(t);
+  for (const limits of [null, {}, { maxFiles: 1, maxFileBytes: 1 }, { ...uploadLimits, maxFiles: '10' },
+    { ...uploadLimits, maxFileBytes: -1 }, { ...uploadLimits, maxTotalFileBytes: 1.5 }]) {
+    fixtures.contact.configuration = { uploadLimits: limits };
+    const form = formData(); form.append('file', new Blob(['a']), 'a.txt');
+    assert.equal((await postForm(route('contact'), form)).status, 400);
+  }
+  assert.equal((await state()).submissions.length, 0);
+});
+
+test('omitted backend limits fall back to ten files and three MiB without treating omission as zero', async t => {
+  const { route, fixtures, state } = await fixture(t);
+  fixtures.contact.configuration = { uploadLimits: undefined };
+  const valid = formData(); valid.append('file', new Blob(['allowed']), 'allowed.txt');
+  assert.equal((await postForm(route('contact'), valid)).status, 200);
+  const tooMany = formData(); for (let index = 0; index < 11; index++) tooMany.append('file', new Blob([]), '');
+  assert.equal((await postForm(route('contact'), tooMany)).status, 413);
+  const tooLarge = formData(); tooLarge.append('file', new Blob([Buffer.alloc(3 * 1024 * 1024 + 1)]), 'large.bin');
+  assert.equal((await postForm(route('contact'), tooLarge)).status, 413);
+  assert.equal((await state()).submissions.length, 1);
+});
+
+test('a configured file above three MiB is accepted without a hardcoded SDK cap', async t => {
+  const { route, fixtures, state } = await fixture(t); const bytes = Buffer.alloc(3 * 1024 * 1024 + 1, 0x5a);
+  fixtures.contact.configuration = { uploadLimits: { maxFiles: 1, maxFileBytes: bytes.length, maxTotalFileBytes: bytes.length } };
+  const form = formData(submission()); form.append('large', new Blob([bytes], { type: 'application/octet-stream' }), 'large.bin');
+  assert.equal((await postForm(route('contact'), form, true)).status, 200);
+  assert.deepEqual((await state()).submissions[0].submission.attachments, [fileDescriptor('large', 'large.bin', 'application/octet-stream', bytes)]);
+});
+
+test('field names, filenames and MIME types use UTF-8 byte bounds', async t => {
+  const { route, state } = await fixture(t);
+  const name = 'é'.repeat(64); const filename = 'न'.repeat(85); const mimeType = 'application/' + 'x'.repeat(115);
+  const valid = formData(); valid.append(name, ''); valid.append('file', new Blob(['a'], { type: mimeType }), filename);
+  assert.equal((await postForm(route('contact'), valid)).status, 200);
+  assert.deepEqual((await state()).submissions[0].submission.attachments, [fileDescriptor('file', filename, mimeType, Buffer.from('a'))]);
+  for (const [field, file, mime] of [['é'.repeat(65), 'valid', 'text/plain'], ['file', 'न'.repeat(86), 'text/plain'], ['file', 'valid', mimeType + 'x']]) {
+    const form = formData(); form.append(field, new Blob(['a'], { type: mime }), file);
+    assert.equal((await postForm(route('contact'), form)).status, 400);
+  }
+});
+
+test('decoded field names reject CR, LF and NUL rather than retaining control characters', async t => {
+  const { route, state } = await fixture(t);
+  for (const name of ['bad\rname', 'bad\nname', 'bad\0name']) {
+    const form = new URLSearchParams({ _relay_key: publishableKey }); form.append(name, 'value');
+    assert.equal((await postForm(route('contact'), form)).status, 400);
+  }
+  assert.equal((await state()).submissions.length, 0);
+});
+
+test('React Native percent-encoded filenames decode once before their UTF-8 bound is checked', async t => {
+  const { route, state } = await fixture(t); const original = 'न'.repeat(85);
+  const form = formData({ ...submission(), sdk: { name: 'relay-react-native', platform: 'react-native', version: '0.1.0' } });
+  form.append('files', new Blob(['a']), encodeURIComponent(original));
+  form.append('files', new Blob(['b']), encodeURIComponent('literal%2Fname.txt'));
+  assert.equal((await postForm(route('contact'), form, true)).status, 200);
+  assert.deepEqual((await state()).submissions[0].submission.attachments.map(file => file.name), [original, 'literal%2Fname.txt']);
+  for (const filename of ['%ZZ', '%0Aunsafe.txt', '%00unsafe.txt', '%0Dunsafe.txt', '%41'.repeat(256)]) {
+    const invalid = formData({ ...submission(), sdk: { name: 'relay-react-native', platform: 'react-native', version: '0.1.0' } });
+    invalid.append('file', new Blob(['a']), filename);
+    assert.equal((await postForm(route('contact'), invalid, true)).status, 400);
+  }
+  const html = formData(); html.append('file', new Blob(['a']), 'literal%2Fname.txt');
+  assert.equal((await postForm(route('contact'), html)).status, 200);
+  assert.equal((await state()).submissions.at(-1).submission.attachments[0].name, 'literal%2Fname.txt');
+});
+
+for (const multipart of [false, true]) test(`${multipart ? 'multipart' : 'URL-encoded'} text bounds count UTF-8 names and values, not SDK transport fields`, async t => {
+  const { route, state } = await fixture(t);
+  const valid = multipart ? formData(submission()) : new URLSearchParams({ _relay_key: publishableKey });
+  valid.append('x', 'é'.repeat(10_000) + 'a'.repeat(45_535));
+  assert.equal((await postForm(route('contact'), valid, multipart)).status, 200);
+  const invalid = multipart ? formData(submission()) : new URLSearchParams({ _relay_key: publishableKey });
+  invalid.append('x', 'é'.repeat(10_000) + 'a'.repeat(45_536));
+  assert.equal((await postForm(route('contact'), invalid, multipart)).status, 413);
+  assert.equal((await state()).submissions.length, 1);
+});
+
+test('caller part count excludes SDK metadata and HTML keys but includes empty files', async t => {
+  const { route, fixtures, state } = await fixture(t);
+  fixtures.contact.configuration = { uploadLimits: { ...uploadLimits, maxFiles: 1001 } };
+  const valid = formData(submission()); for (let index = 0; index < 1000; index++) valid.append('same', '');
+  assert.equal((await postForm(route('contact'), valid, true)).status, 200);
+  assert.equal((await state()).submissions[0].submission.data.same.length, 1000);
+  const html = formData(); for (let index = 0; index < 1000; index++) html.append('same', '');
+  assert.equal((await postForm(route('contact'), html)).status, 200);
+  const invalid = formData(); for (let index = 0; index < 1000; index++) invalid.append('same', '');
+  invalid.append('file', new Blob([]), '');
+  assert.equal((await postForm(route('contact'), invalid)).status, 400);
+});
+
+test('the raw multipart body limit is configurable and independent of file byte limits', async t => {
+  const { route, fixtures, state } = await fixture(t, { multipartBodyLimit: 4096 });
+  fixtures.contact.configuration = { uploadLimits: { maxFiles: 1, maxFileBytes: 8192, maxTotalFileBytes: 8192 } };
+  const large = formData(); large.append('file', new Blob([Buffer.alloc(5000)]), 'large.bin');
+  const rejected = await postForm(route('contact'), large);
+  assert.equal(rejected.status, 413); assert.match((await rejected.json()).error, /Request too large/);
+  const small = formData(); small.append('file', new Blob([Buffer.alloc(1000)]), 'small.bin');
+  assert.equal((await postForm(route('contact'), small)).status, 200);
+  assert.equal((await state()).submissions.length, 1);
+});
+
+test('multipart retries preserve the first accepted data and file hashes and cannot cross relays', async t => {
+  const { route, state } = await fixture(t); const value = submission();
+  const firstBody = formData(value); firstBody.append('message', 'original'); firstBody.append('files', new Blob(['original']), 'original.txt');
+  const first = await (await postForm(route('wait'), firstBody, true)).json();
+  const changed = () => { const form = formData(value); form.append('message', 'changed'); form.append('files', new Blob(['changed']), 'changed.txt'); return form; };
+  assert.deepEqual(await (await postForm(route('wait'), changed(), true)).json(), first);
+  assert.equal((await postForm(route('contact'), changed(), true)).status, 409);
+  const accepted = await state(); assert.equal(accepted.submissions.length, 1);
+  assert.deepEqual(accepted.submissions[0].submission.data, { message: 'original' });
+  assert.deepEqual(accepted.submissions[0].submission.attachments, [fileDescriptor('files', 'original.txt', 'application/octet-stream', Buffer.from('original'))]);
+});
+
+test('failed multipart acceptance may retry edited files using the original submission ID', async t => {
+  const { route, state } = await fixture(t); const value = submission();
+  const form = text => { const form = formData(value); form.append('message', text); form.append('file', new Blob([text]), 'data.txt'); return form; };
+  assert.equal((await postForm(route('fail-once'), form('first'), true)).status, 503);
+  assert.equal((await state()).submissions.length, 0);
+  const acceptedResponse = await postForm(route('fail-once'), form('second'), true);
+  assert.equal(acceptedResponse.status, 200); assert.equal((await acceptedResponse.json()).receipt.submissionId, value.submissionId);
+  const accepted = (await state()).submissions[0]; assert.equal(accepted.attempts, 2);
+  assert.deepEqual(accepted.submission.attachments, [fileDescriptor('file', 'data.txt', 'application/octet-stream', Buffer.from('second'))]);
+});
+
+test('a cancelled multipart wait does not accept files after its delay', async t => {
+  const { route, state } = await fixture(t); const value = submission(); const controller = new AbortController();
+  const form = formData(value); form.append('file', new Blob(['discarded']), 'discarded.txt');
+  const pending = postForm(route('wait'), form, true, { signal: controller.signal });
+  const cancelled = assert.rejects(pending, { name: 'AbortError' });
+  for (let attempt = 0; attempt < 100; attempt++) {
+    if ((await state()).requests.some(entry => entry.path.endsWith('/wait') && entry.status === null)) break;
+    await new Promise(resolve => setTimeout(resolve, 2));
+  }
+  controller.abort(); await cancelled; await new Promise(resolve => setTimeout(resolve, 250));
+  const accepted = await state(); assert.equal(accepted.submissions.length, 0);
+  assert.equal(accepted.requests.find(entry => entry.path.endsWith('/wait')).status, 'cancelled');
+});
+
+test('binary upload validates metadata before acceptance and never retains image bytes', async t => {
+  const { post, route, state } = await fixture(t); const value = submission();
+  const ticket = await (await post(route('contact') + '/uploads', { submissionId: value.submissionId, screenshot })).json();
+  assert.equal((await post(route('contact'), { ...value, screenshot, uploadId: ticket.uploadId })).status, 400);
+  assert.equal((await upload(ticket)).status, 204);
+  for (const extra of [{ uri: 'file:///private/image.png' }, { data: 'base64 bytes' }]) {
+    assert.equal((await post(route('contact'), { ...value, screenshot: { ...screenshot, ...extra }, uploadId: ticket.uploadId })).status, 400);
+  }
+  assert.equal((await post(route('contact'), { ...value, screenshot, uploadId: ticket.uploadId })).status, 200);
+  const duplicate = await (await post(route('contact') + '/uploads', { submissionId: value.submissionId, screenshot })).json();
+  assert.equal(duplicate.receipt.submissionId, value.submissionId); assert.equal(duplicate.url, undefined);
+  const accepted = (await state()).submissions[0].submission; assert.deepEqual(accepted.screenshot, screenshot); assert.equal(accepted.uploadId, undefined);
+});
+
+test('upload tickets bind submission, relay and PNG descriptor; no key goes to storage', async t => {
+  const { post, route } = await fixture(t); const value = submission();
+  const ticket = await (await post(route('contact') + '/uploads', { submissionId: value.submissionId, screenshot })).json();
+  const wrongPng = png(); wrongPng.writeUInt32BE(2, 16);
+  assert.equal((await upload(ticket, wrongPng)).status, 400);
+  const invalidHeader = png(); invalidHeader.writeUInt32BE(12, 8);
+  assert.equal((await upload(ticket, invalidHeader)).status, 400);
+  assert.equal((await upload(ticket, png(), { 'X-Relay-Key': publishableKey })).status, 400);
+  assert.equal((await upload(ticket)).status, 204);
+  assert.equal((await post(route('contact'), { ...submission(), screenshot, uploadId: ticket.uploadId })).status, 400);
+  assert.equal((await post(route('diagnostic'), { ...value, screenshot, uploadId: ticket.uploadId })).status, 400);
+  assert.equal((await post(route('no-screenshot') + '/uploads', { submissionId: value.submissionId, screenshot })).status, 400);
+  assert.equal((await post(route('contact') + '/uploads', { submissionId: value.submissionId, screenshot: { ...screenshot, byteSize: 9 * 1024 * 1024 } })).status, 400);
+  for (const image of [null, false, {}]) assert.equal((await post(route('contact'), { ...value, screenshot: image })).status, 400);
+});
+
+test('storage rejects missing, changed, duplicate or unexpected ticket fields', async t => {
+  const { post, route } = await fixture(t);
+  const ticket = await (await post(route('contact') + '/uploads', { submissionId: randomUUID(), screenshot })).json();
+  for (const fields of [{}, { key: 'wrong' }]) assert.equal((await upload({ ...ticket, fields })).status, 400);
+  for (const extra of ['key', 'file', '_relay_key']) {
+    const form = new FormData(); form.append('key', ticket.fields.key);
+    form.append('file', new Blob([png()], { type: 'image/png' }), 'test.png');
+    form.append(extra, extra === 'file' ? new Blob([png()], { type: 'image/png' }) : ticket.fields.key);
+    assert.equal((await fetch(ticket.url, { method: 'POST', body: form })).status, 400);
+  }
+  assert.equal((await upload(ticket)).status, 204);
+});
+
+test('failure retains a retry ID and succeeds on the second attempt', async t => {
+  const { post, route, state } = await fixture(t); const value = submission('diagnostic');
+  assert.equal((await post(route('fail-once'), value)).status, 503);
+  assert.equal((await post(route('fail-once'), value)).status, 200);
+  assert.equal((await state()).submissions[0].attempts, 2);
+});
+
+test('a waiting request can be canceled while another relay submits', async t => {
+  const { route, post, state } = await fixture(t); const controller = new AbortController();
+  const cancelledSubmission = submission();
+  const pending = fetch(route('wait'), { method: 'POST', headers: { 'X-Relay-Key': publishableKey, 'Content-Type': 'application/json' }, body: JSON.stringify(cancelledSubmission), signal: controller.signal });
+  const cancelled = assert.rejects(pending, { name: 'AbortError' });
+  for (let attempt = 0; attempt < 100; attempt++) { if ((await state()).requests.some(value => value.path.endsWith('/wait') && value.status === null)) break; await new Promise(resolve => setTimeout(resolve, 5)); }
+  assert.equal((await post(route('contact'), submission())).status, 200);
+  controller.abort(); await cancelled;
+  await new Promise(resolve => setTimeout(resolve, 250));
+  const accepted = await state();
+  assert.equal(accepted.submissions.length, 1);
+  assert.ok(accepted.submissions.every(value => value.receipt.submissionId !== cancelledSubmission.submissionId));
+  assert.equal(accepted.requests.find(value => value.path.endsWith('/wait')).status, 'cancelled');
+});
+
+test('upload failure cannot finalize; reset clears local state', async t => {
+  const { post, route, base, state } = await fixture(t); const value = submission();
+  const ticket = await (await post(route('upload-fail') + '/uploads', { submissionId: value.submissionId, screenshot })).json();
+  assert.equal((await upload(ticket)).status, 503);
+  assert.equal((await post(route('upload-fail'), { ...value, screenshot, uploadId: ticket.uploadId })).status, 400);
+  assert.equal((await post(base + '/_test/reset', {})).status, 200); assert.equal((await state()).submissions.length, 0);
+});

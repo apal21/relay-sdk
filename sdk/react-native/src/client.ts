@@ -1,235 +1,179 @@
-import type { FeedbackAPI, FeedbackConfiguration, FeedbackContext, FeedbackInvocationOptions, FeedbackInvocationResult, FeedbackOpenOptions, FeedbackOpenResult, FeedbackReport, JSONValue, SubmissionHandler } from './types';
-import { createDelivery, ScreenshotTooLargeError } from './delivery';
-import { snapshotPayload, utf8ByteSize } from './payload';
+import { cloneContext, prepareData, type PreparedData } from './data';
+import { deliver, httpURL, loadSettings, TransportError, type Envelope, type Snapshot } from './delivery';
+import { RelaySendError } from './errors';
+import { utf8ByteSize } from './payload';
+import type { RelayClient, RelayConfiguration, RelayContext, RelayErrorCode, RelayReceipt, RelaySendOptions } from './types';
 
-export class FeedbackInvocationError extends Error {
-  constructor(readonly reportId: string, message = 'Could not submit the event. Retry using the same reportId.') { super(message); }
-}
-
-export type SubmitRequest = { attemptId: string; reportJson: string; screenshotUri: string };
-type Subscription = { remove(): void };
 export interface NativeBridge {
-  initialize(configJson: string): Promise<void>;
-  refreshConfiguration(): Promise<void>;
-  open(optionsJson: string): Promise<string>;
-  invoke(optionsJson: string): Promise<string>;
-  close(): Promise<void>;
-  replaceContext(contextJson: string): Promise<void>;
-  clearContext(): Promise<void>;
-  setScreenshotEnabled(enabled: boolean): Promise<void>;
-  setShakeEnabled(enabled: boolean): Promise<void>;
-  shutdown(): Promise<void>;
-  completeSubmit(attemptId: string, success: boolean, errorMessage: string): Promise<void>;
-  onSubmitRequested(listener: (request: SubmitRequest) => void): Subscription;
-  onSubmitCancelled(listener: (event: { attemptId: string }) => void): Subscription;
+  createId(): string;
+  collect(optionsJson: string): Promise<string>;
+  inspectFiles(optionsJson: string): Promise<string>;
+  capture(optionsJson: string): Promise<string>;
+  release(operationId: string): Promise<void>;
+}
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+function nonempty(value: unknown, name: string): string {
+  const maximum = name === 'relayId' ? 128 : 512;
+  if (typeof value !== 'string' || !value.trim() || value.length > maximum) throw new TypeError(`${name} must be a nonempty string of at most ${maximum} characters.`);
+  const trimmed = value.trim();
+  if ((name === 'teamId' || name === 'relayId') && (trimmed === '.' || trimmed === '..')) throw new TypeError(`${name} cannot be a URL dot segment.`);
+  return trimmed;
 }
 
-function serialize(value: unknown): string {
-  const seen = new Set<object>();
-  function snapshot(item: unknown, depth: number): JSONValue {
-    if (depth > 20) throw new TypeError('Feedback context exceeds 20 levels.');
-    if (item === null || typeof item === 'string' || typeof item === 'boolean') return item;
-    if (typeof item === 'number' && Number.isFinite(item)) return item;
-    if (typeof item !== 'object') throw new TypeError('Feedback context must contain JSON values.');
-    if (seen.has(item)) throw new TypeError('Feedback context must not contain cycles.');
-    seen.add(item);
-    if (!Array.isArray(item) && Object.getPrototypeOf(item) !== Object.prototype && Object.getPrototypeOf(item) !== null) {
-      throw new TypeError('Feedback context must contain plain objects.');
-    }
-    let copy: JSONValue;
-    if (Array.isArray(item)) copy = Array.from({ length: item.length }, (_, index) => snapshot(item[index], depth + 1));
-    else {
-      const object: Record<string, JSONValue> = Object.create(null);
-      for (const key of Object.keys(item)) object[key] = snapshot((item as Record<string, unknown>)[key], depth + 1);
-      copy = object;
-    }
-    seen.delete(item);
-    return copy;
+/** Native only collects diagnostics and private PNG files; JavaScript owns delivery. */
+export function createClient(native: NativeBridge | null, configuration: RelayConfiguration): RelayClient {
+  if (!native) throw new TypeError('RelaySDK native module is unavailable. Rebuild the native app; Expo Go is unsupported.');
+  if (!configuration || typeof configuration !== 'object') throw new TypeError('Relay configuration is required.');
+  const appId = nonempty(configuration.appId, 'appId');
+  const teamId = nonempty(configuration.teamId, 'teamId');
+  const relayId = nonempty(configuration.relayId, 'relayId');
+  const key = nonempty(configuration.publishableKey, 'publishableKey');
+  if (/[^\x21-\x7e]/.test(key)) throw new TypeError('publishableKey must contain visible ASCII characters.');
+  const suppliedBaseUrl = configuration.baseUrl;
+  if (suppliedBaseUrl !== undefined && typeof suppliedBaseUrl !== 'string') throw new TypeError('baseUrl must be a string.');
+  const baseUrl = httpURL(suppliedBaseUrl ?? 'https://api.feedbackrelay.app', true);
+  const endpoint = `${baseUrl}/v1/sdk/teams/${encodeURIComponent(teamId)}/relays/${encodeURIComponent(relayId)}`;
+  const identity: Record<string, string> = { appId };
+  for (const field of ['appVersion', 'appBuild'] as const) {
+    const value = configuration[field];
+    if (value !== undefined) identity[field] = nonempty(value, field);
   }
-  const json = JSON.stringify(snapshot(value, 0));
-  if (utf8ByteSize(json) > 64 * 1024) throw new TypeError('Feedback context exceeds 64 KiB.');
-  return json;
-}
-
-function contextJson(context: FeedbackContext): string {
-  if (!context || Array.isArray(context) || typeof context !== 'object') throw new TypeError('Feedback context must be an object.');
-  return serialize(context);
-}
-
-/** Separated from the RN import so the acknowledgement protocol can be tested. */
-export function createFeedbackClient(native: NativeBridge | null): FeedbackAPI {
-  let handler: SubmissionHandler | undefined;
-  let subscriptions: Subscription[] = [];
-  let generation = 0;
-  let initialized = false;
-  let lifecycle = Promise.resolve();
-  let transitions = 0;
-  const attempts = new Map<string, AbortController>();
-
-  const bridge = (): NativeBridge => {
-    if (!native) throw new Error('FeedbackSDK native module is unavailable. Rebuild the native app; Expo Go is unsupported.');
-    return native;
+  const suppliedScreenshot = configuration.screenshot;
+  const screenshotsAllowed = suppliedScreenshot === undefined ? true : suppliedScreenshot;
+  if (typeof screenshotsAllowed !== 'boolean') throw new TypeError('screenshot must be boolean.');
+  const suppliedContext = configuration.context;
+  let context: RelayContext = suppliedContext === undefined ? {} : cloneContext(suppliedContext);
+  let destroyed = false;
+  const active = new Map<string, AbortController>();
+  const release = (operationId: string) => {
+    try { void native.release(operationId).catch(() => {}); } catch { /* Runtime invalidation owns native cleanup. */ }
   };
-  const ready = (): NativeBridge => {
-    if (!initialized || transitions) throw new Error('Call and await Feedback.initialize before using the SDK.');
-    return bridge();
-  };
-  function cancelAll() {
-    for (const controller of attempts.values()) controller.abort();
-    attempts.clear();
-  }
-  function removeListeners() {
-    for (const subscription of subscriptions) subscription.remove();
-    subscriptions = [];
-  }
-  function enqueue(action: () => Promise<void>): Promise<void> {
-    transitions++;
-    const operation = lifecycle.then(action).finally(() => { transitions--; });
-    // Publish the gate before cancellation hooks or native code can reenter the API.
-    lifecycle = operation.catch(() => {});
-    return operation;
-  }
-  async function submit(request: SubmitRequest, session: number) {
-    if (session !== generation || attempts.has(request.attemptId)) return;
-    const activeHandler = handler;
-    if (!activeHandler) return;
-    const controller = new AbortController();
-    attempts.set(request.attemptId, controller);
-    let success = false;
-    let errorMessage = '';
+
+  async function send(input: unknown, options: RelaySendOptions = {}): Promise<RelayReceipt> {
+    const invokedAt = new Date().toISOString();
+    let submissionId = native!.createId();
+    const fail = (code: RelayErrorCode, message: string): never => { throw new RelaySendError(code, submissionId, message); };
+    let signal: AbortSignal | undefined;
+    let localContext: RelayContext;
+    let screenshot: boolean;
+    let wasAborted = false;
     try {
-      const report = JSON.parse(request.reportJson) as FeedbackReport;
-      if (report.screenshot && request.screenshotUri) {
-        report.screenshot = { ...report.screenshot, uri: request.screenshotUri };
-      } else {
-        delete report.screenshot;
+      if (arguments.length > 2 || !options || typeof options !== 'object') throw new TypeError();
+      const prototype = Object.getPrototypeOf(options);
+      if ((prototype !== Object.prototype && prototype !== null) || Reflect.ownKeys(options).some(key => typeof key !== 'string' || !['submissionId', 'signal', 'context', 'screenshot'].includes(key))) throw new TypeError();
+      const providedId = options.submissionId;
+      if (providedId !== undefined) {
+        if (typeof providedId !== 'string' || !uuid.test(providedId)) throw new TypeError();
+        submissionId = providedId;
       }
-      const result = activeHandler(report, { signal: controller.signal });
-      if (!result || typeof result.then !== 'function') throw new TypeError('onSubmit must return a Promise.');
-      await result;
-      success = true;
-    } catch (error) {
-      // Only this fixed SDK message may cross the bridge; host errors remain private.
-      if (error instanceof ScreenshotTooLargeError) errorMessage = error.message;
-    }
-    if (controller.signal.aborted || session !== generation || attempts.get(request.attemptId) !== controller) return;
-    // Native invalidation can race completion; never leave an unhandled rejection.
-    try { await bridge().completeSubmit(request.attemptId, success, errorMessage); } catch { /* Native teardown owns cancellation. */ }
-    finally { if (attempts.get(request.attemptId) === controller) attempts.delete(request.attemptId); }
-  }
-
-  return {
-    async invoke(input?: unknown, options: FeedbackInvocationOptions = {}): Promise<FeedbackInvocationResult> {
-      ready();
-      const context = options.context;
-      const screenshotEnabled = options.screenshotEnabled;
-      const reportId = options.reportId;
-      if (screenshotEnabled !== undefined && typeof screenshotEnabled !== 'boolean') throw new TypeError('screenshotEnabled must be boolean.');
-      if (reportId !== undefined && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(reportId)) throw new TypeError('reportId must be a UUID.');
-      const json = JSON.stringify({
-        data: snapshotPayload(input),
-        ...(context !== undefined ? { context: JSON.parse(contextJson(context)) } : {}),
-        ...(screenshotEnabled !== undefined ? { screenshotEnabled } : {}),
-        ...(reportId !== undefined ? { reportId } : {}),
-      });
-      // Input hooks can start teardown; recheck before entering native code.
-      const result = JSON.parse(await ready().invoke(json)) as Record<string, unknown>;
-      if (result.status === 'failed' && typeof result.reportId === 'string') {
-        const oversized = 'Event screenshot exceeds 8 MiB. Retry with screenshotEnabled: false and the same reportId.';
-        throw new FeedbackInvocationError(result.reportId, result.message === oversized ? oversized : undefined);
+      signal = options.signal;
+      if (signal !== undefined) {
+        wasAborted = signal.aborted;
+        if (typeof wasAborted !== 'boolean' || typeof signal.addEventListener !== 'function' || typeof signal.removeEventListener !== 'function') throw new TypeError();
       }
-      if (result.status === 'presented' || result.status === 'alreadyOpen') return { status: result.status };
-      if (result.status === 'submitted' && typeof result.reportId === 'string') return { status: 'submitted', reportId: result.reportId };
-      throw new Error('Invalid trigger invocation result.');
-    },
-    async initialize(configuration: FeedbackConfiguration) {
-      if (!configuration || (configuration.onSubmit !== undefined) === (configuration.delivery !== undefined)) throw new TypeError('Exactly one of onSubmit or delivery is required.');
-      if (configuration.onSubmit !== undefined && typeof configuration.onSubmit !== 'function') throw new TypeError('An asynchronous onSubmit handler is required.');
-      const nextHandler = configuration.delivery !== undefined ? createDelivery(configuration.delivery) : configuration.onSubmit!;
-      const config: Record<string, unknown> = {};
-      if (configuration.delivery && configuration.remoteConfiguration) throw new TypeError('delivery already supplies the configuration service.');
-      const remote = configuration.delivery ?? configuration.remoteConfiguration;
-      if (remote) {
-        if (!configuration.delivery) createDelivery(remote); // Reuse service validation without sending a report.
-        config.remoteConfiguration = {
-          baseUrl: remote.baseUrl, projectId: remote.projectId, triggerId: remote.triggerId, publishableKey: remote.publishableKey,
-          ...(remote.timeoutMs !== undefined ? { timeoutMs: remote.timeoutMs } : {}),
-        };
-      }
-      for (const key of ['appId', 'appVersion', 'appBuild'] as const) {
-        const value = configuration[key];
-        if (value !== undefined) {
-          if (typeof value !== 'string') throw new TypeError(`${key} must be a string.`);
-          config[key] = value;
-        }
-      }
-      for (const key of ['screenshotEnabled', 'shakeEnabled'] as const) {
-        const value = configuration[key];
-        if (value !== undefined) {
-          if (typeof value !== 'boolean') throw new TypeError(`${key} must be a boolean.`);
-          config[key] = value;
-        }
-      }
-      const context = configuration.context;
-      if (context !== undefined) config.context = JSON.parse(contextJson(context));
-      const configJson = JSON.stringify(config);
-      const module = bridge();
-      return enqueue(async () => {
-        if (initialized) throw new Error('Feedback is already initialized. Call shutdown before initializing again.');
-        handler = nextHandler;
-        const session = ++generation;
+      const suppliedScreenshot = options.screenshot;
+      screenshot = suppliedScreenshot === undefined ? true : suppliedScreenshot;
+      if (typeof screenshot !== 'boolean') throw new TypeError();
+      const suppliedContext = options.context;
+      localContext = cloneContext(suppliedContext === undefined ? context : suppliedContext);
+    } catch { return fail('invalid-options', 'Check submissionId, signal, context and screenshot options.'); }
+    if (destroyed) return fail('destroyed', 'Relay client has been destroyed.');
+    if (wasAborted) return fail('cancelled', 'Relay submission was cancelled.');
+    if (active.size >= 4) return fail('busy', 'Four Relay submissions are already in progress. Try again after one finishes.');
+    const operationId = native!.createId();
+    const controller = new AbortController();
+    active.set(operationId, controller);
+    const abort = () => { controller.abort(); release(operationId); };
+    let nativeStarted = false;
+    const check = () => {
+      if (controller.signal.aborted) fail('cancelled', 'Relay submission was cancelled.');
+      if (destroyed) fail('destroyed', 'Relay client has been destroyed.');
+    };
+    try {
+      try {
+        signal?.addEventListener('abort', abort, { once: true });
+        if (signal?.aborted) abort();
+      } catch { return fail('invalid-options', 'signal must support abort listeners.'); }
+      let prepared: PreparedData;
+      try { prepared = prepareData(input); }
+      catch (error) { return fail('invalid-data', error instanceof TypeError ? error.message : 'Could not prepare Relay data.'); }
+      check();
+      const attachmentURIs = prepared.parts?.flatMap(([, value]) => typeof value === 'string' ? [] : [value.uri]) ?? [];
+      let snapshot: Snapshot = { app: { id: appId, ...(identity.appVersion ? { version: identity.appVersion } : {}), ...(identity.appBuild ? { build: identity.appBuild } : {}) }, device: {} };
+      try {
+        nativeStarted = true;
+        const collected = JSON.parse(await native!.collect(JSON.stringify({ operationId, ...identity }))) as Snapshot;
+        if (collected.app?.id === appId && collected.device && typeof collected.device === 'object' && !Array.isArray(collected.device)) snapshot = { app: collected.app, device: collected.device };
+      } catch { /* Diagnostics are best effort; supplied data can still be sent. */ }
+      check();
+      const settings = await loadSettings(endpoint, key, controller.signal);
+      check();
+      if (!settings.enabled) return fail('disabled', 'This relay is disabled by the service.');
+      if (attachmentURIs.length) {
+        const limits = settings.uploadLimits;
+        if (!limits.maxFiles || !limits.maxFileBytes || !limits.maxTotalFileBytes) return fail('invalid-data', 'File uploads are disabled for this relay.');
+        if (attachmentURIs.length > limits.maxFiles) return fail('invalid-data', 'The form contains more files than this relay allows.');
+        let timer: ReturnType<typeof setTimeout> | undefined;
         try {
-          subscriptions.push(module.onSubmitRequested(request => { void submit(request, session); }));
-          subscriptions.push(module.onSubmitCancelled(({ attemptId }) => {
-            if (session !== generation) return;
-            attempts.get(attemptId)?.abort();
-            attempts.delete(attemptId);
-          }));
-          await module.initialize(configJson);
-          initialized = true;
+          const result = JSON.parse(await Promise.race([
+            native!.inspectFiles(JSON.stringify({ operationId, attachmentURIs, uploadLimits: limits })),
+            new Promise<string>((_resolve, reject) => { timer = setTimeout(() => { release(operationId); reject(new Error('File metadata timed out.')); }, 5000); }),
+          ])) as { attachments?: number[] };
+          const sizes = result.attachments;
+          if (!Array.isArray(sizes) || sizes.length !== attachmentURIs.length || sizes.some(size => !Number.isSafeInteger(size) || size < 0 || size > limits.maxFileBytes) || sizes.reduce((sum, size) => sum + size, 0) > limits.maxTotalFileBytes) throw new Error('Invalid attachment sizes.');
         } catch (error) {
-          generation++;
-          cancelAll();
-          removeListeners();
-          handler = undefined;
-          throw error;
+          if (error && typeof error === 'object' && 'code' in error && error.code === 'E_BUSY') return fail('busy', 'Native file processing is busy. Try again after the current work finishes.');
+          return fail('invalid-data', 'Files must be readable, have a known size and fit this relay’s upload limits. Copy unavailable files into your app cache, then retry.');
         }
-      });
-    },
-    async refreshConfiguration() { await ready().refreshConfiguration(); },
-    async open(options: FeedbackOpenOptions = {}): Promise<FeedbackOpenResult> {
-      const config: Record<string, unknown> = {};
-      const context = options.context;
-      if (context !== undefined) config.context = JSON.parse(contextJson(context));
-      const screenshotEnabled = options.screenshotEnabled;
-      if (screenshotEnabled !== undefined) {
-        if (typeof screenshotEnabled !== 'boolean') throw new TypeError('screenshotEnabled must be a boolean.');
-        config.screenshotEnabled = screenshotEnabled;
+        finally { clearTimeout(timer); }
+        check();
       }
-      const result = await ready().open(JSON.stringify(config));
-      if (result !== 'presented' && result !== 'alreadyOpen') throw new Error(`Unexpected FeedbackSDK presentation result: ${result}`);
-      return result;
+      if (screenshotsAllowed && screenshot && settings.screenshotEnabled) {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          const captured = await Promise.race([
+            native!.capture(JSON.stringify({ operationId, captureDeadline: Date.now() + 5000 })),
+            new Promise<string>(resolve => { timer = setTimeout(() => { release(operationId); resolve('null'); }, 5000); }),
+          ]);
+          snapshot.screenshot = JSON.parse(captured) ?? undefined;
+        } catch { /* Capture failure produces a submission without an image. */ }
+        finally { clearTimeout(timer); }
+      }
+      check();
+      const envelope: Envelope = {
+        schemaVersion: 2, submissionId, invokedAt, kind: prepared.kind, ...(prepared.parts ? {} : { data: prepared.data! }),
+        app: snapshot.app, sdk: { name: 'relay-react-native', version: '0.1.0', platform: 'react-native' },
+        device: snapshot.device, context: localContext,
+      };
+      if (utf8ByteSize(JSON.stringify(envelope)) > 128 * 1024) return fail('invalid-data', 'Combined Relay data, context and diagnostics exceed 128 KiB.');
+      const receipt = await deliver(endpoint, key, envelope, snapshot.screenshot, controller.signal, prepared.parts);
+      check();
+      return receipt;
+    } catch (error) {
+      check();
+      if (error instanceof RelaySendError) throw error;
+      if (error instanceof TransportError) return fail(error.code, error.message);
+      return fail('delivery', 'Could not submit to Relay. Retry with the same submissionId.');
+    } finally {
+      try { signal?.removeEventListener('abort', abort); } catch { /* A broken signal must not block native cleanup. */ }
+      try { if (nativeStarted) await native!.release(operationId); }
+      catch { /* Runtime invalidation owns native cleanup. */ }
+      finally { active.delete(operationId); }
+    }
+  }
+  return {
+    send,
+    setContext(value) {
+      if (destroyed) throw new Error('Relay client has been destroyed.');
+      const snapshot = cloneContext(value);
+      if (destroyed) throw new Error('Relay client has been destroyed.');
+      context = snapshot;
     },
-    async close() { await ready().close(); },
-    async replaceContext(context) { await ready().replaceContext(contextJson(context)); },
-    async clearContext() { await ready().clearContext(); },
-    async setScreenshotEnabled(enabled) {
-      if (typeof enabled !== 'boolean') throw new TypeError('enabled must be a boolean.');
-      await ready().setScreenshotEnabled(enabled);
-    },
-    async setShakeEnabled(enabled) {
-      if (typeof enabled !== 'boolean') throw new TypeError('enabled must be a boolean.');
-      await ready().setShakeEnabled(enabled);
-    },
-    async shutdown() {
-      return enqueue(async () => {
-        if (!initialized) return;
-        initialized = false;
-        generation++;
-        cancelAll();
-        try { await bridge().shutdown(); }
-        finally { removeListeners(); handler = undefined; }
-      });
+    clearContext() { if (!destroyed) context = {}; },
+    destroy() {
+      if (destroyed) return;
+      destroyed = true; context = {};
+      for (const [id, controller] of active) { controller.abort(); release(id); }
     },
   };
 }

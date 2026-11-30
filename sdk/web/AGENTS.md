@@ -1,86 +1,47 @@
-# Web feedback SDK: agent guide
+# Web agent guide
 
-Use this guide to integrate the existing SDK into a browser app. Read the app's own instructions and [README.md](README.md) first. It is framework-neutral; reuse the app's lifecycle and UI without recreating the SDK dialog or transport.
+Read the host instructions and [README.md](README.md). Keep the host's UI/framework.
 
-## Install and initialize
+## Integrate
 
-1. The package is unpublished. In its source checkout, use Node.js 26, `npm ci` and `npm pack`; install `feedback-sdk-web-0.1.0.tgz` in the app. Use the host's existing ESM/TypeScript build tool.
-2. Imports are safe during server rendering. Create the app-owned client and invoke it in browser code after the DOM exists; do not open a form on the server.
-3. Retain one client between actions. `appId` is required report metadata. Replace all service placeholders with supplied values; do not invent an API, account or key.
+Install the packed @feedbackrelay/web package. `createRelayClient` requires appId/teamId/relayId/publishableKey; optional settings include baseUrl, app release, context, screenshot restriction and private selectors. `send(input, options?)` returns a receipt Promise. Imports stay SSR-safe; sends need a browser.
 
-```ts
-import { createFeedback } from '@feedback-sdk/web';
+Browser FormData/File/Blob uploads real files. Empty files count; never remove caller parts silently. Snapshot without mutating the form. Native HTML uses hidden _relay_key; enhanced forms remove reserved fields before SDK send. No script is required for plain HTML, which returns JSON and adds no SDK diagnostics/capture.
 
-const client = createFeedback({
-  appId: 'com.example.app',
-  delivery: {
-    baseUrl: 'https://your-api.example.com',
-    projectId: 'your-project-uuid',
-    triggerId: 'your-trigger-uuid',
-    publishableKey: 'your-publishable-project-key',
-  },
-});
-```
+## Errors, objects and retry
 
-Choose exactly one mode: `delivery` or an async `onSubmit`. A custom handler can fetch backend settings through `remoteConfiguration` instead of `delivery`. Callback-only local mode always uses the fixed form and defaults to capture on/shortcut off. Do not silently replace a failed production connection with local success.
-
-## Invoke the configured trigger
-
-From an existing browser action, await and catch errors:
+With an existing client, keep retry state in its owner:
 
 ```ts
-const result = await client.invoke({ screen: 'help' });
-```
-
-- `result.status` is `presented`, `alreadyOpen` or `submitted`. Only `submitted` confirms acceptance and includes `reportId`. Forms return before user submission; another call keeps original draft/data. Another pending event call rejects as busy.
-- `form` opens a fixed text area, optional removable screenshot, Submit and Close. `event` sends without UI. `open()` remains form-only; use `invoke` when backend type selects the action. Do not add dynamic fields, a media picker or global error listeners.
-- Pass strings, errors and objects directly to `invoke`. The SDK produces bounded JSON-safe data with available error details and circular/shared reference markers. Do not use `JSON.stringify(error)` or add another serializer. Redaction is limited to common credential keys, not secrets embedded in strings.
-- Context is separate strict JSON. Use `setContext`, `clearContext` or invocation options; per-invocation context replaces configured context. On logout, `close()` before clearing identity context.
-
-## Backend configuration
-
-One client uses one `triggerId`. Built-in delivery GETs settings and POSTs reports at the same URL, with `X-Feedback-Key`:
-
-```text
-/v1/sdk/projects/{projectId}/triggers/{triggerId}
-```
-
-A compatible GET response is:
-
-```json
-{
-  "schemaVersion": 1,
-  "type": "form",
-  "enabled": true,
-  "screenshotEnabled": true,
-  "shakeEnabled": false,
-  "shortcut": null
+import { RelaySendError } from '@feedbackrelay/web';
+let failed: { input: unknown; submissionId: string } | undefined;
+async function report(input: unknown, submissionId?: string) {
+  failed = undefined;
+  try { return await relay.send(input, { submissionId }); }
+  catch (error) {
+    if (error instanceof RelaySendError) failed = { input, submissionId: error.submissionId };
+    throw error;
+  }
 }
 ```
 
-The backend controls type, enabled state, screenshots and an optional form shortcut. Events ignore shake/shortcut; web has no shake detector. `invoke` awaits initial settings. Use `refreshConfiguration()` for later changes; there is no polling or persistent cache. Do not use `formId` or append `/configuration` or `/events`. The SDK handles `/uploads`, binary upload and matching acceptance receipts. Allow CORS for GET, POST, OPTIONS, `Content-Type` and `X-Feedback-Key`; the storage upload also needs suitable CORS. Keys are publishable scope identifiers, not app attestation. Never embed server credentials.
+Call `report(caughtError)` inside existing error handling; catch reporting failure without replacing app recovery. Do not stringify errors. `report({ screen: 'Checkout' })` sends exact JSON; cycles are handled automatically. A manual Retry copies/checks failed, then calls `report(saved.input, saved.submissionId)` and handles its rejection. New occurrences omit the ID. Canceling cannot retract accepted data; the service must deduplicate IDs.
 
-## Privacy, cancellation and cleanup
+## Lifetime and changes
 
-- This platform uses `screenshot: false` in configuration/invocation options, or `setScreenshotEnabled(false)`, as a host privacy restriction. Do not substitute the native option name `screenshotEnabled`. Enabling cannot override backend disabling. Event screenshots have no preview or user Submit step.
-- The built-in lazy renderer approximates the visible DOM; do not install another renderer or request screen sharing. Mark sensitive regions with `data-feedback-private` or initialization `privateSelectors`. Password fields, SDK UI and iframe content are excluded. Exclusions affect the clone, not the live page; unsupported CSS/cross-origin content can be missing.
-- Connected shortcuts come from the backend; `setShortcut` is local-mode only. Do not duplicate SDK keyboard listeners. Shortcuts run only in a focused, visible document and ignore editable fields, repeated keys and input composition.
-- A custom `onSubmit(report, { signal })` must return a Promise, await all work, reject on failure and observe cancellation. Screenshots use `Blob`, not base64; ordinary JSON serialization does not upload them. Form failure retains its draft/ID.
-- Event delivery failure exposes exported `FeedbackInvocationError.reportId`; explicitly retry with original input and `{ reportId }`, optionally `screenshot: false` for an oversized image. There is no automatic retry or queue. An invocation `signal` or `close()` cancels cooperatively.
-- `close()` discards current work and keeps the client reusable. `destroy()` is terminal; call it when its owner is permanently removed. In React, use an effect/ref with cleanup; avoid destroying on a Back/Forward-cache `pagehide` event whose `persisted` flag is true.
-- Add no dependencies, diagnostic collection, permissions, assets or tracking. Keep host disclosures accurate for supplied data and screenshots.
+Use AbortSignal for one send and destroy for final cleanup. Preserve lazy DOM capture, password/private/iframe exclusions and the live page. data-relay-private/privateSelectors control masking; no screen sharing.
 
-## Verify an integration or SDK change
+Edit src/index.ts, data.ts, payload.ts, delivery.ts, metadata.ts or capture.ts as appropriate. Keep types and README examples aligned. Run typecheck, unit and package checks; capture/transport changes also need serial browser checks from the README. Verify the installed archive and preserve third-party notices. Report unavailable browsers honestly.
 
-Run the host's build/type checks. Check form removal/retry/Close, focus restoration, the configured shortcut/event path and server-rendering imports where applicable. Do not claim live delivery without a compatible service.
+## Contract and safety rules
 
-For SDK source changes, `src/index.ts` owns the client lifecycle; `types.ts`, `delivery.ts`, `payload.ts`, `capture.ts` and `dialog.ts` separate API, network, input, capture and UI behavior. Keep README examples/declarations aligned. From this SDK source directory:
+- Bind `teamId`/`relayId` at creation. Use one client per destination, at most four active sends per client. When replacing a client, clear its owner's saved retry state.
+- `send` preserves ordinary JSON. Errors, cycles and other non-JSON values get a size-limited diagnostic summary. Valid JSON over a byte/depth/node limit must fail, never silently truncate. No diagnostic flag, converter or extra send method.
+- GET current settings, then POST to `/v1/sdk/teams/{teamId}/relays/{relayId}` with `X-Relay-Key`. Use the actual body type: JSON envelope is `application/json`; form data is multipart with a generated boundary. Each file part has its own MIME type.
+- Preserve form order/repeats/binary. Reject caller `_relay_` names; append `_relay_metadata` JSON with `kind: data` and no `data` member. Captured screenshots use their separate `/uploads` flow.
+- Apply valid backend uploadLimits after GET, before file reads/capture/upload. Omitted limits on a valid enabled response use 10 files/3 MiB each/total; backend values may raise/lower them. Any zero disables file parts. Null/malformed limits or a failed/disabled GET never authorize fallback sends.
+- Keep the README's resource bounds: JSON/context 64 KiB each, metadata 128 KiB, diagnostics 32 KiB, multipart 1,000 caller parts/64 KiB names+text and screenshot 8 MiB/5-second capture budget. These are separate from file policy.
+- Context replaces rather than merges and is copied per send. Cancel old-user work before clearing identity context. Global/backend capture restrictions win over per-send enabling.
+- Only diagnostic summaries redact common credential keys. Exact JSON, context, fields/files and screenshots are not automatically redacted. Keep app error recovery separate from reporting failure.
 
-```sh
-npm ci
-npm run typecheck
-npm test
-npm run test:package
-```
-
-UI/capture/shortcut changes also need `npm run test:browser` after `npx playwright install`. These commands require the source checkout; installed archives contain no development tools. Documentation-only changes need link/example/package checks, not the full browser suite. Report unavailable checks; preserve third-party notices, licensing and the lazy renderer. Do not publish unless requested.
+The app owns all UI and file selection. Add no UI, automatic error interception, polling, gestures, queue, permissions or runtime dependency. Preserve required resources/notices. Licensing stays UNLICENSED; do not publish unless requested.

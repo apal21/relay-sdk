@@ -4,18 +4,20 @@ apply plugin: 'com.facebook.react'
 
 react {
     jsRootDir = file('../src')
-    libraryName = 'FeedbackSDKSpec'
-    codegenJavaPackageName = 'dev.feedback.reactnative'
+    libraryName = 'RelaySDKSpec'
+    codegenJavaPackageName = 'app.feedbackrelay.reactnative'
 }
 
 android {
-    namespace 'dev.feedback.sdk'
+    namespace 'app.feedbackrelay.reactnative'
     compileSdk rootProject.ext.has('compileSdkVersion') ? rootProject.ext.compileSdkVersion : 36
-    defaultConfig { minSdk 24 }
+    defaultConfig {
+        minSdk 24
+        testInstrumentationRunner 'app.feedbackrelay.reactnative.ContentUriTests'
+    }
     sourceSets {
         main {
             java.srcDirs += ['../native/android/java']
-            res.srcDirs += ['../native/android/res']
             manifest.srcFile '../native/android/AndroidManifest.xml'
         }
     }

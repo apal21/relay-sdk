@@ -1,92 +1,49 @@
-# React Native feedback SDK: agent guide
+# React Native agent guide
 
-Use this guide to integrate the existing SDK into a React Native app. Read the app's own instructions and [README.md](README.md) first. Use the native SDK UI and transport; do not recreate them in React.
+Read the host instructions and [README.md](README.md). Use the host's UI.
 
-## Install and initialize
+## Integrate
 
-1. Check the host versions before editing: React Native `>=0.86.3 <0.87`, New Architecture, and React `^19.2.3` paired with that host. Native minimums are iOS 15.1 and Android API 24; the host may require higher versions.
-2. The package is unpublished. From the SDK source checkout use Node.js 26 and `npm ci`, then `npm pack`. Install the resulting `feedback-sdk-react-native-0.1.0.tgz` in the host. Do not link the SDK's development directory or install a second React copy.
-3. Install iOS pods using the host's existing workflow and rebuild both native targets. Expo requires a native development/production build with compatible peers; Expo Go cannot load the module. Do not install the standalone Swift/Kotlin SDKs as well.
-4. Keep one initialization owner near the app root. The exported `Feedback` object is a singleton: one active native client and trigger per JavaScript runtime. Replace the placeholders with supplied service values.
+Use @feedbackrelay/react-native on RN >=0.86.3 <0.87, New Architecture and compatible React ^19.2.3. SDK minimums are iOS 15.1/API 24; hosts may require more. Install the archive, pods and rebuild. Expo needs a native build; Expo Go is unsupported.
 
-```ts
-import Feedback from '@feedback-sdk/react-native';
+`createRelayClient({appId,teamId,relayId,publishableKey,...})` returns immediately; `send(input, options?)` returns a receipt Promise. No singleton/startup call is needed. Web screens use a host relay.web.ts adapter importing @feedbackrelay/web, not native bindings or a WebView.
 
-await Feedback.initialize({
-  delivery: {
-    baseUrl: 'https://your-api.example.com',
-    projectId: 'your-project-uuid',
-    triggerId: 'your-trigger-uuid',
-    publishableKey: 'your-publishable-project-key',
-  },
-});
-```
+FormData accepts {uri,name?,type?} files. file:// works; some Android content:// providers cannot supply a usable length. On inspection failure, copy into host cache and send file://. Keep caller files readable/unchanged through send/retry; never delete them. A URI object outside FormData remains JSON. JavaScript uses the installed RN fetch and never reads image/file bytes or base64.
 
-Use this inside existing asynchronous setup and handle failure in the app. Await initialization before other operations. Cleanup must call `shutdown()` even when initialization is pending; lifecycle transitions are serialized for React StrictMode. A second initialized instance is unsupported; await shutdown before intentional reinitialization.
+## Errors, objects and retry
 
-## Invoke the configured trigger
+With an existing client, keep retry state in its owner:
 
 ```ts
-const result = await Feedback.invoke({ screen: 'help' });
-```
-
-- `result.status` is `presented`, `alreadyOpen` or `submitted`. Only `submitted` confirms acceptance and includes `reportId`. Forms return before user submission; another form call keeps original data/options. Another pending event call rejects as busy.
-- `form` renders the native fixed text area, optional removable screenshot, Submit and Close. `event` sends without UI. `open()` is form-only; use `invoke` when backend type selects the action. An event can proceed without a native foreground host, omitting its image/window diagnostics; the JavaScript runtime must still be running.
-- Pass strings, errors and other values directly to `invoke`. JavaScript creates bounded JSON-safe data, preserving available error details and circular/shared reference markers before crossing the native bridge. Do not add another serializer or forward live objects/base64 images through native bindings.
-- Context is separate strict JSON. Use `replaceContext`, `clearContext` or invocation options; per-invocation context replaces configured context. On logout, await `close()` before clearing identity context.
-
-## Backend and submission mode
-
-One initialization uses one `triggerId`; no per-call override exists. Built-in delivery uses GET for settings and POST for reports at the same URL, with `X-Feedback-Key`:
-
-```text
-/v1/sdk/projects/{projectId}/triggers/{triggerId}
-```
-
-A compatible GET response is:
-
-```json
-{
-  "schemaVersion": 1,
-  "type": "form",
-  "enabled": true,
-  "screenshotEnabled": true,
-  "shakeEnabled": false,
-  "shortcut": null
+import { RelaySendError } from '@feedbackrelay/react-native';
+let failed: { input: unknown; submissionId: string } | undefined;
+async function report(input: unknown, submissionId?: string) {
+  failed = undefined;
+  try { return await relay.send(input, { submissionId }); }
+  catch (error) {
+    if (error instanceof RelaySendError) failed = { input, submissionId: error.submissionId };
+    throw error;
+  }
 }
 ```
 
-The backend controls type, enabled state, screenshots and optional form shake. Events ignore shake/shortcut; `shortcut` is for web. Native initialization fetches settings before resolving. Use `refreshConfiguration()` for later changes; there is no polling or persistent cache. Do not use `formId` or append `/configuration` or `/events`. The SDK handles `/uploads`, binary upload and acceptance; await all steps. Never embed server credentials or treat a publishable key/app ID as proof of app authenticity.
+Call `report(caughtError)` inside existing error handling; catch reporting failure without replacing app recovery. Do not stringify errors. `report({ screen: 'Checkout' })` sends exact JSON; cycles are handled automatically. A manual Retry copies/checks failed, then calls `report(saved.input, saved.submissionId)` and handles its rejection. New occurrences omit the ID. Canceling cannot retract accepted data; the service must deduplicate IDs.
 
-Choose exactly one mode: `delivery` or an async `onSubmit`. A custom handler can use backend settings through `remoteConfiguration` instead of `delivery`. Callback-only local mode always uses the fixed form and defaults to capture on/shake off. Do not silently replace a failed production connection with local success.
+## Lifetime and changes
 
-## Privacy, files and cleanup
+AbortSignal cancels one send; destroy retires a client. Native screenshot files belong to the SDK and must be released after completion/cancellation. Do not retain them or delete user files.
 
-- Host/global or invocation `screenshotEnabled: false` can restrict backend capture; enabling cannot override backend disabling. Native capture is not automatically redacted. Event screenshots have no preview or user Submit step.
-- Android shake uses foreground lifecycle tracking. iOS needs the explicit UIKit forwarding documented in the README, including Expo's existing root-controller hook. Do not swizzle, replace live windows or take first-responder ownership. Preserve native hooks across Expo regeneration and avoid competing development-menu shake actions.
-- Custom `onSubmit(report, { signal })` must return a Promise, resolve only after delivery completes, reject on failure and observe cancellation. `report.screenshot.uri` is a private temporary PNG. Consume it before resolution, rejection or cancellation; retries supply fresh URIs. Never persist it as a durable asset.
-- Form failure retains its draft/ID. Event delivery failure exposes exported `FeedbackInvocationError.reportId`; explicitly retry with original input and `{ reportId }`, optionally `screenshotEnabled: false` after an oversized image error. There is no automatic retry or queue.
-- `close()` cancels active work. `shutdown()` releases native/listener resources and permits later awaited initialization. Do not install automatic global error listeners or error boundaries unless separately requested.
-- Keep dependencies, assets, permissions and diagnostic collection unchanged. Preserve the native privacy manifest/network declarations and accurate host disclosures.
+The spec is src/NativeRelaySDK.ts, Codegen name RelaySDKSpec, native module `RelaySDK`. Edit shared Swift/Kotlin sources, then stage into native/; do not fork implementations. Run build, test, Codegen and pack. Bridge changes need both native builds from an archive without sibling source/symlinks, one platform at a time. Use README commands test:ios-bridge and test:android; Android provider fixtures belong only to the test APK. Check the host web adapter separately. Codegen alone is not device validation.
 
-## Verify an integration or SDK change
+## Contract and safety rules
 
-Run the host's type/build checks and rebuild native code after SDK updates. Check initialization/cleanup, form removal/retry/Close and the configured event path. Do not claim live delivery without a compatible service.
+- Bind `teamId`/`relayId` at creation. Use one client per destination, at most four active sends per client. When replacing a client, clear its owner's saved retry state.
+- `send` preserves ordinary JSON. Errors, cycles and other non-JSON values get a size-limited diagnostic summary. Valid JSON over a byte/depth/node limit must fail, never silently truncate. No diagnostic flag, converter or extra send method.
+- GET current settings, then POST to `/v1/sdk/teams/{teamId}/relays/{relayId}` with `X-Relay-Key`. Use the actual body type: JSON envelope is `application/json`; form data is multipart with a generated boundary. Each file part has its own MIME type.
+- Preserve form order/repeats/binary. Reject caller `_relay_` names; append `_relay_metadata` JSON with `kind: data` and no `data` member. Captured screenshots use their separate `/uploads` flow.
+- Apply valid backend uploadLimits after GET, before file reads/capture/upload. Omitted limits on a valid enabled response use 10 files/3 MiB each/total; backend values may raise/lower them. Any zero disables file parts. Null/malformed limits or a failed/disabled GET never authorize fallback sends.
+- Keep the README's resource bounds: JSON/context 64 KiB each, metadata 128 KiB, diagnostics 32 KiB, multipart 1,000 caller parts/64 KiB names+text and screenshot 8 MiB/5-second capture budget. These are separate from file policy.
+- Context replaces rather than merges and is copied per send. Cancel old-user work before clearing identity context. Global/backend capture restrictions win over per-send enabling.
+- Only diagnostic summaries redact common credential keys. Exact JSON, context, fields/files and screenshots are not automatically redacted. Keep app error recovery separate from reporting failure.
 
-For SDK source changes, TypeScript API/types live in `src/`; `src/NativeFeedbackSDK.ts` defines Codegen. Native adapters live in `ios/` and `android/`. `native/` is generated: change canonical Swift/Kotlin sources in their SDK source checkout, then pack again. Never edit installed `node_modules` or staged native copies. From this SDK source directory:
-
-```sh
-npm ci
-npm run build
-npm test
-npm run codegen
-npm pack
-```
-
-These commands require the source checkout, not the installed archive. For iOS bridge changes, select an installed simulator with `xcrun simctl list devices available`, replace `SIMULATOR_UDID`, then run:
-
-```sh
-FEEDBACK_IOS_DESTINATION='platform=iOS Simulator,id=SIMULATOR_UDID' npm run test:ios-bridge
-```
-
-Native/Codegen changes also need repacking, reinstalling and rebuilding the affected host target. Run canonical native SDK checks for core changes. Documentation-only changes need link/example/package checks, not native rebuilds. Report unavailable checks; keep licensing unchanged and do not publish unless requested.
+The app owns all UI and file selection. Add no UI, automatic error interception, polling, gestures, queue, permissions or runtime dependency. Preserve required resources/notices. Licensing stays UNLICENSED; do not publish unless requested.

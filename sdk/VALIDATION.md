@@ -1,69 +1,74 @@
-# SDK verification and size measurements
+# Verification and size record
 
-This records completed SDK checks and their limits. Use the platform README to install an SDK or run its development checks. A successful build proves compilation; it does not prove every device, gesture or rendering surface works.
+Updated 30 November 2026 for the headless Relay version-2 contract: `teamId` and `relayId` at initialization, one automatic `send` method, real multipart files and backend-configured upload limits. Only completed checks are counted. Tests, examples and development tools do not enter SDK runtime size.
 
-## Latest SDK checks — 29 November 2026
+## Completed checks
 
 | SDK | Completed checks |
 | --- | --- |
-| iOS | 51 XCTest cases on the arm64 simulator. Coverage includes trigger configuration, events without a window, capture restrictions during configuration loading, form data, retries, cancellation, diagnostics and bounded/circular payloads. Earlier x86_64 compilation predates these changes. |
-| Android | 34 JVM tests, lint with no errors, a Release AAR build and 18 emulator cases on API 37.1, plus a focused rerun of the expanded capture-setting case. Coverage includes events without an Activity, cancellation/late completion, rapid capture-setting changes, configuration gating, protected capture, rotation, diagnostics and payload limits. |
-| React Native | 41 JavaScript tests, strict types, both-platform Codegen and five UIKit bridge cases. Both native adapters compile against generated bindings in a packed-package consumer. Checks include normalized input, shutdown during normalization, event acknowledgement/file lifetime, retry IDs and Close before a queued invocation starts. |
-| Web | 100 unit tests, strict types, package/SSR checks and 22 Chromium/WebKit browser cases. Coverage includes GET/POST at the same trigger URL, events without UI, binary upload, attached form data, cancellation after presentation, private capture, focus and bounded/circular payloads. |
+| Web | 188 unit tests; strict types; isolated package/SSR checks; 11 Chromium and 11 WebKit cases |
+| iOS | 45 SDK XCTest cases; 9 native app integration cases |
+| Android | 70 JVM and 25 device cases without skips; lint, Release AAR, examples and separate host builds; live multipart bytes, screenshots, context-preserving retry and relay replacement |
+| React Native | 65 JavaScript regressions; both-platform Codegen; isolated declarations/package checks; 11 Swift bridge cases and 3 Android file-provider cases; native builds and 21 live Expo Android scenarios; 10 Expo iOS UI cases, including a focused exact-file-hash rerun |
 
-These suites passed **271 test executions** before the additional focused rerun. Browser cases count once per tested browser engine. Tests and their dependencies do not ship in application runtime code.
+The separate local endpoint passed 42 HTTP cases. The standalone browser app passed 16 integration cases in each of Chromium and WebKit, including JavaScript-disabled URL-encoded/multipart forms, Unicode, empty/repeated fields and binary file hashes. Expo Web production export/types and 10 scenario groups per engine also passed. Builds, mobile runtimes and browser engines ran sequentially.
 
-**SSR** means server-side rendering. Its check imports the package without browser globals; opening the form still requires a browser.
+Firefox could not launch its renderer on this Mac because of the host sandbox/framebuffer environment, before SDK assertions ran. No Firefox pass is claimed. Browser and native checks do not certify every OS, device or vendor surface. The local endpoint verifies receipt of actual bytes; it does not provide durable storage or certify the excluded production backend.
 
-The diagnostic additions introduced no runtime library, permission, entitlement, required-reason API declaration, asset or background monitor. React Native reuses the canonical native collectors. Distribution checks compare staged native files with their source and exclude dependency trees, fixtures, tests, build outputs, source maps and local configuration. Required privacy resources, strings and third-party notices remain.
+## Web runtime size
 
-The review reproduced and fixed cancellation, capture-setting and reentrant-callback bugs. Regression tests check that disabled capture stays disabled for an active invocation, including while settings load and when capture started disabled. They also check that old cleanup cannot discard a newer report, closing during input normalization cannot present UI, and aborting a visible web form cancels its pending handler. Other cases cover malformed signals, sparse context arrays, unreadable nested values, truncation markers and safe Android submission errors.
+Minified, split ESM output targeting ES2022, built with tsup without source maps. Each file uses gzip level 6:
 
-The current complete Swift UIKit/SwiftUI examples, both complete Kotlin files, the React Native screen and web initialization examples type-check. Integration guides have no consumer-project links or required sibling documentation. Packed README files include their essential instructions.
-
-Each SDK also has a package-root `AGENTS.md` for app integration and SDK maintenance. Its Swift, Kotlin and TypeScript examples type-check. Checks across all 17 Markdown files cover local links, configuration JSON and shell syntax. Both npm archives include their own guide. Installed archive files match the packed files, all 21 staged React Native core files match the canonical native sources, and consumer lockfiles match the archive checksums. Documentation is excluded from compiled app code.
-
-Trigger loading, invocation and payload normalization add no dependency, permission, asset, polling loop or persistent cache. Backend-disabled features cannot be re-enabled by host setters. One trigger ID is configured per client. Local mode retains backend-free form callbacks. Tests use local HTTP fixtures; a deployed service is not included or certified by these checks.
-
-## Current web JavaScript size
-
-Measured on the minified ESM output including diagnostics, backend configuration, trigger dispatch and payload normalization:
-
-| Module | Raw | gzip | Brotli |
-| --- | ---: | ---: | ---: |
-| Entry | 25,768 B | 9,665 B | 8,543 B |
-| Lazy screenshot renderer | 203,663 B | 47,810 B | 38,844 B |
-| Both modules | 229,431 B | 57,475 B | 47,387 B |
-
-Compression uses gzip level 6 and Brotli quality 11. Trigger dispatch, bounded input normalization and the review fixes add **2,358 gzip bytes** to the earlier configuration-enabled entry. The lazy renderer is unchanged and loads only when capture is requested. Declarations, documentation and HTTP headers are excluded.
-
-## Earlier native application measurements — 28 November 2026
-
-These paired arm64 Release measurements include built-in delivery but **predate diagnostics, backend configuration and trigger/event support**. They have not been repeated for the current native source. Each pair used the same host/build inputs with and without the SDK, excluding tests, development tools and unrelated assets.
-
-| Integration | Added raw payload | Added compressed artifact |
+| Module | Raw | gzip |
 | --- | ---: | ---: |
-| Native iOS | 183,927 B | 83,224 B unsigned ZIP proxy |
-| Native Android, R8/resource shrinking | 59,132 B | 28,180 B signed APK |
-| React Native iOS | 311,770 B | 127,673 B unsigned ZIP proxy |
-| React Native Android, R8/Hermes | 132,182 B | 109,020 B signed APK |
+| Entry | 22,008 B | 8,152 B |
+| Lazy screenshot renderer | 203,663 B | 47,810 B |
+| Both | 225,671 B | 55,962 B |
 
-React Native rows already include the native implementation; do not add the standalone native row again. Shared React/Hermes framework files matched between paired builds.
+The renderer loads only when capture is requested. These are shipped JavaScript bytes, not RAM or a native app-size increase. Declarations, tests, examples and docs are excluded.
 
-- **Raw payload** is the sum of uncompressed file sizes, not runtime RAM or installed disk allocation.
-- **APK** is an Android installation package. These are actual signed APK differences.
-- **Unsigned ZIP proxy** is an IPA-like local compression comparison, not an App Store download measurement.
+## Native iOS final-app size
 
-Compiler, ABI, host dependencies and store processing affect final size. Package archives and AARs include different material and cannot establish the incremental size of a final application. README changes affect an npm tarball but do not add documentation to compiled app code. Measure matched Release builds to establish the cost in your own app.
+Paired minimal UIKit hosts used identical inputs except the SDK. Measured with Xcode 27.2/iPhoneOS 27.2, device arm64, iOS 15 deployment, Release `-O`, dead stripping and unsigned output. The SDK host retains automatic JSON/diagnostics, multipart Data/file inputs, context, cancellation, destruction and capture.
 
-## Known limits
+| Measurement | Without SDK | With SDK | Increase |
+| --- | ---: | ---: | ---: |
+| Uncompressed app files | 111,805 B | 524,867 B | 413,062 B (403.38 KiB) |
+| ZIP-compressed Payload proxy | 17,564 B | 159,093 B | 141,529 B (138.21 KiB) |
 
-- Firefox did not run on the recorded Mac because its browser runtime failed before loading the page; no Firefox pass is claimed.
-- WebKit automation does not certify every Safari version or device. DOM screenshots remain approximate.
-- Android API 24–25 fallback capture compiled; device execution covered API 37.1. Separate hardware surfaces need device checks.
-- Physical shake, vendor-specific diagnostics and protected rendering should be checked on intended devices.
-- Native drawing/encoding and browser rendering cannot always be interrupted mid-call. Capture deadlines discard late results rather than guarantee CPU preemption.
-- Supplied-object snapshots are bounded and intentionally incomplete. Custom proxies, iterators, error formatters and native implementations cannot be made side-effect-free or preempted. No automatic error interception or crash recovery is provided.
-- Live-service delivery needs verification against the service's validation and upload policy. Public keys are not app attestation, and client checks do not provide server-side abuse protection.
+The uncompressed increase includes 410,768 B of executable and 2,294 B of privacy resources. The ZIP uses deflate level 9; it is a local IPA-like proxy, **not an App Store download measurement**. Tests and build dependencies are excluded. Host code and toolchain settings affect the result.
 
-No claim of zero overhead, guaranteed store approval or exhaustive device coverage is made. Licensing remains `UNLICENSED` until a license is selected.
+## Native Android final-app size
+
+Paired minified Release unsigned APKs used Kotlin 2.2, AGP 8.13.2, JDK 17, compile API 36 and minimum API 24. Both hosts kept the same UI, assets, manifest and normal network permissions. The SDK host retains automatic input handling, multipart bytes/File/Uri inputs, context, cancellation, destruction and capture.
+
+| Measurement | Without SDK | With SDK | Increase |
+| --- | ---: | ---: | ---: |
+| APK | 17,328 B | 64,540 B | 47,212 B (46.11 KiB) |
+| Uncompressed DEX | 4,060 B | 103,980 B | 99,920 B (97.58 KiB) |
+
+DEX is compiled Android code; its uncompressed size differs from the compressed APK. The Release AAR was 122,075 B, but that archive is **not** the final app increase. Store processing and the host's shared code/shrinking can change the result.
+
+## React Native runtime and packaging
+
+Compiled, packaged React Native JavaScript measured **38,105 B raw / 11,420 B gzip before Metro/Hermes**, summing seven runtime files and compressing each separately at gzip level 6. This is the JavaScript portion, not the final APK/IPA increase. A paired final-app measurement for React Native is not available; do not treat these JavaScript bytes as its APK/IPA increase.
+
+The independent Expo consumer installed archives without sibling repository dependencies or package symlinks. Installed files matched the final archives. Native adapter/helper sources and generated bridge signatures matched the built native consumers. The RN archive has 32 files, and web has 7; required native resources and independent docs are included, with no tests, dependency trees, source maps or temporary build folders.
+
+All 21 Android live scenarios completed, with one explicit UI recovery. The run observed a native PNG transport failure before a storage request reached the local endpoint. The app's explicit retry with the same submission ID recovered. Its underlying cause is unconfirmed; no SDK automatic retry or connection workaround was added. Expo iOS verified exact attachment sizes/hashes. Both platforms left no SDK temporary screenshots, and caller-owned files remained unchanged.
+
+## Measuring other hosts
+
+Use matched Release builds of the same host with and without Relay, keeping toolchain, architecture, optimization and assets identical. Include RN's native adapters in its comparison; do not add standalone native SDK costs again.
+
+Package archives, AARs, debug apps, runtime RAM and store downloads measure different things. Native multipart bodies are assembled in memory; choose service upload limits suitable for the target devices. Web's optional screenshot renderer is lazy, so measure it separately from the entry module.
+
+## Limits of verification
+
+- DOM screenshots are approximate and cannot cover every CSS feature or cross-origin surface.
+- Android API 24–25 rendering differs from PixelCopy; protected/hardware surfaces need intended-device checks.
+- Drawing cannot always stop mid-call. Deadlines ignore late results rather than promise immediate CPU interruption.
+- Diagnostic inspection is bounded and incomplete; it cannot make arbitrary host code side-effect-free.
+- The local endpoint cannot certify production authorization, deduplication, storage policy, networking or abuse controls.
+
+Results apply to the listed hosts and toolchains; other devices still need checks. Licensing remains `UNLICENSED`.

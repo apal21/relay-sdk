@@ -1,4 +1,4 @@
-import type { FeedbackReport } from "./types";
+import type { RelaySubmission } from "./types";
 
 function read<T>(getter: () => T): T | undefined {
   try { return getter(); } catch { return undefined; }
@@ -22,10 +22,10 @@ function media<T extends string>(feature: string, values: readonly T[]): T | und
   return values.find(value => read(() => window.matchMedia(`(${feature}: ${value})`).matches) === true);
 }
 
-export function snapshotDevice(): FeedbackReport["device"] {
+export function snapshotDevice(): RelaySubmission["device"] {
   const width = window.innerWidth;
   const height = window.innerHeight;
-  const device: FeedbackReport["device"] = {
+  const device: RelaySubmission["device"] = {
     viewport: {
       width,
       height,
@@ -64,7 +64,7 @@ export function snapshotDevice(): FeedbackReport["device"] {
     const height = number(() => visual.height);
     const scale = number(() => visual.scale);
     if (width !== undefined && height !== undefined && scale !== undefined) {
-      const snapshot: NonNullable<FeedbackReport["device"]["visualViewport"]> = { width, height, scale };
+      const snapshot: NonNullable<RelaySubmission["device"]["visualViewport"]> = { width, height, scale };
       for (const key of ["offsetLeft", "offsetTop"] as const) {
         const value = read(() => visual[key]);
         if (typeof value === "number" && Number.isFinite(value) && Math.abs(value) <= Number.MAX_SAFE_INTEGER) snapshot[key] = value;
