@@ -2,6 +2,16 @@
 
 Updated 1 December 2026. The npm `0.1.1` release fixes Android React Native multipart uploads and is available for direct registry installation. SDK configuration remains local. The version-2 event envelope and receipt stay unchanged; replay uses a separate version-1 media protocol.
 
+## Native 0.1.1 distribution
+
+Published Swift Package Manager tag `0.1.1` in the public [relay-sdk-swift](https://github.com/apal21/relay-sdk-swift) repository on 1 December 2026. Distribution commit `b381643ece042e6bcfb7fa5964adf5030d61f342` contains exactly the 21 exported files from canonical source commit `3b942cfd27ba052d3ee4d87c52701f05534006d2`. It includes both products, privacy manifests, tests, independent guides and the Apache license; it excludes examples and build output.
+
+Seven exporter tests passed. The exported package compiled, and all 65 SDK tests passed in the documented iOS example host on the iPhone 17 Pro/iOS 26.5 Simulator. A direct package test run lacked the host window/main-bundle layout and failed two host-dependent assertions; the complete host-based run passed without source changes. A fresh consumer outside this checkout resolved the public Git tag and built both products for the Simulator. Its lockfile pins the published commit; anonymous Git access was verified. The contributor/release command now selects `RelaySDK-Package` so `build-for-testing` compiles both products and the test sources; that corrected command also passed.
+
+Android `0.1.1` passed all 85 JVM tests and Release lint. Both AARs and their local Maven publications were rebuilt. Checksums, embedded licenses, core runtime version and replay's dependency on core `0.1.1` were checked. A fresh external Android app built using only the locally published replay coordinate, resolving core transitively without source modules. These are local Maven files, not a Central release. Real release signing, namespace verification and Central validation/publication remain pending.
+
+Native checks ran one platform at a time. No runtime code or dependencies changed for distribution, and no new physical-device or performance result is claimed.
+
 ## npm 0.1.1 publication and registry-consumer checks
 
 Published on 1 December 2026. All three packages—`@feedbackrelay/web`, `@feedbackrelay/react-native` and `@feedbackrelay/react-native-replay`—are available as `0.1.1`, including the Android multipart fix. They were built from clean source commit `8b8fe057ec9eb57b5c74c101320755c2c3a6c7e3`, tagged `v0.1.1`. Registry SHA-512 integrity values matched the prepared release archives.

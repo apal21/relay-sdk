@@ -10,15 +10,16 @@ A [plain HTML form](sdk/web/README.md#plain-html-without-javascript) can post di
 
 ## Start here
 
-Install the published npm package for your app:
+Install the package for your app:
 
 | App | Install |
 | --- | --- |
 | Browser | `npm install @feedbackrelay/web@0.1.1` |
 | React Native | `npm install @feedbackrelay/react-native@0.1.1` |
 | Optional React Native replay | `npm install @feedbackrelay/react-native-replay@0.1.1` |
+| iOS | Add `https://github.com/apal21/relay-sdk-swift.git` in Xcode, starting at `0.1.1`; select `RelaySDK` and optional `RelayReplay` |
 
-Native Swift and Android registry releases are not available yet. Their guides describe the APIs and optional local development setup; the planned package URLs and Maven coordinates are not working installers.
+Standalone Android Maven Central releases are not available yet. The Android guide separates local contributor setup from the planned Maven installation.
 
 Choose your integration guide:
 

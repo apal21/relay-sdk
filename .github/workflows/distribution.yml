@@ -75,7 +75,7 @@ jobs:
       - name: Compile native iOS package and test sources
         working-directory: sdk/ios
         run: >-
-          xcodebuild -scheme RelaySDK -destination 'generic/platform=iOS Simulator'
+          xcodebuild -scheme RelaySDK-Package -destination 'generic/platform=iOS Simulator'
           -derivedDataPath "$RUNNER_TEMP/relay-ios-build" -jobs 2
           CODE_SIGNING_ALLOWED=NO build-for-testing
 

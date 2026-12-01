@@ -2,7 +2,7 @@
 
 A small UIKit host for the local Swift package. The app owns its JSON/error controls and status; Relay displays no UI. Requires macOS, Xcode with Swift 5.9+ and an iOS 15+ simulator runtime. Replay also needs an available H.264 encoder. No npm or CocoaPods step is needed. Use synthetic data. Start the [local endpoint](../server/README.md) for delivery tests; local video preview does not require it.
 
-This contributor host uses the source package because its standalone Swift distribution is not published yet. To test the published React Native package on iOS, use the [Expo app](../expo/README.md).
+This contributor host intentionally uses the source package so local edits can be tested. For your own app, use the published Swift Package Manager version `0.1.1` in the [iOS SDK guide](../../sdk/ios/README.md#1-install). To test the published React Native package on iOS, use the [Expo app](../expo/README.md).
 
 ## 1. Run with Xcode
 

@@ -2,7 +2,7 @@
 
 These small apps exercise the SDKs against a separate local endpoint. Their screens/forms belong to the apps; Relay displays no UI. The production backend, AWS and a database are not used. Use synthetic data only.
 
-Use **web** or **Expo** to test the published npm packages. The native Swift/Kotlin apps are contributor hosts for the native SDK source; their standalone packages are not published yet.
+Use **web** or **Expo** to test the published npm packages. The native Swift/Kotlin apps remain contributor hosts for the native SDK source. Native iOS is also available through Swift Package Manager; Android Maven Central publication is pending. See the [distribution guide](../sdk/DISTRIBUTION.md) for release status.
 
 | Folder | Target | Guide |
 | --- | --- | --- |

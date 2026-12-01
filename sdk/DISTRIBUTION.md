@@ -1,6 +1,6 @@
 # Distributing Relay SDKs
 
-This guide is for maintainers. Web and React Native use npm; native Swift and Maven releases are separate and are not available yet. Package preparation builds files locally; it does not publish them.
+This guide is for maintainers. Web and React Native use npm; native iOS uses Swift Package Manager. Android Maven Central publication still needs account verification and release signing. Package preparation builds files locally; it does not publish them.
 
 Keep `relay-sdk` as the source of truth. Edit Swift/Kotlin there, including the sources staged into the React Native packages. Publishing tools add no SDK runtime dependencies.
 
@@ -13,7 +13,7 @@ Keep `relay-sdk` as the source of truth. Edit Swift/Kotlin there, including the 
 | React Native replay | npm | `@feedbackrelay/react-native-replay` | Published `0.1.1` |
 | Native Android | Planned Maven Central | `app.feedbackrelay:relay-sdk` | Not published |
 | Native Android replay | Planned Maven Central | `app.feedbackrelay:relay-replay` | Not published |
-| Native iOS | Planned Swift Package Manager | `RelaySDK` and `RelayReplay` from `apal21/relay-sdk-swift` | Not published |
+| Native iOS | Swift Package Manager | `RelaySDK` and `RelayReplay` from `apal21/relay-sdk-swift` | Published `0.1.1` |
 
 All three npm packages are published at `0.1.1`, including the Android upload connection handling change. The existing `0.1.0` releases remain unchanged. Published versions are immutable: fixes use a new version. Keep package versions and the SDK-reported version aligned.
 
@@ -31,20 +31,37 @@ Manual publication requires npm's authentication challenge. [npm trusted publish
 
 ### Maven Central
 
-1. Sign in to [Central Portal](https://central.sonatype.com/) with GitHub.
-2. Register `app.feedbackrelay` and prove control of `feedbackrelay.app` using the DNS TXT record shown by Central.
-3. Create a PGP signing key for release artifacts. Keep its private key and password in your password manager or GitHub Actions secrets, never in this repository.
-4. Before a Central release, distribute the public key through a supported key server so Central can verify the signatures. Follow [Central's signing-key guide](https://central.sonatype.org/publish/requirements/gpg/); only the public key goes to the key server.
+Use [Central Portal](https://central.sonatype.com/), not the old OSSRH service. The planned coordinates are `app.feedbackrelay:relay-sdk:0.1.1` and `app.feedbackrelay:relay-replay:0.1.1`. Neither native Android artifact is published yet.
 
-Central requires a verified namespace and signed artifacts. See its [namespace guide](https://central.sonatype.org/register/namespace/) and [publication requirements](https://central.sonatype.org/publish/requirements/).
+First, verify the publishing namespace:
+
+1. Sign in to Central Portal with GitHub, open **Namespaces**, and register `app.feedbackrelay`.
+2. Copy the verification value that Central supplies. It belongs in a DNS **TXT** record at the exact root name `feedbackrelay.app`, not `api.feedbackrelay.app` or another subdomain.
+3. In AWS Route 53, open the **public hosted zone** for `feedbackrelay.app`. If its root TXT record already exists, edit that record and append the Central value as another quoted value on its own line. Keep every existing TXT value, including email and other service verifications. If no root TXT record exists, create one; leave the record-name field empty so its final name is `feedbackrelay.app`.
+4. Save the DNS change, wait for it to become visible, and return to Central to verify/refresh the namespace until it shows **Verified**.
+
+Central checks the exact root domain and permits TXT values for multiple services. See its [namespace verification](https://central.sonatype.org/register/namespace/) and [TXT-record guide](https://central.sonatype.org/faq/how-to-set-txt-record/).
+
+Next, set up a real release-signing key:
+
+1. Run `gpg --version`. If the command is missing, install GnuPG using your operating system's package manager. This is a publishing tool, not an SDK dependency.
+2. Reuse an existing suitable release key, or run `gpg --full-generate-key`. Choose a signing-capable RSA key, such as 4096 bits, an expiry, and a strong passphrase. Use a stable public release name and an email address you control; the name and email become public.
+3. Run `gpg --list-secret-keys --keyid-format LONG --fingerprint` and record the full fingerprint. Back up the private key, passphrase and revocation certificate in your secret manager/encrypted backup. Do not use a disposable test key.
+4. Export the ASCII-armored private key into your secret manager for the build settings below. Keep it out of Git, chat and logs. Publish only its public key to a supported key server:
+
+```sh
+gpg --keyserver hkps://keyserver.ubuntu.com --send-keys YOUR_FINGERPRINT
+```
+
+Replace `YOUR_FINGERPRINT` with the real fingerprint. Sonatype documents key generation, private-key export and supported key servers in its [PGP signing guide](https://central.sonatype.org/publish/requirements/gpg/). Its [artifact requirements](https://central.sonatype.org/publish/requirements/) explain the files and metadata Central validates.
 
 ### Swift and GitHub
 
-Create a public, empty repository named `apal21/relay-sdk-swift`. Only generated copies go there; development stays in `relay-sdk`.
+The public [apal21/relay-sdk-swift](https://github.com/apal21/relay-sdk-swift) repository distributes both Swift products. Version `0.1.1` is available. Only generated copies go there; development stays in `relay-sdk`.
 
-Swift Package Manager requires `Package.swift` at the root of the repository being installed. The source repository keeps its manifest in `sdk/ios`, so developers cannot add the source repository URL directly in Xcode. The generated distribution repository provides the required layout without adding another manifest to the source repository. No Apple Developer account is required for this Git-based distribution. See [Swift package publishing](https://docs.swift.org/latest/documentation/packagemanagerdocs/releasingpublishingapackage).
+Swift Package Manager requires `Package.swift` at the root of the repository being installed. The source repository keeps its manifest in `sdk/ios`, so developers cannot add the source repository URL directly in Xcode. The generated distribution repository provides the required layout without adding another manifest to the source repository. No Apple Developer account is required for this Git-based distribution. See [Apple's Swift package publishing guide](https://developer.apple.com/documentation/xcode/publishing-a-swift-package-with-xcode).
 
-Public users must be able to read both release repositories without a GitHub login. Review their contents before changing repository visibility.
+The distribution repository and its version tag must remain readable without a GitHub login.
 
 ## 2. Prepare files locally
 
@@ -66,6 +83,8 @@ Preparation does not upload files. Review the package contents before publishing
 
 ### Android files
 
+Use the reviewed source version you intend to release. The current Gradle version is `0.1.1`; rebuild from that checkout rather than renaming or reusing an older AAR.
+
 For an unsigned local Maven repository:
 
 ```sh
@@ -75,29 +94,31 @@ cd sdk/android
   --max-workers=2 --no-daemon
 ```
 
-The result is `sdk/android/build/maven`, with both AARs and their dependency metadata. This is useful for local installation checks and requires no publishing account.
+The result is `sdk/android/build/maven`, with `relay-sdk` and `relay-replay` AARs, sources, documentation and dependency metadata. Replay declares its dependency on core. The task's name says “Staging,” but it writes only to this local folder. It does not contact Central and requires no publishing account.
 
 To prepare the signed Central upload locally, provide these environment variables through your secret manager:
 
 | Variable | Value |
 | --- | --- |
-| `MAVEN_SIGNING_KEY` | ASCII-armored private PGP signing key |
+| `MAVEN_SIGNING_KEY` | Complete ASCII-armored private PGP key contents, not a file path |
 | `MAVEN_SIGNING_PASSWORD` | Password for that key |
-| `MAVEN_SIGNING_KEY_ID` | Optional signing subkey ID |
+| `MAVEN_SIGNING_KEY_ID` | Optional signing subkey ID; normally leave unset |
 
-Then, from `sdk/android`, run:
+Use the key you registered above. Supply its values through your local secret manager or CI secrets; do not put them in a tracked configuration file or print them. Then, from `sdk/android`, run:
 
 ```sh
 ./gradlew centralBundle --max-workers=2 --no-daemon
 ```
 
-The output is `build/distributions/relay-android-VERSION.zip`, using the version in `sdk/android/build.gradle.kts`. It contains both modules, their sources, documentation, POM/dependency metadata, signatures and checksums. This local artifact does not mean a native Maven release exists. The command refuses to create an unsigned Central bundle and does not upload it. The documentation JAR contains the actual integration guide and license; no documentation framework is added.
+For the current version, the output is `build/distributions/relay-android-0.1.1.zip`. Its version comes from `sdk/android/build.gradle.kts`. The bundle contains both modules' AARs, sources, documentation, POM/module metadata, signatures and checksums, in Central's required repository layout. The command refuses to create an unsigned bundle and does not upload it. The documentation JAR contains the integration guide and license; no documentation framework is added.
+
+Review the ZIP before uploading. Both artifact paths must use `app/feedbackrelay/` and version `0.1.1`. A generated ZIP is not a published release. The existing GitHub workflow prepares unsigned Android files only; it does not sign or upload them to Central.
 
 ## 3. Prepare a tagged release in GitHub Actions
 
 Commit the reviewed source and publishing files, then push its version tag, such as `v0.1.1`. The source and all package versions must agree. Tags and ordinary pushes do not publish automatically.
 
-After the intended commit is pushed and `git status --short` shows no pending changes:
+After the intended commit is pushed and `git status --short` shows no pending changes, create the new source tag. The example below uses `v0.1.1`, which already exists; replace it with the next release version rather than recreating it:
 
 ```sh
 git tag v0.1.1
@@ -152,9 +173,34 @@ Create the matching `npm-release` environment in the GitHub repository settings.
 
 ## 5. Publish Swift and Android
 
-For a future Swift release, copy the exported `swift` folder's contents into the root of the distribution repository. Commit them, then create and push the matching semantic version tag for that native release. Do not edit the generated sources. Xcode users can then add the distribution repository URL and select `RelaySDK`, plus `RelayReplay` when needed.
+For the next Swift release:
 
-For a future Android release, upload the signed ZIP in Central Portal. Review Central's validation result and explicitly publish the deployment. Do not upload the unsigned local Maven repository as a release. After Central exposes both artifacts, verify a fresh host resolves the released replay artifact and its core dependency from `mavenCentral()`.
+1. Export from the reviewed canonical source commit using the command above.
+2. In a clean checkout of `apal21/relay-sdk-swift`, replace the six generated entries: `Package.swift`, `Sources`, `Tests`, `README.md`, `AGENTS.md` and `LICENSE`. Replacing the directories also removes obsolete source files.
+3. Review and stage only those entries. Exclude Xcode's `.swiftpm`, `.build` and other local output. Commit them and record the canonical source commit in the commit message.
+4. Create and push the new semantic version tag, such as `0.1.2`. Use the full version; never move an existing release tag.
+5. Build a fresh consumer using the public Git URL and new version, including both products and privacy resources. Keep the integration guides in sync.
+
+Do not edit generated source copies. Xcode users add `https://github.com/apal21/relay-sdk-swift.git` and select `RelaySDK`, plus `RelayReplay` when needed. The [iOS guide](ios/README.md#1-install) has the installation steps.
+
+For the first Android release, use the signed ZIP from the Android preparation step:
+
+1. Sign in to Central Portal, open its publishing page, and choose **Publish Component** to upload `sdk/android/build/distributions/relay-android-0.1.1.zip`. Upload the bundle, not an individual AAR or the unsigned staging folder.
+2. Wait for validation. Confirm the deployment includes both `app.feedbackrelay:relay-sdk:0.1.1` and `app.feedbackrelay:relay-replay:0.1.1`. If validation fails, read its errors, fix the source/signing setup, rebuild the ZIP, and submit the corrected bundle.
+3. When validation succeeds and you are ready to release, click **Publish**. A published version cannot be replaced; later changes require a new version.
+4. After both components are available on Maven Central, ensure `mavenCentral()` is in `dependencyResolutionManagement.repositories` in the host's `settings.gradle.kts`. In its app module's `build.gradle.kts`, use:
+
+```kotlin
+dependencies {
+    implementation("app.feedbackrelay:relay-sdk:0.1.1")
+    // Add only when the app needs replay; it also brings in core:
+    // implementation("app.feedbackrelay:relay-replay:0.1.1")
+}
+```
+
+Build that fresh host to check artifact resolution, including replay's core dependency when replay is selected. Until publication succeeds, the coordinates above remain planned and cannot be installed from Maven Central. Follow Sonatype's [bundle upload instructions](https://central.sonatype.org/publish/publish-portal-upload/) and [validation/publish guide](https://central.sonatype.org/publish/publish-portal-guide/).
+
+The manual browser upload uses your signed-in Portal session; it needs no API token. If upload automation is added later, generate a separate [Central user token](https://central.sonatype.org/publish/generate-portal-token/) and store its generated username/password in CI secrets. Those credentials are for the Central publishing API, not npm or artifact signing. The current workflow does not implement that upload.
 
 ## Browser CDN use
 
