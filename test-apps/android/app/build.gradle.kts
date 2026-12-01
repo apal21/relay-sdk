@@ -20,4 +20,10 @@ android {
     kotlinOptions { jvmTarget = "17" }
 }
 
-dependencies { implementation(project(":relaySdk")); implementation(project(":relayReplay")) }
+dependencies {
+    if (providers.gradleProperty("relaySdkSource").getOrElse("maven") == "local") {
+        implementation(project(":relayReplay"))
+    } else {
+        implementation("app.feedbackrelay:relay-replay:0.1.1")
+    }
+}

@@ -4,7 +4,7 @@ This lists expected behavior; it does not mean every case has passed. See the [c
 
 Keep the [local endpoint](server/README.md) running for delivery checks; the offline-preview case deliberately stops it. Test web, Kotlin Android, Swift iOS, Expo Android, Expo iOS and Expo Web **one at a time**. Use synthetic data. App controls vary; API-only cases belong in SDK tests rather than adding SDK UI to expose them.
 
-Web and Expo target the published npm release `0.1.1`. Run `npm run setup` in the app folder to select that version or `npm ci` to restore its locked dependencies. The SDK lockfile entries must resolve to `https://registry.npmjs.org/`. Contributors can use `npm run setup:local` for unpublished edits without changing registry manifest/lockfile pins. Native iOS uses the public GitHub Swift package at exactly `0.1.1`, with its release commit pinned in `Package.resolved`. Local edits under `sdk/ios` do not affect that app. The native Kotlin host still uses SDK source.
+Web and Expo target the published npm release `0.1.1`. Run `npm run setup` in the app folder to select that version or `npm ci` to restore its locked dependencies. The SDK lockfile entries must resolve to `https://registry.npmjs.org/`. Contributors can use `npm run setup:local` for unpublished edits without changing registry manifest/lockfile pins. Native iOS uses the public GitHub Swift package at exactly `0.1.1`, with its release commit pinned in `Package.resolved`. Local edits under `sdk/ios` do not affect that app. Native Kotlin uses Maven Central `0.1.1` by default; contributors can select SDK source with `-PrelaySdkSource=local`.
 
 The Android connection-reuse fix is included in published `0.1.1`. Registry checks passed in Chromium/WebKit, all seven Android UI groups and all eleven iOS scenarios across full/focused runs. Earlier local-patch measurements remain separate in the verification record.
 
@@ -172,11 +172,13 @@ Run remaining verification serially and record its exact scope. Run endpoint tes
 node --test --test-concurrency=1 test-apps/server/server.test.mjs
 ```
 
-Use each SDK guide for unit/package/native/browser checks and the platform consumer guide for its build. Run all of them serially. The Swift consumer's UI tests check SDK sends through the app-owned controls; Expo native flows use the installed Expo host; its guide gives the reusable iOS UI-runner command and prerequisites. Recorded passes and unavailable environments belong in [the verification record](../sdk/VALIDATION.md), not assumptions in this checklist.
+Use each SDK guide for unit/package/native/browser checks and the platform consumer guide for its build. Run all of them serially. The Swift consumer's UI tests check SDK sends through the app-owned controls. The [native Android guide](android/README.md#4-run-automated-checks) covers its framework-only seven-group runner; it requires an installed app, one device/emulator and the separate endpoint. Expo native flows use the installed Expo host; its guide gives the reusable iOS UI-runner command and prerequisites. Recorded passes and unavailable environments belong in [the verification record](../sdk/VALIDATION.md), not assumptions in this checklist.
 
 ## Recorded results
 
 The native Swift app resolved the public GitHub `0.1.1` tag and passed its app/test build plus all sixteen UI cases in one clean iPhone 17 Pro/iOS 26.5 Simulator run. The tests assert the SDK identity in local and accepted data. PNG, multipart files, a completed MP4 upload, offline playback, retry, cancellation and destroyed-recorder behavior passed. This is separate from Expo's npm-package checks below.
+
+The native Kotlin app used Maven Central `0.1.1` and passed Debug/Release builds, lint and all seven UI groups in one completed Pixel 10/Android 17/API 37 emulator run. Checks included SDK identity, diagnostics/battery, PNG, exact multipart bytes, errors/cycles, capture protection, retry/cancellation, context, offline MP4 playback, a ready replay upload and lifecycle cleanup. These native Kotlin results are separate from Expo Android.
 
 For npm `0.1.1`, the standalone TypeScript/Vite build, Expo host types/five player lifecycle scenarios, Expo Web export and eleven UI groups each in Chromium/WebKit passed. Android app/test APK builds and all seven UI groups passed in one clean run. iOS app build and eleven scenarios passed on the same iPhone 17 Pro Simulator, iOS 26.5: nine in the full run and two in a focused rerun after simulator app-launch timeouts. These runners checked the submitted SDK version; Android verified two ready MP4s under deliberate connection faults, and iOS verified a ready MP4.
 

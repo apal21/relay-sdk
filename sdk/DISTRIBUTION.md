@@ -1,6 +1,6 @@
 # Distributing Relay SDKs
 
-This guide is for maintainers. Web and React Native use npm; native iOS uses Swift Package Manager. Android Maven Central publication still needs account verification and release signing. Package preparation builds files locally; it does not publish them.
+This guide is for maintainers. Web and React Native use npm, native iOS uses Swift Package Manager, and native Android uses Maven Central. All are available at `0.1.1`. Package preparation builds files locally; it does not publish them.
 
 Keep `relay-sdk` as the source of truth. Edit Swift/Kotlin there, including the sources staged into the React Native packages. Publishing tools add no SDK runtime dependencies.
 
@@ -11,8 +11,8 @@ Keep `relay-sdk` as the source of truth. Edit Swift/Kotlin there, including the 
 | Web | npm | `@feedbackrelay/web` | Published `0.1.1` |
 | React Native | npm | `@feedbackrelay/react-native` | Published `0.1.1` |
 | React Native replay | npm | `@feedbackrelay/react-native-replay` | Published `0.1.1` |
-| Native Android | Planned Maven Central | `app.feedbackrelay:relay-sdk` | Not published |
-| Native Android replay | Planned Maven Central | `app.feedbackrelay:relay-replay` | Not published |
+| Native Android | Maven Central | `app.feedbackrelay:relay-sdk` | Published `0.1.1` |
+| Native Android replay | Maven Central | `app.feedbackrelay:relay-replay` | Published `0.1.1` |
 | Native iOS | Swift Package Manager | `RelaySDK` and `RelayReplay` from `apal21/relay-sdk-swift` | Published `0.1.1` |
 
 All three npm packages are published at `0.1.1`, including the Android upload connection handling change. The existing `0.1.0` releases remain unchanged. Published versions are immutable: fixes use a new version. Keep package versions and the SDK-reported version aligned.
@@ -31,7 +31,7 @@ Manual publication requires npm's authentication challenge. [npm trusted publish
 
 ### Maven Central
 
-Use [Central Portal](https://central.sonatype.com/), not the old OSSRH service. The planned coordinates are `app.feedbackrelay:relay-sdk:0.1.1` and `app.feedbackrelay:relay-replay:0.1.1`. Neither native Android artifact is published yet.
+Use [Central Portal](https://central.sonatype.com/) for releases. The published coordinates are `app.feedbackrelay:relay-sdk:0.1.1` and `app.feedbackrelay:relay-replay:0.1.1`. Their public metadata is available from Maven Central: [core POM](https://repo.maven.apache.org/maven2/app/feedbackrelay/relay-sdk/0.1.1/relay-sdk-0.1.1.pom) and [replay POM](https://repo.maven.apache.org/maven2/app/feedbackrelay/relay-replay/0.1.1/relay-replay-0.1.1.pom).
 
 First, verify the publishing namespace:
 
@@ -183,10 +183,10 @@ For the next Swift release:
 
 Do not edit generated source copies. Xcode users add `https://github.com/apal21/relay-sdk-swift.git` and select `RelaySDK`, plus `RelayReplay` when needed. The [iOS guide](ios/README.md#1-install) has the installation steps.
 
-For the first Android release, use the signed ZIP from the Android preparation step:
+For the next Android release, choose a new version and use the signed ZIP from the Android preparation step. Replace `VERSION` below with that version:
 
-1. Sign in to Central Portal, open its publishing page, and choose **Publish Component** to upload `sdk/android/build/distributions/relay-android-0.1.1.zip`. Upload the bundle, not an individual AAR or the unsigned staging folder.
-2. Wait for validation. Confirm the deployment includes both `app.feedbackrelay:relay-sdk:0.1.1` and `app.feedbackrelay:relay-replay:0.1.1`. If validation fails, read its errors, fix the source/signing setup, rebuild the ZIP, and submit the corrected bundle.
+1. Sign in to Central Portal, open its publishing page, and choose **Publish Component** to upload `sdk/android/build/distributions/relay-android-VERSION.zip`. Upload the bundle, not an individual AAR or the unsigned staging folder.
+2. Wait for validation. Confirm the deployment includes both `app.feedbackrelay:relay-sdk:VERSION` and `app.feedbackrelay:relay-replay:VERSION`. If validation fails, read its errors, fix the source/signing setup, rebuild the ZIP, and submit the corrected bundle.
 3. When validation succeeds and you are ready to release, click **Publish**. A published version cannot be replaced; later changes require a new version.
 4. After both components are available on Maven Central, ensure `mavenCentral()` is in `dependencyResolutionManagement.repositories` in the host's `settings.gradle.kts`. In its app module's `build.gradle.kts`, use:
 
@@ -198,7 +198,7 @@ dependencies {
 }
 ```
 
-Build that fresh host to check artifact resolution, including replay's core dependency when replay is selected. Until publication succeeds, the coordinates above remain planned and cannot be installed from Maven Central. Follow Sonatype's [bundle upload instructions](https://central.sonatype.org/publish/publish-portal-upload/) and [validation/publish guide](https://central.sonatype.org/publish/publish-portal-guide/).
+The example installs the current release. For a new release, replace `0.1.1` with its version and build a fresh host using only Maven Central, including replay's transitive core dependency. Follow Sonatype's [bundle upload instructions](https://central.sonatype.org/publish/publish-portal-upload/) and [validation/publish guide](https://central.sonatype.org/publish/publish-portal-guide/).
 
 The manual browser upload uses your signed-in Portal session; it needs no API token. If upload automation is added later, generate a separate [Central user token](https://central.sonatype.org/publish/generate-portal-token/) and store its generated username/password in CI secrets. Those credentials are for the Central publishing API, not npm or artifact signing. The current workflow does not implement that upload.
 

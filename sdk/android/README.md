@@ -10,6 +10,8 @@ A client always sends to its configured team/relay. Reuse it for repeated sends;
 
 ## 1. Install
 
+Version `0.1.1` is available on Maven Central for both core and optional replay.
+
 In your project's `settings.gradle.kts`, add `mavenCentral()` to the existing dependency repositories if it is missing. Keep your other repositories:
 
 ```kotlin

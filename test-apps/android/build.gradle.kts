@@ -5,6 +5,6 @@ plugins {
 }
 
 // Build the canonical sources without writing generated files into the SDK project.
-project(":relaySdk") {
-    layout.buildDirectory.set(rootProject.layout.buildDirectory.dir("relay-sdk"))
+subprojects.filter { it.name == "relaySdk" || it.name == "relayReplay" }.forEach {
+    it.layout.buildDirectory.set(rootProject.layout.buildDirectory.dir(it.name))
 }

@@ -18,8 +18,7 @@ Install the package for your app:
 | React Native | `npm install @feedbackrelay/react-native@0.1.1` |
 | Optional React Native replay | `npm install @feedbackrelay/react-native-replay@0.1.1` |
 | iOS | Add `https://github.com/apal21/relay-sdk-swift.git` in Xcode, starting at `0.1.1`; select `RelaySDK` and optional `RelayReplay` |
-
-Standalone Android Maven Central releases are not available yet. The Android guide separates local contributor setup from the planned Maven installation.
+| Android | Add `implementation("app.feedbackrelay:relay-sdk:0.1.1")` using Maven Central; optional replay uses `app.feedbackrelay:relay-replay:0.1.1` |
 
 Choose your integration guide:
 

@@ -357,8 +357,8 @@ class RelayTestApplication : Application() {
                 else -> { val next = demoContext(); relay.setContext(next); storedContext = next }
             }
             updateStatus(if (action == "invalid") "Unexpected: non-finite context was accepted." else "Context updated for future sends.")
-        } catch (error: IllegalArgumentException) {
-            updateStatus(if (action == "invalid") "Non-finite context rejected (expected)." else error.message ?: "Context rejected.")
+        } catch (error: Exception) {
+            updateStatus(if (action == "invalid" && error is IllegalArgumentException) "Non-finite context rejected (expected)." else error.message ?: "Context rejected.")
         }
     }
 

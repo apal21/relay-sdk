@@ -2,7 +2,7 @@
 
 These small apps exercise the SDKs against a separate local endpoint. Their screens/forms belong to the apps; Relay displays no UI. The production backend, AWS and a database are not used. Use synthetic data only.
 
-Use **web** or **Expo** to test the published npm packages. The **native iOS** app uses the public Swift Package Manager release `0.1.1` from GitHub. The native Kotlin app uses SDK source for contributor checks; Android Maven Central publication is pending. See the [distribution guide](../sdk/DISTRIBUTION.md) for release status.
+Use **web** or **Expo** to test the published npm packages. The **native iOS** app uses the public Swift Package Manager release `0.1.1` from GitHub; **native Android** uses Maven Central release `0.1.1`. See the [distribution guide](../sdk/DISTRIBUTION.md) for release status.
 
 | Folder | Target | Guide |
 | --- | --- | --- |
@@ -38,7 +38,7 @@ SDK sends post directly to the relay URL. They do not fetch settings. Connect bi
 
 ## 3. Run one target at a time
 
-For the published npm packages, use **web → Expo Android → Expo iOS → Expo Web**. Run native iOS release checks and native Kotlin source checks separately. Keep the small endpoint running, but stop the previous app/dev server/emulator before starting the next target. Do not build Gradle and Xcode together. Use at most two build workers where supported.
+For the published npm packages, use **web → Expo Android → Expo iOS → Expo Web**. Run native iOS/Android release checks separately. Keep the small endpoint running, but stop the previous app/dev server/emulator before starting the next target. Do not build Gradle and Xcode together. Use at most two build workers where supported.
 
 On Android, forward the test port after booting the emulator:
 
@@ -49,9 +49,9 @@ export ANDROID_HOME="$HOME/Library/Android/sdk"
 
 Use your actual SDK path. Select `adb -s SERIAL` if several targets are connected. Simulators and desktop browsers reach the localhost address directly; physical phones need separate networking/signing setup.
 
-The web/Expo test target is the published npm release `0.1.1`. `npm run setup` installs those pinned SDK packages from npm and `npm ci` restores the app's locked dependencies. Expo uses the React Native core, optional replay add-on and web SDK for its `.web` adapter. Native iOS resolves the public GitHub Swift package at exactly `0.1.1`; its committed lockfile pins the release commit. Native Kotlin links SDK source directly.
+The web/Expo test target is the published npm release `0.1.1`. `npm run setup` installs those pinned SDK packages from npm and `npm ci` restores the app's locked dependencies. Expo uses the React Native core, optional replay add-on and web SDK for its `.web` adapter. Native iOS resolves the public GitHub Swift package at exactly `0.1.1`; its committed lockfile pins the release commit. Native Android resolves the core/replay Maven Central artifacts at `0.1.1`.
 
-Contributors testing unpublished edits can stop the app server and run `npm run setup:local`. It builds and temporarily installs local SDK packages without changing the registry pins in the manifest/lockfile. Restart the app server afterward; rebuild Expo if native code changed. Run `npm ci` or `npm run setup` to restore the installed registry packages. Neither setup command publishes anything.
+Contributors testing unpublished JavaScript/RN edits can stop the app server and run `npm run setup:local`. It builds and temporarily installs local SDK packages without changing the registry pins in the manifest/lockfile. Restart the app server afterward; rebuild Expo if native code changed. Run `npm ci` or `npm run setup` to restore the installed registry packages. Native Android contributors can select SDK source with `-PrelaySdkSource=local`; see its guide. These commands do not publish anything.
 
 Local `sdk/ios` edits do not affect the pinned native iOS app. Use the SDK's own contributor example for source changes, following the [iOS contributor guide](../sdk/ios/README.md#contributor-development).
 
@@ -99,6 +99,7 @@ Native iOS also passed a fresh GitHub-package installation and all sixteen UI te
 | --- | --- |
 | Browser app | TypeScript/Vite production build passed |
 | Native iOS (Swift Package Manager) | Fresh package resolution and app/test build passed. All sixteen UI cases passed on iPhone 17 Pro Simulator, iOS 26.5, including offline PNG/video playback, multipart files, retry and cancellation. A completed MP4 upload was verified |
+| Native Android (Maven Central) | Debug/Release builds, Debug lint and dependency checks passed. All seven UI groups passed in one completed Pixel 10/Android 17/API 37 emulator run, including offline MP4 playback and a ready uploaded replay. An independent core-only Release consumer also compiled |
 | Expo host | TypeScript and five player lifecycle scenarios passed |
 | Expo Web | Production export and eleven scenario groups each in Chromium/WebKit passed; accepted submissions reported SDK version `0.1.1` |
 | Expo Android | App/test APK builds and all seven UI groups passed in one clean emulator run. Submitted SDK version `0.1.1` and two ready MP4 uploads were verified, including deliberate connection faults and binary hashes |

@@ -16,7 +16,23 @@ The endpoint accepted 17 new native-iOS submissions, including six with PNG meta
 
 Android `0.1.1` passed all 85 JVM tests and Release lint during native distribution preparation. Both AARs and their local Maven publications were rebuilt. Checksums, embedded licenses, core runtime version and replay's dependency on core `0.1.1` were checked. A fresh external Android app built using only the locally published replay coordinate, resolving core transitively without source modules. Those preparation checks used local Maven files; they did not verify Central publication or installation.
 
+Both Android `0.1.1` artifacts are now published on Maven Central. On 1 December 2026, all ten public POM, Gradle module metadata, AAR, sources and Javadoc files returned HTTP 200 and matched Central's SHA-256 checksums. Archives were readable; the replay metadata depends on core `0.1.1` and Kotlin stdlib `2.2.0`, with Apache-2.0 license metadata. The core AAR is 130,816 B (SHA-256 `a4d69e84be4d4d6bd36883baa47d9b438d55d4f26344308f593577768de5c187`); replay is 100,069 B (`7aca30825870927a8bc2b3bf3917ddada65ba3d9e4f9c3ce0e9119f0fade852f`). These archive sizes are not the final app-size increase.
+
+The native Kotlin consumer now defaults to Maven Central `0.1.1`. Debug and Release APK assembly, Debug lint and the refreshed runtime dependency check passed. Its only SDK dependency is the published replay artifact, which resolves core transitively; there are no SDK project dependencies. All sixteen published Kotlin source files (eleven core and five replay) matched the canonical files byte for byte. This initial publication-build check had no attached device/emulator; the subsequent runtime checks are recorded below. Contributors can explicitly select source modules with `-PrelaySdkSource=local`.
+
+A separate temporary API-24-minimum Android consumer also compiled a Release APK using only `app.feedbackrelay:relay-sdk:0.1.1` from Maven Central. Its Kotlin source calls JSON, Throwable and RelayFormData APIs. The dependency graph contains core and Kotlin stdlib/annotations, without replay, source projects or a local Maven repository. This was compilation verification, not a UI/device run.
+
 Native checks ran one platform at a time. No runtime code or dependencies changed for distribution, and no new physical-device or performance result is claimed.
+
+### Native Android emulator follow-up
+
+On 1 December 2026, the native Kotlin app using Maven Central `0.1.1` passed all seven framework-instrumentation groups in one completed run. The target was a Pixel 10 ARM64 emulator running Android 17/API 37, with Emulator 37.3.10, software SwiftShader graphics, two virtual CPUs and the OS-required 4 GiB guest RAM. No physical device was used.
+
+The run verified SDK identity/version, exact JSON/strings, errors with causes, cycles/redaction, device diagnostics, local/uploaded PNG, multipart fields/file bytes, capture restrictions, `FLAG_SECURE`, absent Activity, same-ID retry, cancellation, relay/context changes and invalid-context recovery. The emulator supplied `batteryLevel: 1`, displayed as 100%. Offline fixed-1-FPS MP4 playback advanced without API requests while the SDK URL was unreachable. The online Auto target was within 1–5 FPS before sending. Rotation/backgrounding cleared host preview copies; clear/destroy/reconnect behavior passed. No fatal app log was observed.
+
+The endpoint accepted seventeen native-Android submissions, twelve with PNG metadata. Multipart included a six-byte `sample.txt` whose received SHA-256 matched the original. One 320 × 720 MP4 reached ready state at 110,805 B over 4,003 ms, with SHA-256 `d37dd7c0669d37f40583289094e8bb28d1aa507efc2bee51b3ceeb8a2326c8ec`. The replay check required actual playable video and a completed attachment, not an encoding omission.
+
+An initial harness attempt stopped before the first SDK send because its button selectors did not account for uppercase labels. After correcting those test selectors, all seven groups passed. The host app and contributor example now catch the existing context exception after client destruction; the example compiled. The framework-only harness is confined to the test APK. This follow-up changed no SDK runtime code, dependency or version and is not a performance benchmark.
 
 ## npm 0.1.1 publication and registry-consumer checks
 

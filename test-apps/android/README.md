@@ -1,8 +1,8 @@
 # Native Android test app
 
-A Kotlin/Views host for the local SDK source. All controls belong to this app; Relay adds no Activity or screen. Requires API 24+ (Android 7) on the target, JDK 17, Android Studio, Platform 36 and Build-Tools 36.0.0. Use synthetic data. Start the [local endpoint](../server/README.md) for delivery tests; local video preview does not require it.
+A Kotlin/Views consumer of the published SDK. All controls belong to this app; Relay adds no Activity or screen. Requires API 24+ (Android 7) on the target, JDK 17, Android Studio, Platform 36 and Build-Tools 36.0.0. Use synthetic data. Start the [local endpoint](../server/README.md) for delivery tests; local video preview does not require it.
 
-This contributor host uses source modules because the standalone Android packages are not published yet. To test the published React Native package on Android, use the [Expo app](../expo/README.md).
+Gradle downloads core and replay version `0.1.1` from Maven Central by default. No npm install or SDK source copy is needed. To test the React Native packages on Android, use the separate [Expo app](../expo/README.md).
 
 ## 1. Configure tools
 
@@ -29,7 +29,13 @@ Start one emulator, preferably ARM64 on Apple Silicon. Stop any iOS runtime. Fro
 
 If several devices exist, choose a serial using `ANDROID_SERIAL` for Gradle and `adb -s SERIAL` for device commands. Repeat forwarding after emulator restart. The debug host permits local HTTP; the SDK does not add a runtime permission prompt.
 
-The app links `../../sdk/android/library` and the optional `../../sdk/android/replay` module directly; no AAR copy, npm install or registry is required. Rebuild/reinstall after SDK edits.
+Normal builds use the published release and do not pick up local SDK edits. Contributors can build the canonical source modules instead:
+
+```sh
+./gradlew --no-daemon --max-workers=2 -PrelaySdkSource=local :app:installDebug
+```
+
+This selects `../../sdk/android/library` and `../../sdk/android/replay` without mixing source and Maven copies. Rebuild/reinstall after SDK edits; omit the flag to return to the published release.
 
 ## 3. Exercise the SDK
 
@@ -49,6 +55,19 @@ With replay off, omit Activity to test data-only sending. Secure window prevents
 
 Follow [TESTING.md](../TESTING.md) for expected outcomes and lifecycle checks. The SDK should not open a screen; this app owns the form and preview. For optional remote debugging, open [accepted records](http://127.0.0.1:8787/_test/submissions) manually; the app does not fetch them.
 
+## 4. Run automated checks
+
+Use Node.js 26 and the JDK/Android SDK settings above. Start one API 26+ device/emulator with a working H.264 encoder, stop other runtimes, and leave the separate endpoint running on port 8787. From this app folder:
+
+```sh
+./gradlew --no-daemon --max-workers=2 :app:installDebug
+node scripts/test-ui.mjs
+```
+
+The runner builds/installs a framework-only test APK, forwards the endpoint port and runs seven groups sequentially. It does not start an emulator and needs no Metro or npm install. To select a device, use `RELAY_ANDROID_SERIAL=YOUR_DEVICE_ID node scripts/test-ui.mjs`.
+
+The replay checks require actual local MP4 playback and a ready uploaded attachment; an encoder omission does not count as a pass. The suite also checks JSON/errors/files, PNG, restrictions, context, retry, cancellation and cleanup. The SDK version and runtime dependencies are unchanged.
+
 ## Troubleshooting
 
 | Problem | Action |
@@ -60,6 +79,6 @@ Follow [TESTING.md](../TESTING.md) for expected outcomes and lifecycle checks. T
 | No image | Check local restrictions, Secure window, API level and replay omission reason. |
 | Send stays pending | The wait fixture delays acceptance for 30 seconds; cancel to test cleanup. |
 
-This Kotlin host has passed compilation checks; its full current UI/replay suite has not been rerun. The recorded Expo Android results belong to the separate React Native consumer. See [verification](../../sdk/VALIDATION.md) for exact coverage.
+With Maven Central `0.1.1`, this host passed Debug/Release APK builds, Debug lint and dependency checks without SDK source-module dependencies. All seven UI groups passed in one completed Pixel 10/Android 17/API 37 emulator run, including actual offline MP4 playback and a ready uploaded replay. This was not a physical-device or performance test. Expo Android results belong to its separate React Native consumer. See [verification](../../sdk/VALIDATION.md) for exact coverage.
 
 For integration into your own Views/Compose app, use the [Kotlin SDK guide](../../sdk/android/README.md). Test-app total size is not the SDK's incremental Release size.
