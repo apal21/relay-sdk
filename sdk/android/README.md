@@ -10,9 +10,26 @@ A client always sends to its configured team/relay. Reuse it for repeated sends;
 
 ## 1. Install
 
-The standalone Android library has not been published to Maven Central yet. The planned Maven coordinates are not installable dependencies today.
+In your project's `settings.gradle.kts`, add `mavenCentral()` to the existing dependency repositories if it is missing. Keep your other repositories:
 
-For local SDK development, use the [complete library module](#contributor-development). The examples below describe that module's API. Do not copy individual Kotlin files into an app. The npm packages are for React Native hosts, not standalone Kotlin apps.
+```kotlin
+dependencyResolutionManagement {
+    repositories {
+        google()
+        mavenCentral()
+    }
+}
+```
+
+In the app module's `build.gradle.kts`, add:
+
+```kotlin
+dependencies {
+    implementation("app.feedbackrelay:relay-sdk:0.1.1")
+}
+```
+
+Sync Gradle and build your app. Add the [optional replay dependency](#optional-ten-second-video-replay) only when needed. Do not copy individual Kotlin files. The npm packages are for React Native hosts; [contributor development](#contributor-development) covers local SDK source changes.
 
 The library manifest supplies normal INTERNET and ACCESS_NETWORK_STATE permissions; no runtime permission dialog is added. No UI resource, media asset or third-party runtime library is required.
 
@@ -177,18 +194,15 @@ The send result is a receipt with `id`, `submissionId` and `receivedAt` (Swift s
 
 ## Optional ten-second video replay
 
-Replay is a separate module. Apps that omit it keep the core SDK free of encoder code. Keep `replay` beside `library` and include both modules:
+Replay is a separate dependency. Apps that omit it keep the core SDK free of encoder code. In your app module's `build.gradle.kts`, add:
 
 ```kotlin
-// settings.gradle.kts
-include(":relay-replay")
-project(":relay-replay").projectDir = file("/absolute/path/to/relay-sdk/sdk/android/replay")
-
-// app/build.gradle.kts dependencies
-implementation(project(":relay-replay"))
+dependencies {
+    implementation("app.feedbackrelay:relay-replay:0.1.1")
+}
 ```
 
-The replay module finds the included core module by its sibling `library` folder, regardless of its Gradle name. Replace the absolute path as in step 1.
+Replay brings in the matching core SDK automatically, so a separate `relay-sdk` dependency is optional. Both use `mavenCentral()`.
 
 Keep a `lateinit var recorder: RelayReplayRecorder` property on your Application. Inside `onCreate()`, after `super.onCreate()`, replace the earlier client assignment with:
 
@@ -286,6 +300,19 @@ dependencies {
 ```
 
 Replace the absolute path. Use compatible host plugins; this checkout uses AGP 8.13.2 and Kotlin 2.2.0. This is a local contributor setup, not a Maven release.
+
+For local replay development, also include the complete sibling `sdk/android/replay` folder:
+
+```kotlin
+// settings.gradle.kts
+include(":relay-replay")
+project(":relay-replay").projectDir = file("/absolute/path/to/relay-sdk/sdk/android/replay")
+
+// app/build.gradle.kts dependencies
+implementation(project(":relay-replay"))
+```
+
+The replay module finds the included core module by its sibling `library` folder, regardless of its Gradle name. Use local project dependencies instead of Maven dependencies while editing SDK sources.
 
 ### Checks
 
