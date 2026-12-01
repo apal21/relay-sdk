@@ -37,7 +37,7 @@ Let the SDK/transport generate the matching multipart boundary; do not set that 
 
 This handshake checks the connection before consuming native file streams. The system HTTP client may reconnect before sending the body; the SDK adds no retry loop. API/upload servers and proxies must handle HTTP `100 Continue`; [S3 POST supports it](https://docs.aws.amazon.com/AmazonS3/latest/developerguide/RESTObjectPOST.html). JSON, iOS and web requests are unchanged.
 
-For browser use, allow the intended origins through CORS with POST/OPTIONS and the Content-Type/X-Relay-Key headers. Browser requests omit cookies and reject redirects.
+For browser use, allow the intended origins through CORS with POST/OPTIONS and the Content-Type/X-Relay-Key headers. Expose `Retry-After` to browsers on rate-limited responses and on any cross-origin storage responses that require clients to wait. Browser requests omit cookies and reject redirects.
 
 ## SDK envelope
 
@@ -87,7 +87,7 @@ SDK methods resolve/call back only after validating a receipt with the matching 
 
 ## Local collection observer
 
-The optional per-send `onCollected(json, screenshot)` callback runs after data normalization, diagnostics, file preparation, optional PNG capture and final size validation, before any ticket, storage upload or event HTTP request. Completed collection emits it once per attempt, including a retry. Failure/cancellation before that point emits none.
+The optional per-send `onCollected(json, screenshot)` callback runs after data normalization, diagnostics, file preparation, optional PNG capture and final size validation, before any ticket, storage upload or event HTTP request. Completed collection emits it once per `send` call, including an explicit retry. Automatic transport retries reuse the collected data. Failure or cancellation before collection completes emits nothing.
 
 The first argument is an immutable JSON string:
 
@@ -281,9 +281,9 @@ At most one preview request/lease is active. It uses the same export worker, fou
 
 ### Event first, media afterward
 
-The SDK freezes the available pre-event history, then submits the normal event without a PNG or video bytes in its envelope. After event acceptance, the optional module attempts the replay handshake, upload and completion without making the caller wait for media. The event receipt stays unchanged. Recording/encoding/upload failure cannot reject an already accepted event or change its receipt. No persistent media queue or automatic event retry is added.
+The SDK freezes the available pre-event history, then submits the normal event without a PNG or video bytes in its envelope. After event acceptance, the optional module attempts the replay handshake, upload and completion without making the caller wait for media. The event receipt stays unchanged. Recording/encoding/upload failure cannot reject an already accepted event or change its receipt. Replay uses a bounded in-memory buffer.
 
-Use the same submission ID for a deliberate event retry. Never create a fresh clip from newer activity for that ID. If the original history is no longer available, record an omission rather than substitute new history. The first accepted replay asset is immutable. Ordinary event or media-delivery failures retain the original clip only until its original 60-second expiry for an explicit same-ID retry; they never start an automatic retry.
+Use the same submission ID for a deliberate event retry. Never create a fresh clip from newer activity for that ID. If the original history is no longer available, record an omission rather than substitute new history. The first accepted replay asset is immutable. Ordinary event or media-delivery failures retain the original clip until its original 60-second expiry. The Web event can retry within that lease. Post-acceptance media delivery uses an explicit same-ID retry.
 
 After a receipt, cancelling the completed send does not stop its separate media job. Destroy that client to cancel its media, or clear the recorder to discard all retained history and media.
 
@@ -358,9 +358,11 @@ Completion uses the media record's ID and returns its media status. The client a
 
 ## Retry, cancellation and server responsibilities
 
-The host owns retry input. Retries use the same client/relay; replacing a client or switching destinations must clear retry state. Let the SDK create a new UUID for new work; reuse the error's submission ID only for a retry of that occurrence. A retry snapshots current diagnostics and, for ordinary clients, a new PNG. Replay retries keep the original event history; they never attach newly recorded activity to an old submission ID. The first server-accepted payload and accepted replay asset must remain immutable.
+The host owns the input for explicit retries. Use the same client/relay and clear saved retry state when switching destinations. Let the SDK create a new UUID for new work and reuse it for retries of that occurrence. An explicit retry snapshots current diagnostics and, for ordinary clients, a new PNG. Replay retries keep the original event history. The first server-accepted payload and accepted replay asset must remain immutable.
 
-The service must atomically deduplicate `(teamId, submissionId)`, return the original receipt for repeated acceptance and reject ID reuse under another relay. A canceled/timed-out request might already be accepted. Client cancellation cannot retract it. `destroy` cancels owned work and prevents future sends; a fifth active send fails as busy. There is no automatic retry or offline queue.
+The service must atomically deduplicate `(teamId, submissionId)`, return the original receipt for repeated acceptance and reject ID reuse under another relay. A canceled/timed-out request might already be accepted. Client cancellation cannot retract it. `destroy` cancels owned work and prevents future sends; a fifth active send fails as busy. There is no offline queue.
+
+The Web build from this checkout retries interrupted requests and HTTP 408, 429, 500, 502, 503 and 504 up to three times per delivery step within a shared 75-second budget. Each attempt uses the same prepared data, files and submission ID. A valid `Retry-After` is a minimum delay. Return the error policy code as JSON `code` or `detail.code`; `monthly_limit`, `monthly_report_limit`, `quota_exceeded` and `workspace_read_only` end the send even if the HTTP status is normally retryable. The published Web 0.1.1 release and the native SDKs support explicit retries.
 
 Client error codes are `invalid-data`, `invalid-options`, `configuration`, `busy`, `cancelled`, `destroyed`, `delivery` and `screenshot-too-large`. Show useful feedback in your UI. A receipt is the acceptance signal; the original application error and a reporting error are separate concerns.
 

@@ -6,6 +6,10 @@ let images: Buffer[];
 let submissions: Record<string, unknown>[];
 let parts: [string, string | { name: string; type: string; bytes: number[] }][];
 let failUpload: boolean;
+let limitNextSubmission: boolean;
+let throttledAt: number;
+let acceptedAt: number;
+let throttledBody: Record<string, unknown> | undefined;
 let settingsRequests: number;
 let relayRequests: string[];
 let serviceURL: string;
@@ -15,6 +19,7 @@ const service = createServer((request, response) => {
   response.setHeader("Access-Control-Allow-Origin", "*");
   response.setHeader("Access-Control-Allow-Headers", "Content-Type,X-Relay-Key");
   response.setHeader("Access-Control-Allow-Methods", "GET,POST,OPTIONS");
+  response.setHeader("Access-Control-Expose-Headers", "Retry-After");
   if (request.method === "OPTIONS") { response.writeHead(204).end(); return; }
   if (request.url !== "/object" && request.url !== "/replay-object") expect(request.headers["x-relay-key"]).toBe("pk_browser_fixture");
   else expect(request.headers["x-relay-key"]).toBeUndefined();
@@ -49,7 +54,15 @@ const service = createServer((request, response) => {
     if (request.url?.endsWith("/uploads")) {
       response.end(JSON.stringify({ uploadId: "browser-upload", url: `${serviceURL}/object`, fields: { key: "capture.png" }, expiresAt: "2026-12-01T00:00:00Z" })); return;
     }
+    if (limitNextSubmission) {
+      limitNextSubmission = false;
+      throttledAt = Date.now();
+      throttledBody = body;
+      response.writeHead(429, { "Retry-After": "1" }).end(JSON.stringify({ code: "workspace_ingest_limit" }));
+      return;
+    }
     submissions.push(body);
+    acceptedAt = Date.now();
     response.end(JSON.stringify({ receipt: { id: "accepted", submissionId: body.submissionId, receivedAt: "2026-11-30T00:00:00Z" } }));
   })().catch(() => { response.writeHead(500).end(); }); });
 });
@@ -63,7 +76,29 @@ test.afterAll(async () => { service.closeAllConnections(); await new Promise<voi
 
 test.beforeEach(async ({ page }) => {
   images = []; videos = []; replayDescriptors = []; submissions = []; parts = []; settingsRequests = 0; relayRequests = []; failUpload = false;
+  limitNextSubmission = false; throttledAt = 0; acceptedAt = 0; throttledBody = undefined;
   await page.goto(`/tests/fixture.html?baseUrl=${encodeURIComponent(serviceURL)}`); await page.waitForFunction(() => Boolean(window.fixture));
+});
+
+test("retries a real cross-origin HTTP 429 with the same form and after Retry-After", async ({ page }) => {
+  limitNextSubmission = true;
+  await page.evaluate(() => {
+    const form = document.createElement("form");
+    form.innerHTML = '<label>Message <input name="message" required></label><button>Send fixture form</button><output></output>';
+    document.body.append(form);
+    form.addEventListener("submit", async event => {
+      event.preventDefault();
+      const receipt = await window.fixture.client.send(new FormData(form), { screenshot: false });
+      form.querySelector("output")!.textContent = receipt.id;
+    });
+  });
+  await page.getByRole("textbox", { name: "Message" }).fill("Synthetic 429 check");
+  await page.getByRole("button", { name: "Send fixture form" }).click();
+  await expect(page.locator("output")).toHaveText("accepted");
+  expect(submissions).toEqual([throttledBody]);
+  expect(relayRequests).toHaveLength(2);
+  expect(parts).toEqual([["message", "Synthetic 429 check"], ["message", "Synthetic 429 check"]]);
+  expect(acceptedAt - throttledAt).toBeGreaterThanOrEqual(1_000);
 });
 
 test("sends custom forms and multiple relays without UI or automatic event listeners", async ({ page }) => {

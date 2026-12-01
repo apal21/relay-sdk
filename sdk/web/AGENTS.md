@@ -27,7 +27,7 @@ async function report(input: unknown, submissionId?: string) {
 }
 ```
 
-Call `report(caughtError)` inside existing error handling; catch reporting failure without replacing app recovery. Do not stringify errors. `report({ screen: 'Checkout' })` sends exact JSON; cycles are handled automatically. A manual Retry copies/checks failed, then calls `report(saved.input, saved.submissionId)` and handles its rejection. New occurrences omit the ID. Canceling cannot retract accepted data; the service must deduplicate IDs.
+Call `report(caughtError)` inside existing error handling; catch reporting failure without replacing app recovery. Do not stringify errors. `report({ screen: 'Checkout' })` sends exact JSON; cycles are handled automatically. This checkout's Web build retries transient delivery with bounded exponential backoff, jitter and `Retry-After`. A manual Retry copies/checks failed, then calls `report(saved.input, saved.submissionId)` and handles its rejection. New occurrences omit the ID. Canceling cannot retract accepted data; the service must deduplicate IDs.
 
 ## Lifetime and changes
 
@@ -43,7 +43,7 @@ Contain observer errors and recheck cancellation afterward. No observer means no
 
 ## Failure isolation
 
-Keep ignored send promises internally handled without changing await/catch rejection; do not create a second rejected promise or install global error listeners. Host-created chains/tasks still need their own catch. Invalid setup validation remains explicit. Add no error UI, console logging, automatic retries or blanket suppression of host errors.
+Keep ignored send promises internally handled without changing await/catch rejection; do not create a second rejected promise or install global error listeners. Host-created chains/tasks still need their own catch. Invalid setup validation remains explicit. Add no error UI, console logging or blanket suppression of host errors. Automatic delivery retries reuse the prepared payload and submission ID, preserve abort behavior, and stop on terminal server responses.
 
 ## Contract and safety rules
 

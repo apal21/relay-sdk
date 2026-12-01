@@ -100,6 +100,10 @@ The SDK snapshots entries without changing your FormData. File/Blob bytes are im
 
 ## 4. Retry, cancel and clean up
 
+The Web SDK built from this checkout retries interrupted network requests and HTTP 408, 429, 500, 502, 503 and 504. Authentication, validation, read-only and monthly quota failures end the send. Each delivery step gets up to four attempts, with jittered exponential backoff and a shared 75-second delivery budget. The SDK waits at least as long as a valid `Retry-After` delay if it fits the budget. The service must expose that header to cross-origin browsers. Each automatic attempt reuses the same submission ID, prepared data and files. Collection and screenshot capture run once per send.
+
+If delivery still fails, `RelaySendError` carries the submission ID and, when available, `status`, `serverCode` and `retryAfterMs`. The npm `0.1.1` release has explicit retry support. Use the local archive steps below to exercise automatic retry from this checkout.
+
 Keep failed input in your app state. An explicit retry passes that same input and `error.submissionId`; a new submission omits the option:
 
 ```ts
@@ -116,7 +120,7 @@ async function retryLastFailure(): Promise<void> {
 }
 ```
 
-Call `retryLastFailure()` only from your Retry action and handle its rejection in the UI. File retries also require the original files to remain readable. The SDK does not call it automatically.
+Call `retryLastFailure()` from your Retry action and handle its rejection in the UI. File retries also require the original files to remain readable.
 
 ```ts
 const controller = new AbortController();
@@ -218,7 +222,7 @@ The recorder uses WebCodecs when available: Chrome/Edge 94+, desktop Firefox 130
 
 The window can be shorter after startup, a keyframe boundary, backgrounding, resize or capture failure. Video is capped at a 720-pixel longest edge and targets 500 kbit/s; actual output varies. The encoded ring is limited to 2 MiB, retained encoded data to 8 MiB and four leases, each expiring after 60 seconds. Browser rendering and encoder buffers use additional memory. Actual peak RAM and CPU overhead have not been benchmarked. Upload jobs have a 30-second budget. No audio, gestures or device-vitals timeline is collected. The automatic rate controller uses local capture timing only.
 
-An ordinary event or media-delivery failure retains the same clip until its original 60-second expiry for an explicit same-ID retry. There is no automatic retry. Cancellation, client destruction or expiry releases it. A retry after expiry does not attach a newer recording to the old event. `relay.destroy()` detaches that client; it does not destroy a shared recorder.
+An event failure retains the same clip until its original 60-second expiry, including during an automatic event retry. After an event is accepted, the media upload can be retried explicitly with the original submission ID and clip while its lease is active. Cancellation, client destruction or expiry releases the clip. After it expires, a same-ID retry reports the media as unavailable. `relay.destroy()` detaches that client from the shared recorder.
 
 At an account change, cancel old-user sends, call `replay.clear()` and update context. Context changes alone do not clear shared history. `replay.destroy()` stops recording and cancels retained/background replay work permanently. Neither operation retracts data already accepted by the service. Call these methods from your app's existing lifecycle; the SDK adds no error handlers or UI.
 
@@ -312,7 +316,7 @@ Install the generated archive in a separate app:
 
 ```sh
 cd "/path/to/your-web-app"
-npm install "/path/to/relay-sdk/sdk/web/feedbackrelay-web-0.1.1.tgz"
+npm install "/path/to/relay-sdk/sdk/web/feedbackrelay-web-0.1.2.tgz"
 ```
 
 Replace the paths with your folders. Repack and reinstall after source changes. `npm pack` does not publish anything.

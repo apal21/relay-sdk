@@ -126,7 +126,7 @@ Only one local preview can be held at a time. It shares the recorder's existing 
 4. Upload any PNG through its ticket, then submit JSON or real multipart data to the configured relay URL.
 5. Validate the event receipt and, for replay, schedule the separate media follow-up without waiting for it. Return the same event receipt so your app can show the outcome.
 
-A PNG upload failure fails the submission; it is not silently dropped. For an oversized PNG, your app can offer a retry without capture. Replay media has different failure behavior: its best-effort follow-up never changes an accepted event. Neither path adds automatic event retries or a persistent queue.
+A PNG upload failure ends the submission after any applicable retries. For an oversized PNG, your app can offer a retry without capture. Replay media has different failure behavior: its best-effort follow-up never changes an accepted event. See the [Web retry guide](web/README.md#4-retry-cancel-and-clean-up) for automatic delivery behavior.
 
 ## Inspect collected data locally
 
@@ -148,7 +148,7 @@ Client construction and context validation can still reject invalid setup synchr
 
 `relayId` is required at initialization and fixes the destination configuration. Sending takes only data/options; it cannot change the relay. `submissionId` identifies one occurrence. Let the SDK generate a submission ID for new work. If delivery fails, preserve the original input/files and the ID on the send error for a deliberate retry. Do not reuse the ID for a new occurrence.
 
-An ordinary retry takes fresh diagnostics and may take a fresh PNG. A replay retry preserves the original history; expired/unavailable history is omitted, never replaced by newer activity. The server must deduplicate team/submission IDs: if an earlier attempt was accepted before its response was lost, retry returns the original receipt. Cancellation stops owned work where possible, but cannot retract data already accepted.
+An explicit retry takes fresh diagnostics and may take a fresh PNG. Automatic transport retries in the Web build reuse the collected data and media. A replay retry preserves the original history while it is available. The server must deduplicate team/submission IDs and return the original receipt when it already accepted the event. Cancellation stops owned work where possible and accepted data stays recorded.
 
 JavaScript uses an `AbortSignal`, Swift uses Task cancellation, and Kotlin returns a cancelable operation. `destroy()` is terminal, idempotent and cancels owned work. Clear identity context on logout; cancel old identity's in-flight work first if it must not finish.
 

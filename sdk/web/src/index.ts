@@ -1,6 +1,6 @@
 import { captureViewport } from "./capture";
 import { cloneContext, isPlainObject, prepareData } from "./data";
-import { createTransport, describeScreenshot } from "./delivery";
+import { createTransport, describeScreenshot, RelayTransportError } from "./delivery";
 import { RelaySendError } from "./errors";
 import { snapshotDevice } from "./metadata";
 import { utf8ByteSize } from "./payload";
@@ -116,7 +116,7 @@ export function createRelayClient(options: RelayOptions): RelayClient {
       const report: RelaySubmission = {
         schemaVersion: 2, submissionId, invokedAt, kind: prepared.kind,
         ...(!(data instanceof FormData) ? { data } : {}),
-        app: { ...app }, sdk: { name: "@feedbackrelay/web", version: "0.1.1", platform: "web" },
+        app: { ...app }, sdk: { name: "@feedbackrelay/web", version: "0.1.2", platform: "web" },
         device, context: sendContext,
       };
       if (utf8ByteSize(JSON.stringify(report)) > 128 * 1024) throw new TypeError("Relay submission exceeds 128 KiB. Reduce data or context.");
@@ -149,7 +149,8 @@ export function createRelayClient(options: RelayOptions): RelayClient {
         throw new RelaySendError("cancelled", submissionId, "Relay send cancelled. It may already have been accepted; retry with the same submissionId.");
       }
       if (error instanceof RelaySendError) throw error;
-      throw new RelaySendError(code, submissionId, code === "invalid-data" || code === "invalid-options" ? (error instanceof TypeError ? error.message : "Invalid Relay submission.") : "Could not send to Relay. Retry with the same submissionId.");
+      const details = error instanceof RelayTransportError ? error.details : undefined;
+      throw new RelaySendError(code, submissionId, code === "invalid-data" || code === "invalid-options" ? (error instanceof TypeError ? error.message : "Invalid Relay submission.") : "Could not send to Relay. Keep the same submissionId if retrying.", details);
     } finally {
       try { if (external && cancel) external.removeEventListener("abort", cancel); } catch {}
       if (operation) { operation.capture.abort(); operations.delete(operation); }

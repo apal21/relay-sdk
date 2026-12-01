@@ -10,6 +10,9 @@ const clients: ReturnType<typeof createRelayClient>[] = [];
 const flush = async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); };
 const deferred = <T,>() => { let resolve!: (value: T) => void; let reject!: (reason?: unknown) => void; const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; };
 const response = (value: unknown, ok = true) => ({ ok, text: async () => JSON.stringify(value) }) as Response;
+const rejection = (status: number, code: string) => new Response(JSON.stringify({ code, message: "private token must not escape" }), {
+  status, headers: { "Content-Type": "application/json", "Retry-After": "1" },
+});
 const fixture = (changes: Partial<RelayOptions> = {}) => { const value = createRelayClient({ appId: "example.app", teamId: "team", relayId: "contact", publishableKey: "pk_test", baseUrl: "https://api.example.test", ...changes }); clients.push(value); return value; };
 const reports: Record<string, unknown>[] = [];
 const multiparts: FormData[] = [];
@@ -35,7 +38,7 @@ describe("explicit data-only sending", () => {
   });
   it("handles an ignored send rejection privately while preserving the original rejected result", async () => {
     const unhandled = vi.fn(); process.on("unhandledRejection", unhandled);
-    fetcher.mockRejectedValueOnce(new Error("Synthetic offline failure"));
+    fetcher.mockResolvedValueOnce(rejection(403, "unauthorized"));
     const pending = fixture().send({ message: "feedback" });
     try {
       await new Promise(resolve => setTimeout(resolve, 0));
@@ -238,14 +241,26 @@ describe("explicit data-only sending", () => {
     expect(() => fixture({ uploadLimits: uploadLimits as never })).toThrow(/uploadLimits/);
     expect(fetcher).not.toHaveBeenCalled();
   });
-  it("keeps retry identity on failure without retrying automatically", async () => {
-    fetcher.mockRejectedValueOnce(new Error("private token must not escape"));
+  it("exposes endpoint policy without leaking its message and retains the retry identity", async () => {
+    fetcher.mockResolvedValueOnce(rejection(429, "monthly_report_limit"));
     const client = fixture(); let failed: RelaySendError | undefined;
     try { await client.send({ retry: true }); } catch (error) { failed = error as RelaySendError; }
-    expect(failed).toBeInstanceOf(RelaySendError); expect(failed?.code).toBe("delivery"); expect(failed?.message).not.toContain("private token");
+    expect(failed).toBeInstanceOf(RelaySendError);
+    expect(failed).toMatchObject({ code: "delivery", status: 429, serverCode: "monthly_report_limit", retryAfterMs: 1_000 });
+    expect(failed?.message).not.toContain("private token");
     expect(fetcher).toHaveBeenCalledTimes(1);
     const receipt = await client.send({ retry: true }, { submissionId: failed!.submissionId });
     expect(receipt.submissionId).toBe(failed!.submissionId);
+  });
+
+  it.each(["abort", "destroy"] as const)("cancels an SDK-owned retry on %s", async action => {
+    vi.useFakeTimers(); fetcher.mockResolvedValueOnce(rejection(429, "workspace_ingest_limit"));
+    const client = fixture(); const controller = new AbortController();
+    const result = expect(client.send({}, { signal: controller.signal, screenshot: false })).rejects.toMatchObject({ code: "cancelled" });
+    await vi.advanceTimersByTimeAsync(0); expect(vi.getTimerCount()).toBe(1);
+    if (action === "abort") controller.abort(); else client.destroy();
+    await result;
+    expect(fetcher).toHaveBeenCalledTimes(1); expect(vi.getTimerCount()).toBe(0);
   });
   it.each([undefined, null, 42, "", " ", ".", "..", "a".repeat(129)])("rejects invalid relay IDs during initialization before networking: %s", relayId => {
     expect(() => fixture({ relayId: relayId as never })).toThrow(TypeError);
@@ -377,7 +392,7 @@ describe("optional replay hooks", () => {
   });
   it("retains failed-send media for retry and preserves the screenshot privacy ceiling", async () => {
     const { replay, attachment, lease } = provider(); const client = fixture({ replay, screenshot: false });
-    fetcher.mockRejectedValueOnce(new Error("offline"));
+    fetcher.mockResolvedValueOnce(rejection(403, "unauthorized"));
     let id = ""; try { await client.send({}); } catch (error) { id = (error as RelaySendError).submissionId; }
     expect(lease.cancel).not.toHaveBeenCalled(); expect(lease.accepted).not.toHaveBeenCalled();
     await client.send({}, { submissionId: id, screenshot: true });
@@ -397,7 +412,7 @@ describe("local collection inspection", () => {
     const blob = new Blob(["png"], { type: "image/png" });
     capture.mockResolvedValue({ mimeType: "image/png", width: 20, height: 10, blob });
     const onCollected = vi.fn();
-    fetcher.mockImplementationOnce(async url => { expect(onCollected).toHaveBeenCalledOnce(); expect(String(url)).toMatch(/\/uploads$/); throw new Error("offline"); });
+    fetcher.mockImplementationOnce(async url => { expect(onCollected).toHaveBeenCalledOnce(); expect(String(url)).toMatch(/\/uploads$/); return rejection(403, "unauthorized"); });
     await expect(fixture().send({ message: "local value" }, { onCollected })).rejects.toMatchObject({ code: "delivery" });
     const json = onCollected.mock.calls[0]![0] as string;
     expect(onCollected.mock.calls[0]![1]).toBe(blob); expect(capture).toHaveBeenCalledOnce();
@@ -480,7 +495,7 @@ describe("local collection inspection", () => {
     return expect(fixture().send({}, { onCollected: onCollected as never })).rejects.toMatchObject({ code: "invalid-options" }).then(() => { expect(fetcher).not.toHaveBeenCalled(); });
   });
   it("collects each explicit retry once with its retained submission ID", async () => {
-    const client = fixture(); const onCollected = vi.fn(); fetcher.mockRejectedValueOnce(new Error("offline"));
+    const client = fixture(); const onCollected = vi.fn(); fetcher.mockResolvedValueOnce(rejection(403, "unauthorized"));
     let id = ""; try { await client.send({}, { screenshot: false, onCollected }); } catch (error) { id = (error as RelaySendError).submissionId; }
     await client.send({}, { submissionId: id, screenshot: false, onCollected });
     expect(onCollected).toHaveBeenCalledTimes(2);

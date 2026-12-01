@@ -1,18 +1,22 @@
 // @vitest-environment node
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createTransport } from "../src/delivery";
+import { createTransport, request } from "../src/delivery";
 import type { RelaySubmission } from "../src/types";
 
 const configuration = { baseUrl: "https://api.example.test/", teamId: "team", relayId: "contact", publishableKey: "pk_example" };
 const endpoint = "https://api.example.test/v1/sdk/teams/team/relays/contact";
 const report = (): RelaySubmission => ({
   schemaVersion: 2, submissionId: "c546c5e0-8145-44a9-80e6-cd3c25aebbe3", invokedAt: "2026-11-28T00:00:00Z", kind: "data", data: { message: "Broken button" },
-  app: { id: "example.app" }, sdk: { name: "@feedbackrelay/web", version: "0.1.1", platform: "web" },
+  app: { id: "example.app" }, sdk: { name: "@feedbackrelay/web", version: "0.1.2", platform: "web" },
   device: { viewport: { width: 200, height: 100, scale: 1, orientation: "landscape" } }, context: { userId: "synthetic" },
 });
 const receipt = (submissionId = report().submissionId) => ({ receipt: { id: "accepted-1", submissionId, receivedAt: "2026-11-28T00:01:00Z" } });
 const ticket = { uploadId: "upload-1", url: "https://bucket.example.test/", fields: { key: "object.png", policy: "signed-policy" }, expiresAt: "2026-11-28T00:10:00Z" };
 const response = (body: unknown, ok = true) => ({ ok, text: async () => JSON.stringify(body) }) as Response;
+const errorResponse = (status: number, code?: string, retryAfter?: string) => new Response(
+  JSON.stringify({ detail: { code } }),
+  { status, headers: { "Content-Type": "application/json", ...(retryAfter ? { "Retry-After": retryAfter } : {}) } },
+);
 const signal = () => new AbortController().signal;
 const withImage = (): RelaySubmission => ({ ...report(), screenshot: { blob: new Blob(["png"], { type: "image/png" }), mimeType: "image/png", width: 200, height: 100 } });
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); vi.restoreAllMocks(); });
@@ -52,7 +56,7 @@ describe("Relay transport", () => {
   it("cancels unused error-response bodies without waiting for cancellation to settle", async () => {
     vi.useFakeTimers(); const pull = vi.fn(); const cancel = vi.fn(() => new Promise<void>(() => {}));
     const stream = new ReadableStream<Uint8Array>({ pull, cancel }, { highWaterMark: 0 });
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(stream, { status: 503 })));
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(stream, { status: 400 })));
     await expect(createTransport(configuration).submit(report(), signal())).rejects.toThrow(/request failed/);
     expect(pull).not.toHaveBeenCalled(); expect(cancel).toHaveBeenCalledTimes(1); expect(vi.getTimerCount()).toBe(0);
   });
@@ -103,8 +107,8 @@ describe("Relay transport", () => {
   it("keeps request timeouts active while reading a stalled response stream", async () => {
     vi.useFakeTimers(); const cancel = vi.fn();
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(new ReadableStream({ cancel }, { highWaterMark: 0 }))));
-    const pending = createTransport(configuration).submit(report(), signal());
-    const rejected = expect(pending).rejects.toThrow(/cancel/);
+    const pending = request(endpoint, { method: "POST" }, signal());
+    const rejected = expect(pending).rejects.toThrow(/timed out/);
     await vi.advanceTimersByTimeAsync(30_000); await rejected;
     expect(cancel).toHaveBeenCalledTimes(1); expect(vi.getTimerCount()).toBe(0);
   });
@@ -193,22 +197,80 @@ describe("Relay transport", () => {
     expect(fetcher).toHaveBeenCalledTimes(1);
   });
 
-  it.each([false, true])("does not finalize failed screenshots or retry automatically, multipart=%s", async multipart => {
-    const fetcher = vi.fn().mockResolvedValueOnce(response(ticket)).mockResolvedValueOnce(response({}, false)); vi.stubGlobal("fetch", fetcher);
+  it.each([false, true])("does not finalize permanently failed screenshots, multipart=%s", async multipart => {
+    const fetcher = vi.fn().mockResolvedValueOnce(response(ticket)).mockResolvedValueOnce(errorResponse(403)); vi.stubGlobal("fetch", fetcher);
     const form = multipart ? new FormData() : undefined; form?.append("file", new File(["hello"], "file.txt"));
     await expect(createTransport(configuration).submit(withImage(), signal(), form)).rejects.toThrow();
     expect(fetcher).toHaveBeenCalledTimes(2); expect(fetcher.mock.calls.some(([url]) => url === endpoint)).toBe(false);
     if (form) expect(form.has("_relay_metadata")).toBe(false);
   });
 
-  it("retries explicitly with the same submission ID after a lost final response", async () => {
-    const fetcher = vi.fn().mockResolvedValueOnce(response(ticket)).mockResolvedValueOnce(response(undefined)).mockRejectedValueOnce(new Error("connection lost"))
-      .mockResolvedValueOnce(response(receipt())); vi.stubGlobal("fetch", fetcher);
+  it("retries a lost final response with the same payload and no repeated screenshot upload", async () => {
+    vi.useFakeTimers(); vi.spyOn(Math, "random").mockReturnValue(0.5);
+    const fetcher = vi.fn().mockResolvedValueOnce(response(ticket)).mockResolvedValueOnce(response(undefined))
+      .mockRejectedValueOnce(new TypeError("connection lost")).mockResolvedValueOnce(response(receipt()));
+    vi.stubGlobal("fetch", fetcher);
     const transport = createTransport(configuration); const value = withImage();
-    await expect(transport.submit(value, signal())).rejects.toThrow(/connection lost/);
-    await expect(transport.submit(value, signal())).resolves.toEqual(receipt().receipt);
+    const result = expect(transport.submit(value, signal())).resolves.toEqual(receipt().receipt);
+    await vi.runAllTimersAsync(); await result;
     expect(fetcher).toHaveBeenCalledTimes(4);
-    for (const index of [0, 3]) expect(JSON.parse(fetcher.mock.calls[index]![1].body).submissionId).toBe(value.submissionId);
+    expect(fetcher.mock.calls.slice(2).map(([url]) => url)).toEqual([endpoint, endpoint]);
+    expect(fetcher.mock.calls[2]![1].body).toBe(fetcher.mock.calls[3]![1].body);
+    expect(JSON.parse(fetcher.mock.calls[3]![1].body).submissionId).toBe(value.submissionId);
+  });
+
+  it("backs off exponentially and stops after four total attempts", async () => {
+    vi.useFakeTimers(); vi.spyOn(Math, "random").mockReturnValue(0.5);
+    const attemptedAt: number[] = [];
+    const fetcher = vi.fn(async () => { attemptedAt.push(performance.now()); return errorResponse(503, "unavailable"); });
+    vi.stubGlobal("fetch", fetcher);
+    const result = expect(createTransport(configuration).submit(report(), signal())).rejects.toMatchObject({ details: { status: 503, serverCode: "unavailable" } });
+    await vi.runAllTimersAsync(); await result;
+    expect(attemptedAt.map(time => time - attemptedAt[0]!)).toEqual([0, 250, 750, 1750]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each(["60", "Mon, 30 Nov 2026 00:01:00 GMT"])("honors Retry-After %s and preserves multipart fields and ID", async retryAfter => {
+    vi.useFakeTimers(); vi.setSystemTime(new Date("2026-11-30T00:00:00Z")); vi.spyOn(Math, "random").mockReturnValue(0.5);
+    const fetcher = vi.fn().mockResolvedValueOnce(errorResponse(429, "workspace_ingest_limit", retryAfter)).mockResolvedValueOnce(response(receipt()));
+    vi.stubGlobal("fetch", fetcher);
+    const form = new FormData(); form.append("tag", "one"); form.append("tag", "two");
+    form.append("file", new File([new Uint8Array([0, 255])], "fixture.bin"));
+    const result = expect(createTransport(configuration).submit(report(), signal(), form)).resolves.toEqual(receipt().receipt);
+    await vi.advanceTimersByTimeAsync(60_249); expect(fetcher).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1); await result;
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    const first = fetcher.mock.calls[0]![1].body as FormData;
+    expect(fetcher.mock.calls[1]![1].body).toBe(first);
+    expect(first.getAll("tag")).toEqual(["one", "two"]);
+    expect(first.getAll("_relay_metadata")).toHaveLength(1);
+    expect(JSON.parse(first.get("_relay_metadata") as string).submissionId).toBe(report().submissionId);
+    expect(new Uint8Array(await (first.get("file") as File).arrayBuffer())).toEqual(new Uint8Array([0, 255]));
+  });
+
+  it.each([[400, "invalid_data"], [401, "unauthorized"], [403, "forbidden"], [422, "validation_error"], [429, "monthly_report_limit"], [429, "monthly_limit"], [429, "workspace_read_only"]])(
+    "does not retry a terminal %s %s",
+    async (status, code) => {
+      const fetcher = vi.fn().mockResolvedValueOnce(errorResponse(status, code, "1")); vi.stubGlobal("fetch", fetcher);
+      await expect(createTransport(configuration).submit(report(), signal())).rejects.toMatchObject({ retryable: false, details: { status, serverCode: code } });
+      expect(fetcher).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("returns the server delay without retrying early when it falls beyond the budget", async () => {
+    const fetcher = vi.fn().mockResolvedValueOnce(errorResponse(429, "platform_ingest_limit", "120")); vi.stubGlobal("fetch", fetcher);
+    await expect(createTransport(configuration).submit(report(), signal())).rejects.toMatchObject({ details: { status: 429, retryAfterMs: 120_000 } });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
+  it("cancels the backoff timer without issuing another request", async () => {
+    vi.useFakeTimers();
+    const controller = new AbortController();
+    const fetcher = vi.fn().mockResolvedValueOnce(errorResponse(429, "workspace_ingest_limit", "1")); vi.stubGlobal("fetch", fetcher);
+    const result = expect(createTransport(configuration).submit(report(), controller.signal)).rejects.toThrow(/cancelled/);
+    await vi.advanceTimersByTimeAsync(0); expect(vi.getTimerCount()).toBe(1);
+    controller.abort(); await result;
+    expect(fetcher).toHaveBeenCalledTimes(1); expect(vi.getTimerCount()).toBe(0);
   });
 
   it("rejects oversized screenshots with an actionable error before requesting a ticket", async () => {
@@ -254,8 +316,7 @@ describe("Relay transport", () => {
       requestSignal = init.signal as AbortSignal;
       return { ok: true, text: () => new Promise((_resolve, reject) => { requestSignal!.addEventListener("abort", () => reject(new Error("cancelled")), { once: true }); }) } as Response;
     }));
-    const transport = createTransport(configuration);
-    const pending = transport.submit(report(), controller.signal);
+    const pending = request(endpoint, { method: "POST" }, controller.signal);
     const rejected = expect(pending).rejects.toThrow(); await vi.advanceTimersByTimeAsync(30_000); await rejected;
     expect(requestSignal?.aborted).toBe(true); expect(controller.signal.aborted).toBe(false);
     expect(remove).toHaveBeenCalledWith("abort", expect.any(Function)); expect(vi.getTimerCount()).toBe(0);
@@ -263,9 +324,11 @@ describe("Relay transport", () => {
 
   it("does not finalize a binary upload that resolves after its request timeout", async () => {
     vi.useFakeTimers(); let resolve!: (value: Response) => void;
-    const fetcher = vi.fn().mockResolvedValueOnce(response(ticket)).mockImplementationOnce(() => new Promise<Response>(yes => { resolve = yes; })); vi.stubGlobal("fetch", fetcher);
+    const fetcher = vi.fn().mockResolvedValueOnce(response(ticket)).mockImplementationOnce(() => new Promise<Response>(yes => { resolve = yes; }))
+      .mockResolvedValueOnce(errorResponse(403)); vi.stubGlobal("fetch", fetcher);
     const pending = createTransport(configuration).submit(withImage(), signal()); const rejected = expect(pending).rejects.toThrow();
-    await vi.advanceTimersByTimeAsync(30_001); resolve(response(undefined)); await rejected;
-    expect(fetcher).toHaveBeenCalledTimes(2); expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(30_001); resolve(response(undefined)); await vi.runAllTimersAsync(); await rejected;
+    expect(fetcher).toHaveBeenCalledTimes(3); expect(fetcher.mock.calls.slice(1).map(([url]) => url)).toEqual([ticket.url, ticket.url]);
+    expect(vi.getTimerCount()).toBe(0);
   });
 });
