@@ -4,7 +4,9 @@ Read the host instructions and [README.md](README.md). Reuse its existing owner/
 
 ## Integrate
 
-Core and RelayReplay declare iOS 15+/Swift 5.9+. A standalone Swift release is not published yet; do not present the source repository URL or a planned mirror URL as an installable remote package. For local SDK development only, follow README's complete local-package steps. `sdk/ios/Package.swift` is the source manifest; the source repository root is not a Swift package. Select RelaySDK and add RelayReplay only for recording. Do not copy individual Swift files.
+Core and RelayReplay declare iOS 15+/Swift 5.9+. Install `https://github.com/apal21/relay-sdk-swift.git` through Swift Package Manager, starting at 0.1.1. In a host Package.swift, use `.package(url: "https://github.com/apal21/relay-sdk-swift.git", from: "0.1.1")` and `.product(name: "RelaySDK", package: "relay-sdk-swift")`. Select RelaySDK and add RelayReplay only for recording. Do not copy individual Swift files.
+
+The Swift repository is generated; do not edit its source copies. Make changes in [relay-sdk](https://github.com/apal21/relay-sdk), where `sdk/ios/Package.swift` is the canonical manifest. That source repository's root is not a Swift package. Follow README's complete local-package steps for contributor development.
 
 Keep the complete source/resource folders, including each selected product's PrivacyInfo.xcprivacy. Do not duplicate Swift source files. Encoder availability is checked at runtime; unsupported replay must not block core events. Keep a main-actor `RelayClient`. Create `RelayConfiguration` with required teamID, relayID and publishableKey.
 

@@ -10,9 +10,20 @@ A client always sends to its configured team/relay. Reuse it for repeated sends;
 
 ## 1. Install
 
-The standalone Swift package has not been published yet. A remote package URL cannot be installed today: the `relay-sdk` repository keeps `Package.swift` inside `sdk/ios`, while Swift Package Manager requires it at the installed repository's root.
+1. In Xcode, choose **File → Add Package Dependencies…**.
+2. Enter `https://github.com/apal21/relay-sdk-swift.git`.
+3. Choose **Up to Next Major Version**, starting at **0.1.1**.
+4. Add **RelaySDK** to your app target. Add **RelayReplay** too only for video recording.
 
-For local SDK development, use the [complete local package](#contributor-development). The examples below describe that package's API. Do not copy individual Swift files into an app.
+For a host Swift package, add this entry to `Package.swift`'s `dependencies`:
+
+```swift
+.package(url: "https://github.com/apal21/relay-sdk-swift.git", from: "0.1.1")
+```
+
+Add `.product(name: "RelaySDK", package: "relay-sdk-swift")` to your target's `dependencies`. For recording, also add `.product(name: "RelayReplay", package: "relay-sdk-swift")`.
+
+Keep the full package and its privacy resources; do not copy individual Swift files. The Swift repository is a generated distribution. Source changes belong in [relay-sdk](https://github.com/apal21/relay-sdk), following [contributor development](#contributor-development).
 
 ## 2. Create a client
 
@@ -241,8 +252,6 @@ For local native development, clone the repository and add its complete Swift pa
 ```sh
 git clone https://github.com/apal21/relay-sdk.git
 ```
-
-Private repositories require a GitHub account with access.
 
 1. In your app's Xcode project, choose **File → Add Package Dependencies… → Add Local…**.
 2. Select the checkout's `sdk/ios` folder, which contains `Package.swift`.
