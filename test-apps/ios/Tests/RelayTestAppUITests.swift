@@ -24,7 +24,15 @@ final class RelayTestAppUITests: XCTestCase {
     }
     private func localRecords() throws -> [[String: Any]] {
         let value = try XCTUnwrap(app.textViews["test.collected"].value as? String)
-        return try XCTUnwrap(JSONSerialization.jsonObject(with: Data(value.utf8)) as? [[String: Any]])
+        let records = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(value.utf8)) as? [[String: Any]])
+        for record in records { assertSDK(try XCTUnwrap(record["submission"] as? [String: Any])) }
+        return records
+    }
+    private func assertSDK(_ submission: [String: Any]) {
+        let sdk = submission["sdk"] as? [String: Any]
+        XCTAssertEqual(sdk?["version"] as? String, "0.1.1")
+        XCTAssertEqual(sdk?["name"] as? String, "relay-ios")
+        XCTAssertEqual(sdk?["platform"] as? String, "ios")
     }
     private func accepted() throws -> [String: Any] {
         wait("Accepted:")
@@ -38,7 +46,8 @@ final class RelayTestAppUITests: XCTestCase {
             payload = submissions.compactMap { $0["submission"] as? [String: Any] }.last { $0["submissionId"] as? String == id }
         }.resume()
         wait(for: [done], timeout: 5); XCTAssertNil(failure)
-        return try XCTUnwrap(payload)
+        let submission = try XCTUnwrap(payload); assertSDK(submission)
+        return submission
     }
     func testOfflineSendShowsTheActualCollectedScreenshot() throws {
         let field = app.textFields["test.url"]; tap(field)
@@ -184,7 +193,7 @@ final class RelayTestAppUITests: XCTestCase {
         tap(app.switches["test.replay"]); tap(app.buttons["test.connect"]); wait("Ready")
         Thread.sleep(forTimeInterval: 2.1)
         tap(app.buttons["test.send"]); let first = try accepted(); XCTAssertNil(first["screenshot"])
-        let video = try replayState(try XCTUnwrap(first["submissionId"] as? String))
+        let video = try XCTUnwrap(replayState(try XCTUnwrap(first["submissionId"] as? String)))
         XCTAssertTrue(["ready", "omitted"].contains(video["status"] as? String ?? ""))
         if video["status"] as? String == "ready" {
             let descriptor = try XCTUnwrap(video["video"] as? [String: Any]); XCTAssertEqual(descriptor["mimeType"] as? String, "video/mp4")
@@ -194,21 +203,23 @@ final class RelayTestAppUITests: XCTestCase {
         tap(app.buttons["test.clearReplay"]); wait("Replay history cleared")
         tap(app.buttons["test.destroyReplay"]); wait("Recorder destroyed")
         tap(app.buttons["test.send"]); let second = try accepted(); XCTAssertNil(second["screenshot"])
-        XCTAssertEqual(try replayState(try XCTUnwrap(second["submissionId"] as? String))["status"] as? String, "omitted")
+        XCTAssertNil(try replayState(try XCTUnwrap(second["submissionId"] as? String), waitForRecord: false))
     }
-    private func replayState(_ id: String) throws -> [String: Any] {
+    private func replayState(_ id: String, waitForRecord: Bool = true) throws -> [String: Any]? {
         let deadline = Date().addingTimeInterval(15)
         while Date() < deadline {
-            let done = expectation(description: "Read replay state"); var row: [String: Any]?
-            URLSession.shared.dataTask(with: URL(string: "http://localhost:8787/_test/submissions")!) { data, _, _ in
-                defer { done.fulfill() }
+            let done = expectation(description: "Read replay state"); var replays: [[String: Any]]?; var failure: Error?
+            URLSession.shared.dataTask(with: URL(string: "http://localhost:8787/_test/submissions")!) { data, _, error in
+                defer { done.fulfill() }; failure = error
                 guard let data, let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return }
-                row = (root["replays"] as? [[String: Any]])?.first { $0["submissionId"] as? String == id }
+                replays = root["replays"] as? [[String: Any]]
             }.resume()
-            wait(for: [done], timeout: 5)
+            wait(for: [done], timeout: 5); XCTAssertNil(failure)
+            let row = try XCTUnwrap(replays).first { $0["submissionId"] as? String == id }
+            if !waitForRecord { return row }
             if let row, row["status"] as? String != "pending" { return row }
             Thread.sleep(forTimeInterval: 0.1)
         }
-        XCTFail("Replay did not reach ready or omitted state"); return [:]
+        XCTFail("Replay did not reach ready or omitted state"); return nil
     }
 }

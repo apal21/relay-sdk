@@ -18,8 +18,6 @@ const fixture = await mkdtemp(resolve(tmpdir(), 'relay-expo-ui-'));
 for (const path of ['RelaySwiftTest.xcodeproj', 'App.swift', 'Info.plist', 'Tests']) {
   await cp(resolve(root, '../ios', path), resolve(fixture, path), { recursive: true });
 }
-const project = resolve(fixture, 'RelaySwiftTest.xcodeproj/project.pbxproj');
-await writeFile(project, (await readFile(project, 'utf8')).replace('relativePath = ../../sdk/ios;', `relativePath = "${resolve(root, '../../sdk/ios')}";`));
 await writeFile(resolve(fixture, 'Tests/RelayTestAppUITests.swift'), await readFile(resolve(root, 'tests/RelayExpoUITests.swift')));
 const result = spawnSync('xcodebuild', ['test', '-project', resolve(fixture, 'RelaySwiftTest.xcodeproj'), '-scheme', 'RelaySwiftTest',
   '-destination', destination,

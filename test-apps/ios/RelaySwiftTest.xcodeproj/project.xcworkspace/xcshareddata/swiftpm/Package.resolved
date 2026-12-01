@@ -1,0 +1,14 @@
+{
+  "pins": [
+    {
+      "identity": "relay-sdk-swift",
+      "kind": "remoteSourceControl",
+      "location": "https://github.com/apal21/relay-sdk-swift.git",
+      "state": {
+        "revision": "b381643ece042e6bcfb7fa5964adf5030d61f342",
+        "version": "0.1.1"
+      }
+    }
+  ],
+  "version": 2
+}

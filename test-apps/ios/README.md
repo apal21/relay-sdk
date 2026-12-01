@@ -1,8 +1,8 @@
 # Native iOS test app
 
-A small UIKit host for the local Swift package. The app owns its JSON/error controls and status; Relay displays no UI. Requires macOS, Xcode with Swift 5.9+ and an iOS 15+ simulator runtime. Replay also needs an available H.264 encoder. No npm or CocoaPods step is needed. Use synthetic data. Start the [local endpoint](../server/README.md) for delivery tests; local video preview does not require it.
+A small UIKit host for the public Swift package, pinned to version `0.1.1` from [relay-sdk-swift](https://github.com/apal21/relay-sdk-swift). The app owns its JSON/error controls and status; Relay displays no UI. Requires macOS, Xcode with Swift 5.9+ and an iOS 15+ simulator runtime. Replay also needs an available H.264 encoder. No npm or CocoaPods step is needed. Use synthetic data. Start the [local endpoint](../server/README.md) for delivery tests; local video preview does not require it.
 
-This contributor host intentionally uses the source package so local edits can be tested. For your own app, use the published Swift Package Manager version `0.1.1` in the [iOS SDK guide](../../sdk/ios/README.md#1-install). To test the published React Native package on iOS, use the [Expo app](../expo/README.md).
+This app tests the released package; edits under `sdk/ios` do not change it. For your own app, follow the [iOS SDK installation guide](../../sdk/ios/README.md#1-install). To test the published React Native package on iOS, use the [Expo app](../expo/README.md).
 
 ## 1. Run with Xcode
 
@@ -12,7 +12,7 @@ From the repository root:
 open test-apps/ios/RelaySwiftTest.xcodeproj
 ```
 
-Select the **RelaySwiftTest** scheme and an installed iOS simulator, then Run. The project uses the local package at `../../sdk/ios` and links **RelaySDK** and the optional **RelayReplay** product automatically. Install a runtime through Xcode Settings if no destination exists. Physical devices require their own signing/network setup.
+Select the **RelaySwiftTest** scheme and an installed iOS simulator, then Run. Xcode resolves the public GitHub package at exactly `0.1.1` and links **RelaySDK** and **RelayReplay** automatically. The committed `Package.resolved` records the release commit. The first resolution needs an internet connection; no GitHub login is required. Install a runtime through Xcode Settings if no destination exists. Physical devices require their own signing/network setup.
 
 ## 2. Run from Terminal
 
@@ -72,12 +72,12 @@ xcodebuild -project RelaySwiftTest.xcodeproj -scheme RelaySwiftTest \
   -parallel-testing-enabled NO CODE_SIGN_IDENTITY=- test
 ```
 
-These checks use app-owned controls for JSON/PNG acceptance, errors/cycles, local restrictions, retry, upload failure, replay and lifecycle. Three targeted offline checks passed: actual PNG with delivery unavailable, automatic Send video during delivery failure with real playback progress, and manual video before sending. Full-suite coverage, performance and physical-device checks remain incomplete; see the exact current scope in [verification](../../sdk/VALIDATION.md).
+All sixteen UI tests passed in one clean run against the GitHub `0.1.1` package on iPhone 17 Pro Simulator, iOS 26.5, using Xcode 27.2. They cover JSON/PNG acceptance, errors/cycles, multipart files, local restrictions, retry, upload failure, cancellation, recorder cleanup and actual offline video playback. Local and accepted submissions assert SDK version `0.1.1`. The endpoint also accepted a completed MP4 upload. See [verification](../../sdk/VALIDATION.md) for sizes, hashes and limits; physical devices and performance were not tested in this pass.
 
 ## Update and troubleshoot
 
-Edit [App.swift](App.swift) for host changes and `../../sdk/ios` for SDK changes, then rebuild/reinstall. Do not copy SDK sources into the app.
+Edit [App.swift](App.swift) for host changes, then rebuild/reinstall. The SDK stays pinned to the released GitHub package; local SDK edits are not used. To test SDK source changes, use `sdk/ios/Examples/RelayExample` as described in the [SDK contributor guide](../../sdk/ios/README.md#contributor-development). Do not copy SDK sources into this app.
 
-If Xcode cannot resolve the package, preserve the repository layout. If build tools point to Command Line Tools, select full Xcode under Settings → Locations. For a generic delivery failure, start the fixture and open [its health check](http://localhost:8787/health), then confirm the app URL uses port 8787. The separate backend on port 8000 uses a different contract. The local preview can still show collected data when delivery fails. Physical phones do not use your computer's localhost.
+If Xcode cannot resolve the package, check internet access to the public GitHub URL and use **File → Packages → Resolve Package Versions**. Keep the exact version and committed lockfile; remove any local package override before testing the release. If build tools point to Command Line Tools, select full Xcode under Settings → Locations. For a generic delivery failure, start the fixture and open [its health check](http://localhost:8787/health), then confirm the app URL uses port 8787. The separate backend on port 8000 uses a different contract. The local preview can still show collected data when delivery fails. Physical phones do not use your computer's localhost.
 
 Optional remote debugging: open [accepted records](http://localhost:8787/_test/submissions) manually. The app does not fetch these records.

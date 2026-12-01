@@ -2,7 +2,7 @@
 
 These small apps exercise the SDKs against a separate local endpoint. Their screens/forms belong to the apps; Relay displays no UI. The production backend, AWS and a database are not used. Use synthetic data only.
 
-Use **web** or **Expo** to test the published npm packages. The native Swift/Kotlin apps remain contributor hosts for the native SDK source. Native iOS is also available through Swift Package Manager; Android Maven Central publication is pending. See the [distribution guide](../sdk/DISTRIBUTION.md) for release status.
+Use **web** or **Expo** to test the published npm packages. The **native iOS** app uses the public Swift Package Manager release `0.1.1` from GitHub. The native Kotlin app uses SDK source for contributor checks; Android Maven Central publication is pending. See the [distribution guide](../sdk/DISTRIBUTION.md) for release status.
 
 | Folder | Target | Guide |
 | --- | --- | --- |
@@ -38,7 +38,7 @@ SDK sends post directly to the relay URL. They do not fetch settings. Connect bi
 
 ## 3. Run one target at a time
 
-For the published npm packages, use **web → Expo Android → Expo iOS → Expo Web**. Native Swift/Kotlin contributor checks can run separately. Keep the small endpoint running, but stop the previous app/dev server/emulator before starting the next target. Do not build Gradle and Xcode together. Use at most two build workers where supported.
+For the published npm packages, use **web → Expo Android → Expo iOS → Expo Web**. Run native iOS release checks and native Kotlin source checks separately. Keep the small endpoint running, but stop the previous app/dev server/emulator before starting the next target. Do not build Gradle and Xcode together. Use at most two build workers where supported.
 
 On Android, forward the test port after booting the emulator:
 
@@ -49,9 +49,11 @@ export ANDROID_HOME="$HOME/Library/Android/sdk"
 
 Use your actual SDK path. Select `adb -s SERIAL` if several targets are connected. Simulators and desktop browsers reach the localhost address directly; physical phones need separate networking/signing setup.
 
-The web/Expo test target is the published npm release `0.1.1`. `npm run setup` installs those pinned SDK packages from npm and `npm ci` restores the app's locked dependencies. Expo uses the React Native core, optional replay add-on and web SDK for its `.web` adapter. Native Swift/Kotlin consumers link SDK source directly.
+The web/Expo test target is the published npm release `0.1.1`. `npm run setup` installs those pinned SDK packages from npm and `npm ci` restores the app's locked dependencies. Expo uses the React Native core, optional replay add-on and web SDK for its `.web` adapter. Native iOS resolves the public GitHub Swift package at exactly `0.1.1`; its committed lockfile pins the release commit. Native Kotlin links SDK source directly.
 
 Contributors testing unpublished edits can stop the app server and run `npm run setup:local`. It builds and temporarily installs local SDK packages without changing the registry pins in the manifest/lockfile. Restart the app server afterward; rebuild Expo if native code changed. Run `npm ci` or `npm run setup` to restore the installed registry packages. Neither setup command publishes anything.
+
+Local `sdk/ios` edits do not affect the pinned native iOS app. Use the SDK's own contributor example for source changes, following the [iOS contributor guide](../sdk/ios/README.md#contributor-development).
 
 ## 4. Exercise the shared behavior
 
@@ -81,7 +83,7 @@ For optional service debugging, open [accepted submissions and request history](
 | --- | --- |
 | Delivery failed / connection refused | Start the fixture on port 8787; confirm its health page and app URL. On Android repeat port forwarding after emulator restart. The local preview is not a receipt. |
 | Invalid configuration | Check URL, team, relay, key and local options. There is no settings endpoint. |
-| Old SDK behavior | Setup installs the pinned npm release. Use setup:local for unpublished SDK edits; rebuild Expo for native changes. |
+| Old SDK behavior | Web/Expo use pinned npm packages; native iOS uses the pinned Swift release. Follow the platform guide for local SDK edits and rebuild the host. |
 | No image | Check client/per-send restrictions, protected windows and replay omission reasons. Capture is best effort. |
 | Waiting send | `wait` delays acceptance for 30 seconds; cancel promptly to test cancellation. |
 | Expo module unavailable | Use a native build, not Expo Go. |
@@ -91,15 +93,18 @@ For optional service debugging, open [accepted submissions and request history](
 
 All three npm `0.1.1` packages are published, and their registry integrity values match the clean release archives. Expo installed all three with `npm ci`; every installed package file matched the release archive, without source links. Checks run one target at a time.
 
-| npm `0.1.1` consumer | Verified result |
+Native iOS also passed a fresh GitHub-package installation and all sixteen UI tests in one clean Simulator run. Its lockfile pins the released `0.1.1` commit; local and accepted payloads assert the SDK identity/version.
+
+| Released `0.1.1` consumer | Verified result |
 | --- | --- |
 | Browser app | TypeScript/Vite production build passed |
+| Native iOS (Swift Package Manager) | Fresh package resolution and app/test build passed. All sixteen UI cases passed on iPhone 17 Pro Simulator, iOS 26.5, including offline PNG/video playback, multipart files, retry and cancellation. A completed MP4 upload was verified |
 | Expo host | TypeScript and five player lifecycle scenarios passed |
 | Expo Web | Production export and eleven scenario groups each in Chromium/WebKit passed; accepted submissions reported SDK version `0.1.1` |
 | Expo Android | App/test APK builds and all seven UI groups passed in one clean emulator run. Submitted SDK version `0.1.1` and two ready MP4 uploads were verified, including deliberate connection faults and binary hashes |
 | Expo iOS | App build and all eleven scenarios passed on iPhone 17 Pro Simulator, iOS 26.5: nine in the full run and two in a focused rerun. Submitted SDK version `0.1.1` and a ready MP4 were verified |
 
-The initial iOS run had two simulator app-launch timeouts before SDK assertions. Restarting the simulator service allowed both focused cases to pass; this was not one clean eleven-case run. Details are in the verification record below.
+The initial Expo iOS run had two simulator app-launch timeouts before SDK assertions. Restarting the simulator service allowed both focused cases to pass; this was not one clean eleven-case run. Details are in the verification record below.
 
 No physical phones were tested. These checks do not establish performance or every device/lifecycle combination. Firefox was not rerun after its earlier host launch failure.
 
