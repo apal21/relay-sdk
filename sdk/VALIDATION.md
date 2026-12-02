@@ -1,6 +1,24 @@
 # Verification and size record
 
-Updated 1 December 2026. The npm `0.1.1` release fixes Android React Native multipart uploads and is available for direct registry installation. SDK configuration remains local. The version-2 event envelope and receipt stay unchanged; replay uses a separate version-1 media protocol.
+Updated 2 December 2026. The published npm/native releases remain `0.1.1`; the new Flutter packages are unpublished `0.1.0`. SDK configuration remains local. The version-2 event envelope and receipt stay unchanged; replay uses a separate version-1 media protocol.
+
+## Flutter 0.1.0 source verification
+
+Checked with Flutter 3.50.1/Dart 3.14 on macOS, one platform at a time. Both packages and the consumer passed static analysis. Core passed 31 VM regressions and five Chrome capture/transport/diagnostic tests; replay passed 18 lifecycle regressions. Shared browser code passed 253 tests, TypeScript checks and the separately checked Flutter helper. The shared Android sources passed 85 JVM tests and an actual-encoder delayed-frame regression. The Swift invocation/expiry regression executed and passed on the Simulator.
+
+| Target | Completed runtime checks |
+| --- | --- |
+| Pixel 10 ARM64, Android 17/API 37 | All seven integration groups passed together. Actual Flutter pixels appeared in PNG; protected capture, exact multipart bytes, cancellation, offline MP4 playback and ready replay upload passed. |
+| iPhone 17 Pro Simulator, iOS 26.5 | All seven groups passed together, including real Flutter PNG, exact files, cancellation, local video playback and ready upload. Independently extracted packages compiled through both SwiftPM and CocoaPods; runtime used SwiftPM. |
+| Chrome 158 on macOS | All seven groups passed together, including raw Flutter pixels, binary multipart, offline playback, ready upload and cleanup. Both release JavaScript and WebAssembly builds compiled; WebAssembly runtime was not tested. |
+
+Accepted MP4 examples were 320 × 720 / 72,138 B / 3,445 ms on Android, 330 × 720 / 105,721 B / 4,125 ms on iOS, and 720 × 396 / 38,042 B / 4,030 ms in Chrome. These are synthetic examples, not performance or compression benchmarks. The browser video hash was `d5496d1b0ed8795c1ed189f5022989b2dcb7cc358625292b5a95e263d9c9bb84`.
+
+The browser run exposed an immutable typed-array conversion failure; normalizing bytes only at the Blob boundary fixed it, with an exact-binary regression. Test controls also needed to clear Flutter's tracked focus after unfocus and mute silent browser previews for autoplay. Recording readiness is checked with a bounded preview wait; an omission never counts as a video pass. Shared caller cancellation tokens now remain unchanged when a single client is destroyed.
+
+Both pub packaging dry runs completed with zero warnings. The replay package reports the expected local core-override hint. Reported compressed source archives are 45 KB for core and 53 KB for replay, including guides and licenses. They contain staged native sources/privacy resources and SwiftPM manifests; generated Flutter engine frameworks are excluded. Core adds no package beyond Flutter; replay adds only core/Flutter and its web-only helper. No codec/player/networking library was added to either SDK.
+
+These archive sizes are not final-app increases. Flutter app-size deltas, physical devices, other browsers, actual OS rotation/background/termination behavior and performance remain unmeasured in this pass. Existing published-SDK size measurements below do not measure Flutter. Nothing was published during this implementation.
 
 ## Native 0.1.1 distribution
 

@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createReplayRecorder } from "../src/replay";
+import { createReplayRecorderWithCapture, type ReplayCapture } from "../src/replay-engine";
 import { captureReplayFrame } from "../src/capture";
 import { muxMP4 } from "../src/replay-mp4";
 
@@ -44,6 +45,65 @@ beforeEach(() => {
 afterEach(async () => { recorders.splice(0).forEach(value => value.destroy()); await vi.advanceTimersByTimeAsync(0); vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 describe("optional local video recorder", () => {
+  it("accepts an external pixel source without invoking DOM capture", async () => {
+    const source = vi.fn<ReplayCapture>(async (options, consume) => {
+      expect(options.maxEdge).toBe(720);
+      consume({ width: 32, height: 32 } as HTMLCanvasElement);
+      return true;
+    });
+    const value = createReplayRecorderWithCapture({ fps: 1 }, source); recorders.push(value);
+    const attachment = value.attach(scope); await vi.advanceTimersByTimeAsync(100);
+    const pending = value.preview(); await vi.advanceTimersByTimeAsync(0);
+    const clip = await pending;
+    expect("video" in clip).toBe(true); expect(source).toHaveBeenCalled(); expect(capture).not.toHaveBeenCalled();
+    clip.release();
+    for (let index = 0; index < 4; index++) attachment.freeze(String(index), false, true);
+    const disposed = vi.fn(); attachment.freeze("extra", false, true, undefined, disposed);
+    expect(disposed).toHaveBeenCalledOnce();
+  });
+  it("never shares pixels across separate external capture sources", async () => {
+    const first = createReplayRecorderWithCapture({ fps: 1 }, capture); recorders.push(first);
+    first.attach(scope); await vi.advanceTimersByTimeAsync(100);
+    const source = vi.fn<ReplayCapture>(capture.getMockImplementation()!);
+    const second = createReplayRecorderWithCapture({ fps: 1 }, source); recorders.push(second);
+    second.attach(scope);
+    expect(second.currentFPS).toBeUndefined();
+    const pending = second.preview(); await vi.advanceTimersByTimeAsync(0);
+    expect(await pending).toMatchObject({ omitted: "recorder-active" }); expect(source).not.toHaveBeenCalled();
+    first.destroy(); second.clear(); await vi.advanceTimersByTimeAsync(100);
+    expect(source).toHaveBeenCalled(); expect(second.currentFPS).toBe(1);
+  });
+  it("an external invocation cutoff cannot retain frames captured afterward", async () => {
+    let timestamps: number[] = [], endTimestamp = 0;
+    mux.mockImplementationOnce(movie => {
+      timestamps = movie.samples.map(sample => sample.timestamp); endTimestamp = movie.endTimestamp;
+      return new Blob(["mp4"], { type: "video/mp4" });
+    });
+    const value = createReplayRecorderWithCapture({ fps: 1 }, capture); recorders.push(value);
+    const attachment = value.attach(scope);
+    await vi.advanceTimersByTimeAsync(3_000);
+    const disposed = vi.fn();
+    attachment.freeze("earlier", false, true, Date.now() - 1_500, disposed).accepted(receipt("earlier"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(timestamps).toEqual([0, 1_000_000]);
+    expect(endTimestamp).toBe(1_500_000);
+    expect(bodies[0]!.video).toMatchObject({ durationMs: 1_500, startedBeforeEventMs: 1_500, endedBeforeEventMs: 0 });
+    expect(disposed).toHaveBeenCalledOnce();
+  });
+  it("excludes a capture that completed after the external invocation", async () => {
+    let finish!: () => void, timestamps: number[] = [];
+    capture.mockImplementationOnce(capture.getMockImplementation()!).mockImplementationOnce((_options, consume) => new Promise(resolve => {
+      finish = () => { consume({ width: 32, height: 32 } as HTMLCanvasElement); resolve(true); };
+    }));
+    mux.mockImplementationOnce(movie => { timestamps = movie.samples.map(sample => sample.timestamp); return new Blob(["mp4"], { type: "video/mp4" }); });
+    const value = createReplayRecorderWithCapture({ fps: 1 }, capture); recorders.push(value);
+    const attachment = value.attach(scope); await vi.advanceTimersByTimeAsync(1_500);
+    finish(); await vi.advanceTimersByTimeAsync(0);
+    attachment.freeze("earlier", false, true, Date.now() - 250).accepted(receipt("earlier"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(timestamps).toEqual([0]);
+    expect(bodies[0]!.video).toMatchObject({ durationMs: 1_000, startedBeforeEventMs: 1_250, endedBeforeEventMs: 250 });
+  });
   it("reads its chosen FPS without adding timers and follows adaptation, privacy, pause and destruction", async () => {
     const value = recorder("auto");
     expect(value.currentFPS).toBeUndefined();

@@ -29,7 +29,12 @@ internal class CaptureHandle(done: (RelayScreenshot?) -> Unit) {
     }
 }
 
-internal class ScreenshotCapturer(private val main: Handler, private val worker: ExecutorService) {
+internal class ScreenshotCapturer(
+    private val main: Handler,
+    private val worker: ExecutorService,
+    private val sourceSize: ((Activity) -> Pair<Int, Int>?)? = null,
+    private val sourceCapture: ((Activity, Bitmap, (Boolean) -> Unit) -> Unit)? = null,
+) {
     private val busy = AtomicBoolean(false)
     fun capture(activity: Activity, done: (RelayScreenshot?) -> Unit): CaptureHandle {
         val handle = CaptureHandle(done)
@@ -42,9 +47,11 @@ internal class ScreenshotCapturer(private val main: Handler, private val worker:
         if (view == null || !view.isAttachedToWindow || view.width <= 0 || view.height <= 0) {
             handle.finish(null); return handle
         }
-        val scale = minOf(1.0, 1600.0 / max(view.width, view.height))
-        val width = max(1, (view.width * scale).roundToInt())
-        val height = max(1, (view.height * scale).roundToInt())
+        val dimensions = if (sourceSize == null) view.width to view.height else runCatching { sourceSize?.invoke(activity) }.getOrNull()
+        if (dimensions == null || dimensions.first <= 0 || dimensions.second <= 0) { handle.finish(null); return handle }
+        val scale = minOf(1.0, 1600.0 / max(dimensions.first, dimensions.second))
+        val width = max(1, (dimensions.first * scale).roundToInt())
+        val height = max(1, (dimensions.second * scale).roundToInt())
         // A cancelled PixelCopy/PNG job still owns its bitmap until that job returns.
         if (!busy.compareAndSet(false, true)) { handle.finish(null); return handle }
         var allocated = false
@@ -95,7 +102,12 @@ internal class ScreenshotCapturer(private val main: Handler, private val worker:
             if (!queued) handle.finish(null)
         }
 
-        if (Build.VERSION.SDK_INT >= 26) {
+        if (sourceCapture != null) {
+            val completed = AtomicBoolean(false)
+            try { sourceCapture.invoke(activity, bitmap) { ok -> if (completed.compareAndSet(false, true)) finishCapture(ok) } }
+            catch (_: Exception) { if (completed.compareAndSet(false, true)) finishCapture(false) }
+            catch (_: OutOfMemoryError) { if (completed.compareAndSet(false, true)) finishCapture(false) }
+        } else if (Build.VERSION.SDK_INT >= 26) {
             var requested = false
             try {
                 PixelCopy.request(window, bitmap, { status -> finishCapture(status == PixelCopy.SUCCESS) }, main)

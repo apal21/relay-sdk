@@ -1,6 +1,6 @@
 # Relay SDKs
 
-Small SDKs for sending app data and diagnostics directly to a compatible Relay API. Available for iOS, Android, React Native and web. Your app owns its screens and forms; the SDK does not display UI.
+Small SDKs for sending app data and diagnostics directly to a compatible Relay API. Available for iOS, Android, React Native, Flutter and web. Your app owns its screens and forms; the SDK does not display UI.
 
 Call `send` with JSON, errors, custom objects or multipart form data. JSON stays exact; errors and non-JSON objects become size-limited diagnostic summaries. Forms can include real files. Optional screenshots and inexpensive device details accompany SDK submissions.
 
@@ -19,6 +19,7 @@ Install the package for your app:
 | Optional React Native replay | `npm install @feedbackrelay/react-native-replay@0.1.1` |
 | iOS | Add `https://github.com/apal21/relay-sdk-swift.git` in Xcode, starting at `0.1.1`; select `RelaySDK` and optional `RelayReplay` |
 | Android | Add `implementation("app.feedbackrelay:relay-sdk:0.1.1")` using Maven Central; optional replay uses `app.feedbackrelay:relay-replay:0.1.1` |
+| Flutter | [Source installation](sdk/flutter/README.md#1-install); `feedbackrelay` and optional `feedbackrelay_replay` `0.1.0` are not published on pub.dev yet |
 
 Choose your integration guide:
 
@@ -27,6 +28,7 @@ Choose your integration guide:
 | iOS | iOS 15+, Swift 5.9+ | iOS 15+; available H.264 encoder | [Swift](sdk/ios/README.md) |
 | Android | API 24+ | Recording requires API 26+ | [Kotlin](sdk/android/README.md) |
 | React Native | RN 0.86.3 New Architecture; iOS 15.1+/API 24+ | Same RN requirements; Android recording requires API 26+ | [React Native](sdk/react-native/README.md) |
+| Flutter | Flutter 3.44+/Dart 3.12+; iOS 15+/API 24+ or Flutter-supported web browser | Android recording requires API 26+; web needs WebCodecs/H.264 | [Flutter](sdk/flutter/README.md) |
 | Web | Chrome/Edge 93+, Firefox 92+, Safari/iOS Safari 15.4+ | Chrome/Edge 94+, desktop Firefox 130+, Safari/iOS Safari 16.4+ with H.264 support | [TypeScript / HTML](sdk/web/README.md) |
 
 See the [compatibility details](sdk/README.md#choose-a-platform) for host/build requirements and unsupported environments. These are source/API minimums; replay runtime coverage is still limited, as recorded in the verification guide. Firefox Android replay and Expo Go/React Native Legacy Architecture are unsupported. Plain HTML submission needs no SDK or JavaScript.
@@ -43,7 +45,7 @@ SDK options belong to your app. The service still validates credentials and enfo
 
 Replay is opt-in and uses a rolling ten-second history. When selected, video replaces the PNG screenshot; unavailable video does not fall back to a PNG. The event is accepted first and its receipt stays unchanged while video delivery runs as a best-effort follow-up. Replay failure cannot turn an accepted event into a failed send.
 
-Operational failures stay in the send result. Web/RN also handle ignored send promises internally for quiet background reporting; await inside try/catch when your app needs the result. Optional device/capture failures omit unavailable details. See [failure behavior](sdk/README.md#failure-behavior) for setup errors and platform boundaries.
+Operational failures stay in the send result. Web/RN/Flutter also observe ignored send promises/Futures internally for quiet background reporting; await inside try/catch when your app needs the result. Optional device/capture failures omit unavailable details. See [failure behavior](sdk/README.md#failure-behavior) for setup errors and platform boundaries.
 
 ## Develop and test
 
@@ -63,6 +65,6 @@ Use the [test-app guide](test-apps/README.md) to run one platform at a time. Its
 - [Verification record](sdk/VALIDATION.md): completed checks, checks still required for replay, and historical size measurements.
 - [Distribution guide](sdk/DISTRIBUTION.md): accounts, package preparation and release steps for maintainers.
 
-React Native packages the shared Swift and Kotlin sources. Edit those sources under `sdk/ios` and `sdk/android`, not generated package copies. Tests, examples and build tools do not ship as SDK runtime code.
+React Native and Flutter package the shared Swift and Kotlin sources. Edit those sources under `sdk/ios` and `sdk/android`, not generated package copies. Tests, examples and build tools do not ship as SDK runtime code.
 
 The SDKs, examples and documentation in this repository are licensed under the [Apache License 2.0](LICENSE). Third-party components retain their own licenses.

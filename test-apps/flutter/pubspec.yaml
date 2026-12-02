@@ -1,0 +1,25 @@
+name: relay_flutter_test
+description: A local Flutter consumer of the Relay SDKs.
+publish_to: none
+version: 1.0.0+1
+environment:
+  sdk: ^3.14.0
+dependencies:
+  flutter:
+    sdk: flutter
+  material_ui: ^1.1.0
+  feedbackrelay:
+    path: ../../sdk/flutter
+  feedbackrelay_replay:
+    path: ../../sdk/flutter-replay
+  video_player: ^2.14.1
+dependency_overrides:
+  feedbackrelay:
+    path: ../../sdk/flutter
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  integration_test:
+    sdk: flutter
+flutter:
+  uses-material-design: true

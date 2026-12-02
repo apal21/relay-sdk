@@ -186,6 +186,41 @@ class RelayReplayTest {
         } finally { attachment.detach(); capture.destroy(); file?.delete() }
     }
 
+    @Test fun delayedSourceCompletionCannotAppearBeforeAnEarlierEvent() = withHost { host ->
+        assumeTrue(Build.VERSION.SDK_INT >= 26)
+        val requested = CountDownLatch(1)
+        val pending = AtomicReference<(() -> Unit)?>(null)
+        val calls = AtomicInteger()
+        val capture = RelayReplayCapture(application, 5, { 320 to 480 }, { _, bitmap, done ->
+            val complete = { bitmap.eraseColor(Color.RED); done(true) }
+            if (calls.getAndIncrement() == 0) { pending.set(complete); requested.countDown() } else complete()
+        }, Any())
+        val attachment = attachWhenAvailable(capture)
+        var control: RelayReplayMedia? = null
+        var lease: RelayReplayLease? = null
+        try {
+            main { capture.observe(host) }
+            assertTrue("Custom capture did not start", requested.await(12, TimeUnit.SECONDS))
+            SystemClock.sleep(50)
+            val event = System.currentTimeMillis()
+            SystemClock.sleep(50)
+            main { checkNotNull(pending.getAndSet(null)).invoke() }
+            SystemClock.sleep(2_200)
+            val actual = previewWhenAvailable(capture).also { control = it }
+            assertNull("The delayed source must produce actual video", actual.omitted)
+            assertTrue(requireNotNull(actual.file).length() > 0)
+            actual.release(); control = null
+            main { lease = capture.freezeAt(attachment, UUID.randomUUID().toString(), host, true, false, event) }
+            val historical = materialize(capture, requireNotNull(lease))
+            assertNull("Pixels completed after the event must never enter its clip", historical.file)
+            assertEquals("no-history", historical.omitted)
+        } finally {
+            main { pending.getAndSet(null)?.invoke() }
+            control?.release(); lease?.let(attachment::cancel)
+            attachment.detach(); capture.destroy()
+        }
+    }
+
     @Test fun secureWindowReturnsProtectedContentOmissionWithoutAMediaFile() = withHost { host ->
         assumeTrue(Build.VERSION.SDK_INT >= 26)
         val capture = RelayReplayCapture(application, fps = 5)

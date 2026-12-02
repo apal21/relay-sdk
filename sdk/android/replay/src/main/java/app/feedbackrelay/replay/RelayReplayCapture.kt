@@ -57,7 +57,18 @@ data class RelayReplayMedia(
 }
 
 /** Shared native recorder used by the optional Kotlin facade and React Native adapter. */
-class RelayReplayCapture(private val application: Application, fps: Int? = null) {
+class RelayReplayCapture(
+    private val application: Application,
+    fps: Int?,
+    private val sourceSize: ((Activity) -> Pair<Int, Int>?)?,
+    private val sourceCapture: ((Activity, Bitmap, (Boolean) -> Unit) -> Unit)?,
+    private val sourceIdentity: Any?,
+) {
+    constructor(application: Application, fps: Int? = null) : this(application, fps, null, null, null)
+    init {
+        require((sourceSize == null) == (sourceCapture == null))
+        require(sourceSize == null || sourceIdentity != null)
+    }
     private val fps = fps?.takeIf { it in 1..10 }
     private val owners = mutableSetOf<Owner>()
     @Volatile private var destroyed = false
@@ -72,11 +83,11 @@ class RelayReplayCapture(private val application: Application, fps: Int? = null)
         }
 
     @Synchronized fun attach(destination: RelayReplayDestination): RelayReplayAttachment {
-        val key = Scope(application, scope(destination), destination.teamId, destination.appId)
+        val key = Scope(application, scope(destination), destination.teamId, destination.appId, sourceIdentity)
         synchronized(registry) {
             bindWaiting()
             val engine = if (!destroyed && destination.captureEnabled && Build.VERSION.SDK_INT >= 26) {
-                registry[key]?.takeIf { !it.retiring && it.fps == fps } ?: if (registry.isNotEmpty()) null else Engine(application, fps).also { registry[key] = it }
+                registry[key]?.takeIf { !it.retiring && it.fps == fps } ?: if (registry.isNotEmpty()) null else Engine(application, fps, sourceSize, sourceCapture).also { registry[key] = it }
             } else null
             return Owner(destination, key, engine).also { owner ->
                 owners.add(owner); engine?.addOwner(owner)
@@ -87,6 +98,14 @@ class RelayReplayCapture(private val application: Application, fps: Int? = null)
 
     /** Supplies an already-resumed host when a native bridge initializes after onResume. */
     fun observe(activity: Activity) { synchronized(this) { owners.toList() }.forEach { it.observe(activity) } }
+
+    /** An asynchronous bridge supplies the original event time, before its platform call was queued. */
+    fun freezeAt(attachment: RelayReplayAttachment, submissionId: String, activity: Activity?, captureEnabled: Boolean, isRetry: Boolean, invokedAtEpochMs: Long): RelayReplayLease {
+        val owner = attachment as? Owner ?: throw IllegalArgumentException("Replay requires this recorder's attachment.")
+        require(owner.capture === this && invokedAtEpochMs >= 0)
+        val age = (System.currentTimeMillis() - invokedAtEpochMs).coerceIn(0, LEASE_MILLIS)
+        return owner.freezeAt(submissionId, activity, captureEnabled, isRetry, age)
+    }
 
     /** Freezes a distinct offline lease. Native bridges can queue its materialization themselves. */
     fun freezePreview(attachment: RelayReplayAttachment): RelayReplayLease {
@@ -222,8 +241,13 @@ class RelayReplayCapture(private val application: Application, fps: Int? = null)
         fun observe(activity: Activity) { observed = WeakReference(activity); synchronized(registry) { bindWaiting() }; engine?.observe(activity) }
 
         override fun freeze(submissionId: String, activity: Activity?, captureEnabled: Boolean, isRetry: Boolean): RelayReplayLease {
-            val now = SystemClock.uptimeMillis()
+            return freezeAt(submissionId, activity, captureEnabled, isRetry, 0)
+        }
+
+        fun freezeAt(submissionId: String, activity: Activity?, captureEnabled: Boolean, isRetry: Boolean, ageMillis: Long): RelayReplayLease {
+            val now = (SystemClock.uptimeMillis() - ageMillis).coerceAtLeast(0)
             val elapsed = SystemClock.elapsedRealtime()
+            val deadline = elapsed + LEASE_MILLIS - ageMillis
             synchronized(this) {
                 synchronized(registry) { bindWaiting() }
                 leases.values.filter { elapsed >= it.deadline }.toList().forEach(::cancel)
@@ -231,17 +255,18 @@ class RelayReplayCapture(private val application: Application, fps: Int? = null)
                     if (captureEnabled && destination.captureEnabled) return current
                     cancel(current)
                 }
-                if (leases.size >= 4) return Lease(this, submissionId, now, "resource-pressure")
+                if (leases.size >= 4) return Lease(this, submissionId, now, "resource-pressure", deadline = deadline)
                 val reason = when {
                     detached || destroyed -> "destroyed"
                     !captureEnabled || !destination.captureEnabled -> "capture-disabled"
+                    ageMillis >= LEASE_MILLIS -> "expired"
                     isRetry -> "retry-no-history"
                     Build.VERSION.SDK_INT < 26 -> "unsupported-platform"
                     engine == null -> "configuration-conflict"
                     else -> null
                 }
                 if (reason == null && activity != null) engine?.observe(activity)
-                val lease = engine?.freeze(this, submissionId, now, elapsed + LEASE_MILLIS, reason, activity) ?: Lease(this, submissionId, now, reason ?: "no-history", deadline = elapsed + LEASE_MILLIS)
+                val lease = engine?.freeze(this, submissionId, now, deadline, reason, activity) ?: Lease(this, submissionId, now, reason ?: "no-history", deadline = deadline)
                 leases[submissionId] = lease
                 lease.expiry = Runnable { cancel(lease) }.also { main.postDelayed(it, (lease.deadline - SystemClock.elapsedRealtime()).coerceAtLeast(0)) }
                 return lease
@@ -296,7 +321,12 @@ class RelayReplayCapture(private val application: Application, fps: Int? = null)
     }
 
     @TargetApi(26)
-    private class Engine(val application: Application, val fps: Int?) {
+    private class Engine(
+        val application: Application,
+        val fps: Int?,
+        private val sourceSize: ((Activity) -> Pair<Int, Int>?)?,
+        private val sourceCapture: ((Activity, Bitmap, (Boolean) -> Unit) -> Unit)?,
+    ) {
         private val lock = Any()
         private val buffer = ReplayBuffer()
         private val owners = mutableSetOf<Owner>()
@@ -460,11 +490,13 @@ class RelayReplayCapture(private val application: Application, fps: Int? = null)
             if ((activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) != 0) { clear("protected-content", false); return }
             val view = activity.window.peekDecorView()
             if (view == null || view.width <= 0 || view.height <= 0) { currentFps = null; return }
+            val dimensions = if (sourceSize == null) view.width to view.height else sourceSize.invoke(activity)
+            if (dimensions == null || dimensions.first <= 0 || dimensions.second <= 0) { clear("capture-unavailable", false); return }
             signals()
             currentFps = fps ?: automatic.fps
-            val scale = minOf(1.0, 720.0 / maxOf(view.width, view.height))
-            val width = maxOf(2, ((view.width * scale).roundToInt() / 2) * 2)
-            val height = maxOf(2, ((view.height * scale).roundToInt() / 2) * 2)
+            val scale = minOf(1.0, 720.0 / maxOf(dimensions.first, dimensions.second))
+            val width = maxOf(2, ((dimensions.first * scale).roundToInt() / 2) * 2)
+            val height = maxOf(2, ((dimensions.second * scale).roundToInt() / 2) * 2)
             val bytes = width.toLong() * height * 4
             val epoch: Long
             synchronized(lock) {
@@ -479,16 +511,20 @@ class RelayReplayCapture(private val application: Application, fps: Int? = null)
             val bitmap = try { Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888) }
             catch (_: Exception) { releaseBitmap(null); return }
             catch (_: OutOfMemoryError) { releaseBitmap(null); return }
-            val timestampUs = SystemClock.uptimeMillis() * 1_000
+            val requestedAtUs = SystemClock.uptimeMillis() * 1_000
             val cadenceUs = 1_000_000L / (fps ?: automatic.fps)
+            val completed = AtomicBoolean(false)
             try {
-                PixelCopy.request(activity.window, bitmap, { status ->
-                    val usable = try { status == PixelCopy.SUCCESS && resumed && host.get() === activity && eligible(activity) && (activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) == 0 && synchronized(lock) { epoch == generation } } catch (_: Exception) { false }
-                    if (!usable) { releaseBitmap(bitmap); return@request }
+                val captured = callback@{ ok: Boolean ->
+                    if (!completed.compareAndSet(false, true)) return@callback
+                    val timestampUs = if (sourceCapture == null) requestedAtUs else SystemClock.uptimeMillis() * 1_000
+                    val usable = try { ok && resumed && host.get() === activity && eligible(activity) && (activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) == 0 && synchronized(lock) { epoch == generation } } catch (_: Exception) { false }
+                    if (!usable) { releaseBitmap(bitmap); return@callback }
                     try { if (!codec.post {
                         try {
                             if (destroyed || !resumed || host.get() !== activity || !eligible(activity) || synchronized(lock) { epoch != generation }) return@post
                             if ((activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) != 0) { clear("protected-content", false); return@post }
+                            if (sourceSize != null && encoder?.let { it.width != width || it.height != height } == true) { clear("source-changed", false); return@post }
                             if (encoder == null) { encoder = ReplayEncoder(width, height) { frame -> synchronized(lock) {
                                 val cadence = cadences.remove(frame.timestampUs) ?: cadenceUs
                                 if (epoch == generation) {
@@ -505,8 +541,11 @@ class RelayReplayCapture(private val application: Application, fps: Int? = null)
                         catch (_: OutOfMemoryError) { clear("resource-pressure", false) }
                         finally { releaseBitmap(bitmap) }
                     }) releaseBitmap(bitmap) } catch (_: Exception) { releaseBitmap(bitmap) }
-                }, main)
-            } catch (_: Exception) { releaseBitmap(bitmap) }
+                }
+                if (sourceCapture != null) sourceCapture.invoke(activity, bitmap, captured)
+                else PixelCopy.request(activity.window, bitmap, { status -> captured(status == PixelCopy.SUCCESS) }, main)
+            } catch (_: Exception) { if (completed.compareAndSet(false, true)) releaseBitmap(bitmap) }
+            catch (_: OutOfMemoryError) { if (completed.compareAndSet(false, true)) releaseBitmap(bitmap) }
         }
 
         private fun releaseBitmap(bitmap: Bitmap?) {
@@ -550,14 +589,14 @@ class RelayReplayCapture(private val application: Application, fps: Int? = null)
         private const val JOB_MILLIS = 30_000L
         private const val TOTAL_BYTES = 8 * 1024 * 1024L
         private val main = Handler(Looper.getMainLooper())
-        private data class Scope(val application: Application, val backend: String, val teamId: String, val appId: String)
+        private data class Scope(val application: Application, val backend: String, val teamId: String, val appId: String, val sourceIdentity: Any?)
         private val registry = mutableMapOf<Scope, Engine>()
         private val waiting = mutableSetOf<Owner>()
         private fun bindWaiting() {
             waiting.removeAll { it.detached || it.capture.destroyed || !it.destination.captureEnabled }
             if (registry.isNotEmpty()) return
             val next = waiting.firstOrNull() ?: return
-            val engine = try { Engine(next.key.application, next.capture.fps) } catch (_: Exception) { return }
+            val engine = try { Engine(next.key.application, next.capture.fps, next.capture.sourceSize, next.capture.sourceCapture) } catch (_: Exception) { return }
             registry[next.key] = engine
             val cohort = waiting.filter { it.key == next.key && it.capture.fps == next.capture.fps }
             waiting.removeAll(cohort.toSet())

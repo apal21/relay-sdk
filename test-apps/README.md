@@ -4,6 +4,8 @@ These small apps exercise the SDKs against a separate local endpoint. Their scre
 
 Use **web** or **Expo** to test the published npm packages. The **native iOS** app uses the public Swift Package Manager release `0.1.1` from GitHub; **native Android** uses Maven Central release `0.1.1`. See the [distribution guide](../sdk/DISTRIBUTION.md) for release status.
 
+The **Flutter** app uses prepared local core/replay packages at `0.1.0`; they are not published on pub.dev yet.
+
 | Folder | Target | Guide |
 | --- | --- | --- |
 | `server/` | In-memory intake and media validation | [Server](server/README.md) |
@@ -11,6 +13,7 @@ Use **web** or **Expo** to test the published npm packages. The **native iOS** a
 | `android/` | Native Kotlin | [Android](android/README.md) |
 | `ios/` | Native Swift | [iOS](ios/README.md) |
 | `expo/` | React Native Android/iOS and Expo Web | [Expo](expo/README.md) |
+| `flutter/` | Flutter Android/iOS/web using local `0.1.0` packages | [Flutter](flutter/README.md) |
 
 ## 1. Prepare only the tools you need
 
@@ -19,8 +22,9 @@ Use **web** or **Expo** to test the published npm packages. The **native iOS** a
 - **iOS:** macOS, Xcode with Swift 5.9+ and an installed iOS 15+ simulator runtime. Replay needs an available H.264 encoder.
 - **Expo Android:** also Node/npm, NDK 27.1.12297006 and CMake 3.22.1.
 - **Expo iOS:** also Node/npm and CocoaPods; this Expo host requires iOS 16.4+. Expo is pinned to 57.0.34 with React Native 0.86.3, React 19.2.3 and New Architecture.
+- **Flutter:** this host targets Flutter 3.50.1/Dart 3.14; SDK minimums are Flutter 3.44/Dart 3.12. Use `flutter doctor` for native platform tools; package preparation also needs Node.js 26/npm. Core needs iOS 15+/API 24+; Android recording needs API 26+.
 
-Browser core API floors are Chrome/Edge 93+, Firefox 92+ and Safari/iOS Safari 15.4+. Replay additionally needs WebCodecs, a working H.264 encoder and HTTPS or localhost: Chrome/Edge 94+, desktop Firefox 130+ or Safari/iOS Safari 16.4+ are API floors. Firefox Android cannot record replay. These are capability floors, not runtime certification of every browser/device; unavailable video does not prevent ordinary sends.
+Standalone browser core API floors are Chrome/Edge 93+, Firefox 92+ and Safari/iOS Safari 15.4+. Replay additionally needs WebCodecs, a working H.264 encoder and HTTPS or localhost: Chrome/Edge 94+, desktop Firefox 130+ or Safari/iOS Safari 16.4+ are API floors. Flutter web also has its Flutter runtime's browser requirements. Firefox Android cannot record replay. These are capability floors, not runtime certification of every browser/device; unavailable video does not prevent ordinary sends.
 
 The platform guides explain installation and running commands. Replace `/path/to/relay-sdk` with your checkout's path, keeping quotes around paths containing spaces. The repository root contains `sdk/` and `test-apps/`.
 
@@ -39,6 +43,15 @@ SDK sends post directly to the relay URL. They do not fetch settings. Connect bi
 ## 3. Run one target at a time
 
 For the published npm packages, use **web → Expo Android → Expo iOS → Expo Web**. Run native iOS/Android release checks separately. Keep the small endpoint running, but stop the previous app/dev server/emulator before starting the next target. Do not build Gradle and Xcode together. Use at most two build workers where supported.
+
+Run Flutter Android, iOS and web separately too. Before its first `flutter pub get` or native build, prepare the source packages from the repository root:
+
+```sh
+npm ci --prefix sdk/web
+node sdk/flutter/tool/prepare.mjs
+```
+
+Then follow its platform guide. Its local package overrides do not change the published native/npm consumers.
 
 On Android, forward the test port after booting the emulator:
 
@@ -61,13 +74,13 @@ Every SDK uses one `send` method. It detects JSON, errors/circular objects and m
 
 Follow the [complete checklist](TESTING.md) for ordinary JSON, errors/circular objects, capture restrictions, context, local capture controls, retry, cancellation, independent clients, replay and cleanup. Some extra controls exist only on web/Expo; the checklist distinguishes them from native basic checks.
 
-The apps display the latest five JSON collection records from `onCollected(json, screenshot)`, with delivery status/receipt separately. The JSON contains normalized data, device/context details and PNG/file descriptors, never binary bytes or SDK URIs. Invalid input or early cancellation can fail before collection.
+The apps display the latest five JSON collection records from `onCollected`, with delivery status/receipt separately. Flutter receives a `RelayCollected` object; the other SDKs pass JSON/PNG arguments. The JSON contains normalized data, device/context details and PNG/file descriptors, never binary bytes or SDK URIs. Invalid input or early cancellation can fail before collection.
 
-Pressing Send also displays the latest actual PNG when capture succeeds. It uses the callback's separate media argument, without another capture or server echo. When replay replaces PNG, a new Send starts local video preview from the existing history independently of delivery; it does not wait for a receipt. A same-ID retry keeps the original video preview rather than showing newer activity, unless it is cleared or media is prohibited. This local preview and the SDK's separately frozen event attachment can differ slightly; the preview is not proof of the uploaded clip. Media remains visible when delivery fails. Capture prohibition/failure or missing history shows an unavailable/omission state, never a stale successful capture. Keep only the latest local media; the apps own its cleanup. Neither a data view nor a playable image/video proves acceptance.
+Pressing Send also displays the latest actual PNG when capture succeeds. It uses the observer's PNG value, without another capture or server echo. When replay replaces PNG, a new Send starts local video preview from the existing history independently of delivery; it does not wait for a receipt. A same-ID retry keeps the original video preview rather than showing newer activity, unless it is cleared or media is prohibited. This local preview and the SDK's separately frozen event attachment can differ slightly; the preview is not proof of the uploaded clip. Media remains visible when delivery fails. Capture prohibition/failure or missing history shows an unavailable/omission state, never a stale successful capture. Keep only the latest local media; the apps own its cleanup. Neither a data view nor a playable image/video proves acceptance.
 
 The app keeps the input needed for retry. A Retry action uses the same client/relay and failed submission ID and collects another local snapshot; a new send gets a new ID. No SDK draft, form, preview UI or automatic retry exists. Replay is off by default. Enable it, choose auto or 1–10 FPS, and Apply/Connect. It retains at most 10 seconds and replaces PNG capture. Replay video uploads after the event receipt. Inspect replay separately from the event receipt: this fixture reports pending, ready or omitted status; ready entries include a video descriptor and hash. Best-effort media requests can leave a pending record or no record if the network/process stops. See the [state checklist](TESTING.md#optional-local-replay) for protocol states and retry behavior. Clear history and Destroy recorder are separate from client destruction. No audio or gestures are recorded.
 
-To test video without sending, enable replay and Apply/Connect, interact for a few seconds, then use Preview recording (Preview video in the browser app). Send also starts a local preview for a new occurrence; the manual control remains separate. The app plays the locally exported clip; no Relay request, receipt or server-returned video is involved. You can stop the endpoint to verify this. Keep the app and its web/Metro server running. Missing history, unsupported encoding or busy resources show an omission instead. Native hosts copy a borrowed clip into their own cache before releasing it; browser hosts keep only one object URL. Replacing/clearing playback removes the old host copy/URL. Sending remains a separate action.
+To test video without sending, enable replay and Apply/Connect, interact for a few seconds, then use Preview recording (Preview video in the browser app). Send also starts a local preview for a new occurrence; the manual control remains separate. The app plays the locally exported clip; no Relay request, receipt or server-returned video is involved. You can stop the endpoint to verify this. Keep the app and its web/Metro server running. Missing history, unsupported encoding or busy resources show an omission instead. Swift/Kotlin/Expo native hosts copy clips before releasing them. Flutter retains the borrowed lease until its player is disposed, with a 45-second host preview limit. Standalone browser hosts keep one object URL. Replacing/clearing playback releases the old media. Sending remains a separate action.
 
 Native battery labels show the percentage from the latest collected `device.batteryLevel`, or Unavailable when the device/simulator supplies none. Web intentionally shows Unavailable and requests no battery API. This is a collected snapshot, not a live battery monitor: send once to collect it, even if delivery then fails. Previewing video alone does not refresh diagnostics.
 

@@ -19,6 +19,7 @@ struct RelayRecordedVideo: Sendable {
 @MainActor final class RelayVideoRecorder {
     private let encoder = ReplayEncoder()
     private let fixedFPS: Int?
+    private let completionTimestamps: Bool
     private var fps: Int
     private weak var window: UIWindow?
     private var scope: String?
@@ -44,8 +45,9 @@ struct RelayRecordedVideo: Sendable {
     private var destroyed = false
     private var backgroundObserver: NSObjectProtocol?
 
-    init(fps: Int? = nil) {
+    init(fps: Int? = nil, completionTimestamps: Bool = false) {
         ReplayTemporaryFiles.pruneOnce()
+        self.completionTimestamps = completionTimestamps
         fixedFPS = fps.flatMap { (1...10).contains($0) ? $0 : nil }; self.fps = fixedFPS ?? 1
         backgroundObserver = NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in self?.resetEpoch() }
@@ -80,7 +82,7 @@ struct RelayRecordedVideo: Sendable {
         return freeze(attachmentID: id, submissionID: UUID().uuidString, isRetry: false, allowed: attachments[id] == true)
     }
 
-    func freeze(attachmentID: UUID, submissionID: String, isRetry: Bool, allowed: Bool) -> UUID {
+    func freeze(attachmentID: UUID, submissionID: String, isRetry: Bool, allowed: Bool, invokedAtEpochMs: Double? = nil) -> UUID {
         expire()
         if let existing = leases.first(where: { $0.value.attachmentID == attachmentID && $0.value.submissionID == submissionID }) {
             if !allowed || attachments[attachmentID] == false {
@@ -91,7 +93,10 @@ struct RelayRecordedVideo: Sendable {
             }
             return existing.key
         }
-        let id = UUID(); let now = CACurrentMediaTime()
+        let id = UUID(); let now = CACurrentMediaTime(); let wallTime = Date()
+        // Async platform channels can arrive after the event. Freeze only pre-event frames.
+        let elapsed = invokedAtEpochMs.flatMap { $0.isFinite && $0 >= 0 ? max(0, wallTime.timeIntervalSince1970 - $0 / 1000) : nil } ?? 0
+        let eventTime = now - elapsed
         let reason: String?
         if destroyed { reason = "recorder-unavailable" }
         else if attachments[attachmentID] == nil { reason = Self.activeRecorder != nil && Self.activeRecorder !== self ? "replay-busy" : "recorder-unavailable" }
@@ -99,15 +104,15 @@ struct RelayRecordedVideo: Sendable {
         else if isRetry { reason = "retry-history-unavailable" }
         else if leases.count >= 4 { reason = "replay-busy" }
         else { reason = nil }
-        let snapshot = reason == nil ? encoder.snapshot(at: now) : ReplayFrames(samples: [], width: 0, height: 0, eventTime: now, bytes: 0)
+        let snapshot = reason == nil ? encoder.snapshot(at: eventTime) : ReplayFrames(samples: [], width: 0, height: 0, eventTime: eventTime, bytes: 0)
         // Reserve the full rolling budget so later encoder output cannot exceed the shared cap.
         let retained = leases.values.reduce(2 * 1024 * 1024) { $0 + ($1.frames.bytes > 0 ? $1.frames.bytes * 3 + 64 * 1024 : 0) }
             + exportReservations.filter { (leases[$0.key]?.frames.bytes ?? 0) == 0 }.values.reduce(0, +)
         let omission = reason ?? (snapshot.samples.isEmpty ? "history-unavailable" : retained + snapshot.bytes * 3 + 64 * 1024 > 8 * 1024 * 1024 ? "replay-budget" : nil)
         // Omitted leases contain no image data and still register their reason after event acceptance.
         let lease = FrozenReplay(attachmentID: attachmentID, submissionID: submissionID,
-                                 frames: omission == nil ? snapshot : ReplayFrames(samples: [], width: 0, height: 0, eventTime: now, bytes: 0),
-                                 omitted: omission, expiresAt: now + 60, expiresDate: Date().addingTimeInterval(60))
+                                 frames: omission == nil ? snapshot : ReplayFrames(samples: [], width: 0, height: 0, eventTime: eventTime, bytes: 0),
+                                 omitted: omission, expiresAt: eventTime + 60, expiresDate: wallTime.addingTimeInterval(60 - elapsed))
         // Never evict a live frozen clip just to admit another. Omitted descriptors are cheap,
         // but cap them too; the adapter handles a missing lease as replay-busy.
         if leases.count < 4 { leases[id] = lease }
@@ -200,11 +205,13 @@ struct RelayRecordedVideo: Sendable {
             rendered = window.drawHierarchy(in: bounds, afterScreenUpdates: false)
         }
         guard rendered, let cgImage = image.cgImage else { return }
-        captureCost = CACurrentMediaTime() - now
+        let capturedAt = CACurrentMediaTime()
+        captureCost = capturedAt - now
         capturePending = true
         let generation = generation
         let encodedAt = CACurrentMediaTime()
-        encoder.encode(image: cgImage, time: now, fps: fps) { [weak self] in
+        // Async Flutter events must exclude pixels whose capture finished after invocation.
+        encoder.encode(image: cgImage, time: completionTimestamps ? capturedAt : now, fps: fps) { [weak self] in
             Task { @MainActor in guard let self else { return }; self.capturePending = false; if self.generation == generation { self.encoderCost = CACurrentMediaTime() - encodedAt } }
         }
     }

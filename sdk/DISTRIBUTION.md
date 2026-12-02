@@ -1,6 +1,6 @@
 # Distributing Relay SDKs
 
-This guide is for maintainers. Web and React Native use npm, native iOS uses Swift Package Manager, and native Android uses Maven Central. All are available at `0.1.1`. Package preparation builds files locally; it does not publish them.
+This guide is for maintainers. Web and React Native use npm, native iOS uses Swift Package Manager, and native Android uses Maven Central. Those releases are available at `0.1.1`. Flutter core/replay `0.1.0` are unpublished source packages. Package preparation builds files locally; it does not publish them.
 
 Keep `relay-sdk` as the source of truth. Edit Swift/Kotlin there, including the sources staged into the React Native packages. Publishing tools add no SDK runtime dependencies.
 
@@ -14,10 +14,14 @@ Keep `relay-sdk` as the source of truth. Edit Swift/Kotlin there, including the 
 | Native Android | Maven Central | `app.feedbackrelay:relay-sdk` | Published `0.1.1` |
 | Native Android replay | Maven Central | `app.feedbackrelay:relay-replay` | Published `0.1.1` |
 | Native iOS | Swift Package Manager | `RelaySDK` and `RelayReplay` from `apal21/relay-sdk-swift` | Published `0.1.1` |
+| Flutter | Planned pub.dev | `feedbackrelay` | Unpublished `0.1.0` |
+| Flutter replay | Planned pub.dev | `feedbackrelay_replay` | Unpublished `0.1.0` |
 
 All three npm packages are published at `0.1.1`, including the Android upload connection handling change. The existing `0.1.0` releases remain unchanged. Published versions are immutable: fixes use a new version. Keep package versions and the SDK-reported version aligned.
 
 React Native needs only its npm packages, pods and a native rebuild. Its native sources, resources and Codegen configuration are included; do not also install the standalone native SDKs.
+
+Flutter packages also contain their required native sources/resources when prepared. Do not install a second standalone native SDK in a Flutter host.
 
 ## 1. Set up publishing accounts
 
@@ -80,6 +84,21 @@ node sdk/ios/scripts/export-package.mjs "$relayReleaseDir/swift"
 Both commands require an empty or nonexistent destination. The npm command installs build dependencies, checks the packages and creates the three `.tgz` archives one at a time. It also writes `SHA256SUMS` and `release.json`, recording the package hashes, source commit and whether the checkout has uncommitted changes. Local preparation allows an uncommitted checkout for inspection; release from a clean commit. The Swift command copies only its manifest, sources, tests, independent guides and license. It excludes examples, build output and release scripts.
 
 Preparation does not upload files. Review the package contents before publishing. Run consumer/native checks separately as described in the platform guides; a prepared archive alone does not prove device behavior.
+
+### Flutter source packages
+
+Use Flutter 3.44+/Dart 3.12+ for the built-in Kotlin plugin integration. The current host targets Flutter 3.50.1/Dart 3.14; package minimums and tested toolchains are separate.
+
+Before installing either Flutter package from this checkout, prepare both with:
+
+```sh
+npm ci --prefix sdk/web
+node sdk/flutter/tool/prepare.mjs
+```
+
+Node.js 26/npm are preparation tools only. The command stages canonical Swift/Kotlin files, manifests/privacy resources and the replay web helper into the package folders. Generated copies belong in the package but must not be hand-edited. A prepared package must build without sibling SDK folders.
+
+The addon declares `feedbackrelay: ^0.1.0`. Preparation creates an ignored local `pubspec_overrides.yaml` for source development; a host using local package paths needs the core override shown in the Flutter replay README. Keep overrides, build caches and test-host files out of distribution. Preserve each package's README, AGENTS.md and Apache license. Neither Flutter package is on pub.dev yet; publishing requires a separate reviewed release and explicit authorization.
 
 ### Android files
 

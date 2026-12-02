@@ -1,6 +1,6 @@
 # Relay API and data reference
 
-This reference defines the version-2 API used by SDK 0.1.1. Use a platform README to install an SDK. The production service is separate and is not deployed by this repository.
+This reference defines the version-2 API used by Relay SDKs. Package versions can differ by platform. Use a platform README to install an SDK. The production service is separate and is not deployed by this repository.
 
 ## Local configuration and endpoints
 
@@ -23,7 +23,7 @@ X-Relay-Key: your-publishable-key
 | Request | Actual body | Request Content-Type |
 | --- | --- | --- |
 | SDK string, finite JSON or automatic diagnostic | Version-2 JSON object containing data and metadata | `application/json` |
-| SDK FormData / native RelayFormData / browser File or Blob | Original multipart fields/files plus `_relay_metadata` | `multipart/form-data; boundary=...` |
+| SDK FormData / native or Flutter RelayFormData / browser File or Blob / Flutter RelayFile | Original multipart fields/files plus `_relay_metadata` | `multipart/form-data; boundary=...` |
 | Screenshot ticket or replay handshake/completion | JSON descriptor | `application/json` |
 | Screenshot/replay binary upload | Ticket fields plus a PNG/MP4 file part | `multipart/form-data; boundary=...`; file part is `image/png` or `video/mp4` |
 | Plain HTML POST with default encoding | URL-encoded named fields | `application/x-www-form-urlencoded` |
@@ -71,6 +71,8 @@ For browser use, allow the intended origins through CORS with POST/OPTIONS and t
 
 The app defines its own fields in `data`. The SDK adds metadata; it does not render or validate a form schema.
 
+Flutter uses SDK name `feedbackrelay`, package version `0.1.0` and platform `flutter` on Android, iOS and web. Its device fields describe the underlying target. Package versions are independent of the envelope's schemaVersion.
+
 After durable acceptance, return:
 
 ```json
@@ -87,9 +89,9 @@ SDK methods resolve/call back only after validating a receipt with the matching 
 
 ## Local collection observer
 
-The optional per-send `onCollected(json, screenshot)` callback runs after data normalization, diagnostics, file preparation, optional PNG capture and final size validation, before any ticket, storage upload or event HTTP request. Completed collection emits it once per attempt, including a retry. Failure/cancellation before that point emits none.
+The optional per-send `onCollected` callback runs after data normalization, diagnostics, file preparation, optional PNG capture and final size validation, before any ticket, storage upload or event HTTP request. Completed collection emits it once per attempt, including a retry. Failure/cancellation before that point emits none. Swift/Kotlin/JavaScript receive JSON and optional PNG arguments; Flutter receives one `RelayCollected` containing those values.
 
-The first argument is an immutable JSON string:
+The JSON argument (`RelayCollected.json` on Flutter) is an immutable string:
 
 | Snapshot key | Contents |
 | --- | --- |
@@ -98,7 +100,7 @@ The first argument is an immutable JSON string:
 
 This JSON adds no publishable key, upload permission, binary bytes or internal/local URI. Explicit caller data/context remain intact. It contains no replay video or later media status.
 
-The optional second argument supplies the actual captured PNG separately:
+The optional PNG value (`RelayCollected.screenshot` on Flutter) supplies the actual captured image separately:
 
 | Platform | Callback | PNG ownership |
 | --- | --- | --- |
@@ -106,16 +108,19 @@ The optional second argument supplies the actual captured PNG separately:
 | Kotlin | `(String, ByteArray?) -> Unit` on main | Detached byte copy owned by the host; mutation does not affect delivery. |
 | Web | `onCollected(json: string, screenshot?: Blob)` | Immutable Blob can be retained; host creates/revokes its own object URL. |
 | React Native | `onCollected(json: string, screenshotUri?: string)` | Borrowed SDK URI, readable **only synchronously inside the callback**. Copy synchronously before return; never move/delete the SDK file. |
+| Flutter | `onCollected(RelayCollected collected)` with `json` and optional `screenshot` | Host-owned `Uint8List` PNG copy; retaining/mutating it does not change delivery bytes. |
 
-No second argument is available when capture is disabled/failed or a replay provider replaces PNG. It reuses the selected capture, adding no recapture, JSON/base64 media or transport change. File attachments are still descriptors here, not their contents. The host owns its viewer and retained images/files; release them when replacing/closing it. Video playback uses the optional recorder's local preview API.
+No PNG value is available when capture is disabled/failed or a replay provider replaces PNG. It reuses the selected capture, adding no recapture, JSON/base64 media or transport change. File attachments are still descriptors here, not their contents. The host owns its viewer and retained images/files; release them when replacing/closing it. Video playback uses the optional recorder's local preview API.
 
-Observer throws/rejected Promises are contained; JavaScript does not await the callback. In RN, neither an async callback nor an async file copy extends the URI borrow. Cancellation is checked afterward. Omitting the observer adds no preview serialization or observer-only PNG copy. A local preview is not a receipt or proof of acceptance.
+Observer throws/rejected Promises are contained; JavaScript does not await the callback. Flutter also observes a returned Future's errors without awaiting it. In RN, neither an async callback nor an async file copy extends the URI borrow. Cancellation is checked afterward. Omitting the observer adds no preview serialization or observer-only PNG copy. A local preview is not a receipt or proof of acceptance.
 
 ## Strict data and context
 
 `send` detects input automatically. Finite JSON (null, booleans, strings, finite numbers, arrays and string-keyed objects) is preserved exactly. JavaScript exact objects are plain data objects/dense arrays. Errors, cycles, dates, collections and custom native objects use bounded diagnostic normalization. Valid JSON that exceeds size/depth/node limits fails; it does not fall back to truncation. FormData/File/Blob and native RelayFormData take the multipart path, not diagnostic normalization.
 
 Swift accepts Any? and typed JSONValue; nil/Optional.none maps to JSON null and Optional.some preserves JSON values. Kotlin Char/CharSequence (including StringBuilder/Android Editable) becomes exact text. Other JSON-compatible values include ordinary primitive numbers, maps/lists/native arrays and JSONObject/JSONArray with string keys. Native arrays, including ByteArray, become JSON arrays unless explicitly appended as attachments. Native objects are inspected only through safe selected/stored fields; private platform internals and ordinary getters are not read. Use explicit dictionaries/maps when exact field selection matters.
+
+Flutter accepts Dart finite JSON scalars, lists and string-keyed Maps, plus explicit `RelayFormData` for multipart files. Errors/cycles/non-JSON values normalize automatically. Dart release builds do not provide general app-object field reflection: unknown custom objects become bounded type summaries without implicit getters or `toJson`. Supply selected Maps or call a host-chosen conversion explicitly when fields are needed. The optional `stackTrace` argument preserves an available caught trace. Its bounded capture-permission history covers 64 recent new IDs; originally prohibited, unknown or evicted retry IDs cannot enable PNG/replay capture.
 
 `setContext` replaces stored context. `clearContext` empties it. Per-send context replaces stored context for that send, rather than merging. Data and context are snapshotted at the call; later edits do not change in-flight values. Rejected context does not replace valid stored context. Exact data and context are not redacted; normalized diagnostics use the rules below.
 
@@ -137,7 +142,9 @@ Individual limits do not override the final JSON limit. For example, two near-64
 
 ## Multipart fields and files
 
-Browser/RN FormData and native RelayFormData preserve original field order, repeated names and binary files. Text parts remain strings; choose JSON when values must retain numeric/boolean types. A top-level browser File/Blob becomes a multipart `file` part; File keeps its name and a Blob uses `blob`. Empty file parts are preserved and count toward limits, including an unselected browser file input's empty part. If the app wants to omit these empty parts, remove them before calling send. Do not place file bytes in JSON/base64. Binary values nested inside a diagnostic object are summaries, not uploaded attachments.
+Browser/RN FormData and native/Flutter RelayFormData preserve original field order, repeated names and binary files. Text parts remain strings; choose JSON when values must retain numeric/boolean types. A top-level browser File/Blob becomes a multipart `file` part; File keeps its name and a Blob uses `blob`. Empty file parts are preserved and count toward limits, including an unselected browser file input's empty part. If the app wants to omit these empty parts, remove them before calling send. Do not place file bytes in JSON/base64. Binary values nested inside a diagnostic object are summaries, not uploaded attachments.
+
+Flutter files use `RelayFile.bytes` or an existing readable native file/content URI. A top-level RelayFile becomes a multipart `file` part. Flutter web uses byte attachments. Caller files/grants remain host-owned, and the host must retain them for explicit retries.
 
 SDK final submission uses `Content-Type: multipart/form-data` with a transport-generated boundary and `X-Relay-Key`. Original parts are followed by one reserved text part named `_relay_metadata`. Its value is the schema-version-2 JSON envelope with `kind: "data"` and **no `data` member**. It contains identity, diagnostics, context and optional screenshot descriptor/uploadId. The service reads text/file content from the actual multipart parts. Never manually set the multipart Content-Type without its boundary.
 
@@ -168,6 +175,7 @@ Repeated/circular identities become `$ref` paths rooted at `#`; path segments es
 | Web / React Native | Own enumerable string-keyed data, arrays, dates, maps/sets, bigint and binary length. Errors include available name/message/stack/cause/code, aggregate errors and own data. |
 | Kotlin | Scalars, collections, JSON values, dates, enums, app-defined stored fields (including private) and public inherited fields. Throwable includes type/message, up to 50 frames, cause and suppressed exceptions. Getters/private platform internals are skipped; static/transient/synthetic/delegate fields are omitted. R8 may rename/strip fields; use maps for stable names. |
 | Swift | Scalars, collections, dictionaries and stored fields. NSError includes domain/code/description/userInfo/underlying errors. No original throw-site stack is available. Computed properties/custom mirrors are skipped; use a dictionary for precise fields. |
+| Flutter | Dart scalars, collections, dates, errors and an explicitly supplied StackTrace. Unknown app objects use type summaries; there is no general stored-field reflection or implicit `toJson`. |
 
 Limits: 8 levels, 500 nodes, 50 entries per container, 8 KiB strings, 32 KiB envelope and a soft 25 ms inspection budget. `truncated` indicates omitted/bounded data. Binary bytes are not embedded.
 
@@ -177,9 +185,11 @@ Common credential keys are redacted. Secrets inside strings, stacks, screenshots
 
 For a client without replay, PNG capture is permitted by its local screenshot option and per-send restriction. A client-wide prohibition cannot be overridden by a send. Capture has a five-second waiting budget and is best effort. Missing host, protected content, capture failure or deadline permits data-only submission. Late capture results are discarded. A replay provider replaces this PNG path; it never falls back to PNG.
 
-Native PNG capture requires the explicitly supplied UIWindow/Activity; React Native selects its active host internally. Native images are not redacted. Android honors FLAG_SECURE, uses PixelCopy on API 26+, and ordinary View rendering on API 24–25. Hardware surfaces can be missing. UIKit/browser drawing cannot guarantee CPU preemption when canceled.
+Standalone native PNG capture requires the explicitly supplied UIWindow/Activity; React Native and Flutter select their active engine's host internally. Native images are not redacted. Android honors FLAG_SECURE, uses PixelCopy on API 26+, and ordinary View rendering on API 24–25. Hardware surfaces can be missing. UIKit/browser drawing cannot guarantee CPU preemption when canceled.
 
-Web lazily loads its DOM renderer. It excludes password fields, `data-relay-private`, configured private selectors and all iframe content, including exclusions found in open shadow roots. Private slots omit their owning shadow component. It does not change the live page or request screen sharing. CSS/cross-origin/video/canvas limitations remain; existing page assets may be fetched during rendering.
+The standalone web SDK lazily loads its DOM renderer. It excludes password fields, `data-relay-private`, configured private selectors and all iframe content, including exclusions found in open shadow roots. Private slots omit their owning shadow component. It does not change the live page or request screen sharing. CSS/cross-origin/video/canvas limitations remain; existing page assets may be fetched during rendering.
+
+Flutter web instead requires a `RelayCaptureSource` attached through a nonvisual `RelayCaptureBoundary`. It captures that painted Flutter subtree; separate HTML/platform views can be absent. DOM private selectors do not mask Flutter canvas content. Without a source, ordinary delivery still works without an image. Its renderer operation remains busy until actual completion, including after the five-second waiting budget.
 
 For a PNG, first request a ticket:
 
@@ -260,16 +270,16 @@ At a check, reduce immediately to a lower cap. An increase needs three checks wi
 
 #### Web
 
-Web uses only elapsed DOM-capture/encode-enqueue time, smoothed as 75% previous + 25% latest. After a completed capture, at least 2.5 seconds after the previous check:
+Web uses only elapsed capture/encode-enqueue time, smoothed as 75% previous + 25% latest. The standalone SDK supplies DOM-rendered frames; Flutter supplies painted RGBA through the same browser replay controller. After a completed capture, at least 2.5 seconds after the previous check:
 
 - If `costMs × currentFPS > 50`, reduce by one immediately, no lower than 1, and reset the healthy count.
 - Otherwise increase by one, no higher than 5, after three checks where `costMs × (currentFPS + 1) ≤ 50`. A check without room for the next rate resets that count.
 
 There are no CPU, RAM or battery reads for this controller. Slow captures delay the checks themselves. Initial rendering/encoder setup can also raise the smoothed cost.
 
-#### React Native and fixed rates
+#### React Native, Flutter and fixed rates
 
-React Native uses its underlying iOS or Android controller; it has no separate JavaScript policy. The native policies intentionally differ; a host web adapter uses the web SDK policy. A fixed 1–10 FPS bypasses automatic rate adjustment, while foreground/privacy rules, memory/byte limits and overload skipping still apply. Neither a fixed nor selected automatic rate guarantees that many encoded/delivered frames. Zero is not an off mode.
+React Native and native Flutter use their underlying iOS/Android controller, with no separate JavaScript/Dart policy. The native policies intentionally differ; browser adapters use the web policy. A fixed 1–10 FPS bypasses automatic rate adjustment, while foreground/privacy rules, memory/byte limits and overload skipping still apply. Neither a fixed nor selected automatic rate guarantees that many encoded/delivered frames. Zero is not an off mode.
 
 Timings from simulators, emulators, Debug builds or development tools are not physical-device performance benchmarks. The selected FPS alone does not reveal which constraint is active. These signals stay local; no FPS/vitals timeline is uploaded.
 
@@ -277,7 +287,7 @@ Timings from simulators, emulators, Debug builds or development tools are not ph
 
 The optional recorder can prepare a playable clip from current history without an event, submission ID, receipt or HTTP upload. `onCollected` separately provides collected JSON and an optional PNG; it never provides video. The app owns playback; the SDK adds no player UI or dependency.
 
-At most one preview request/lease is active. It uses the same export worker, four lease slots, byte budgets and 60-second lifetime as event media, not extra resources. Unsupported/prohibited capture, missing history or busy resources return an omission. Native clip URLs/URIs belong to the SDK and can disappear on release, clear, destroy or expiry; copy them to host-owned storage before releasing if playback must continue. Browser hosts own Blob/object-URL retention and must revoke old URLs/drop references. The host cleans up its copies and Blob references; their resource use is outside SDK retention budgets. A later send independently freezes event history; preview is not accepted media or a retry occurrence.
+At most one preview request/lease is active. It uses the same export worker, four lease slots, byte budgets and 60-second lifetime as event media, not extra resources. Unsupported/prohibited capture, missing history or busy resources return an omission. Native and Flutter-web clip URIs belong to the SDK and can disappear on release, clear, destroy or expiry; retain the lease or copy media before release if playback must continue. Standalone web hosts receive a Blob and own their display URL's retention/revocation. The host cleans up its copies and Blob references; their resource use is outside SDK retention budgets. A later send independently freezes event history; preview is not accepted media or a retry occurrence.
 
 ### Event first, media afterward
 
@@ -364,7 +374,7 @@ The service must atomically deduplicate `(teamId, submissionId)`, return the ori
 
 Client error codes are `invalid-data`, `invalid-options`, `configuration`, `busy`, `cancelled`, `destroyed`, `delivery` and `screenshot-too-large`. Show useful feedback in your UI. A receipt is the acceptance signal; the original application error and a reporting error are separate concerns.
 
-SDK failures do not show UI or install global error handlers. Optional diagnostic/capture failures omit unavailable data; invalid local setup or required delivery failures remain failed sends. Web/RN internally observe the original send promise to prevent an ignored send from causing an unhandled rejection, while preserving its rejection for callers. Host-created async tasks and promise chains must handle their own errors. Swift uses throwing async results; Android uses a failed Result callback and contains ordinary callback exceptions. RN can lack a submission ID if the native bridge fails before assigning one. Invalid client/context setup can throw synchronously. OS termination, exhausted memory and arbitrary host traps cannot be made recoverable by the SDK.
+SDK failures do not show UI or install global error handlers. Optional diagnostic/capture failures omit unavailable data; invalid local setup or required delivery failures remain failed sends. Web/RN/Flutter internally observe the original send promise/Future to prevent an ignored send from causing an unhandled rejection, while preserving its failure for callers. Host-created async tasks and chains must handle their own errors. Swift uses throwing async results; Android uses a failed Result callback and contains ordinary callback exceptions. RN can lack a submission ID if the native bridge fails before assigning one. Invalid client/context setup can throw synchronously. OS termination, exhausted memory and arbitrary host traps cannot be made recoverable by the SDK.
 
 Production needs tenant-scoped authorization, key validation/revocation, rate/storage limits, upload tickets bound to the submission, PNG verification, private storage and cleanup. Recheck key validity and service limits during acceptance. A publishable key cannot prevent forged/spam requests. These protections belong in the service; the local fixture is not production infrastructure.
 
@@ -396,7 +406,7 @@ To display native battery percentage, multiply an available `batteryLevel` by 10
 
 `viewport` contains `width`, `height`, `scale` and `orientation` (`portrait` or `landscape`). Width and height are **points on iOS**, **dp on Android** and **CSS pixels on web**. Scale is screen density or the browser's device pixel ratio.
 
-Native SDKs also collect these readings. React Native inherits the same fields for its underlying OS; it adds no second collector.
+Native SDKs also collect these readings. React Native and native Flutter inherit the same fields for their underlying OS; they add no second native collector.
 
 | Key | Available on | Meaning and unit |
 | --- | --- | --- |
@@ -453,7 +463,7 @@ Web adds only synchronous, browser-exposed readings. Each is optional and may be
 
 There is no battery request, storage estimate, high-entropy client-hint request or performance observer. Network estimates reuse exposed values; they do not run requests. Native and web `appearance`/`layoutDirection` have the platform-specific meanings above.
 
-Screenshot width and height are **PNG pixels**. They are not guaranteed to equal viewport size multiplied by scale: iOS limits the longest image edge to 1440 pixels and encoded output to 8 MiB; Android limits the longest edge to 1600 pixels; web limits its rendering scale to 2.
+Screenshot width and height are **PNG pixels**. They are not guaranteed to equal viewport size multiplied by scale: iOS limits the longest image edge to 1440 pixels and encoded output to 8 MiB; Android limits the longest edge to 1600 pixels; standalone web limits its rendering scale to 2. Flutter web caps its painted image's longest edge at 1600 pixels.
 
 The SDK omits disk space, device uptime/boot time, keyboard inventories, permission inventories, assistive-technology inventories, user-assigned device names, persistent identifiers, location, timezone, Wi-Fi names, IP addresses, clipboard, intercepted requests and logs. Web also omits battery, physical network type, full page URL and site-storage usage. No combined device fingerprint is created. A host may add identifying values through context, but must decide how to handle and disclose that data.
 

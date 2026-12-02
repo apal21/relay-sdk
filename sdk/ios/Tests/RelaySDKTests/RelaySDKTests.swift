@@ -982,6 +982,19 @@ final class RelayReplayTests: XCTestCase {
             XCTAssertTrue(stored === selected)
         }
     }
+    func testAsyncInvocationCutoffRetainsOriginalExpiryAcrossRetries() throws {
+        let recorder = RelayVideoRecorder(completionTimestamps: true); defer { recorder.destroy() }
+        let attachment = try XCTUnwrap(recorder.attach(scope: "scope", enabled: false)), submission = UUID().uuidString
+        let invoked = Date().addingTimeInterval(-20)
+        let lease = recorder.freeze(attachmentID: attachment, submissionID: submission, isRetry: false, allowed: false,
+            invokedAtEpochMs: invoked.timeIntervalSince1970 * 1000)
+        let deadline = try XCTUnwrap(recorder.deadline(leaseID: lease))
+        XCTAssertEqual(deadline.timeIntervalSince1970, invoked.addingTimeInterval(60).timeIntervalSince1970, accuracy: 0.01)
+        XCTAssertEqual(lease, recorder.freeze(attachmentID: attachment, submissionID: submission, isRetry: true, allowed: false,
+            invokedAtEpochMs: Date().timeIntervalSince1970 * 1000))
+        XCTAssertEqual(recorder.deadline(leaseID: lease), deadline)
+        XCTAssertNil(recorder.deadline(leaseID: lease, now: invoked.addingTimeInterval(61)))
+    }
     func testOriginalLeaseDeadlineIsNotExtendedAndLateJobsAreRejected() async throws {
         let recorder = RelayVideoRecorder(); defer { recorder.destroy() }
         let attachment = try XCTUnwrap(recorder.attach(scope: "scope")), submission = UUID().uuidString

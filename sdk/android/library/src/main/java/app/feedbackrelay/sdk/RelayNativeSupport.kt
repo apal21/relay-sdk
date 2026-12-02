@@ -2,6 +2,7 @@ package app.feedbackrelay.sdk
 
 import android.app.Activity
 import android.app.Application
+import android.graphics.Bitmap
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -18,7 +19,12 @@ class RelayCapture internal constructor(cancelAction: () -> Unit) {
 }
 
 /** Shared platform support for the native client and the thin React Native bridge. */
-class RelayNativeSupport {
+class RelayNativeSupport(
+    sourceSize: ((Activity) -> Pair<Int, Int>?)?,
+    sourceCapture: ((Activity, Bitmap, (Boolean) -> Unit) -> Unit)?,
+) {
+    constructor() : this(null, null)
+    init { require((sourceSize == null) == (sourceCapture == null)) }
     private class Pending(activity: Activity, waitMillis: Long, var done: ((RelayScreenshot?) -> Unit)?) {
         val source = WeakReference(activity)
         val deadline = SystemClock.uptimeMillis() + waitMillis.coerceIn(0, 5_000)
@@ -28,7 +34,7 @@ class RelayNativeSupport {
     }
     private val main = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor { task -> Thread(task, "RelayScreenshot").apply { isDaemon = true } }
-    private val capturer = ScreenshotCapturer(main, worker)
+    private val capturer = ScreenshotCapturer(main, worker, sourceSize, sourceCapture)
     private val queue = ArrayDeque<Pending>()
     private var active: Pending? = null
     private var destroyed = false

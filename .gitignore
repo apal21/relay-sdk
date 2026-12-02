@@ -10,6 +10,7 @@
 !/.github/workflows/
 /.github/workflows/*
 !/.github/workflows/distribution.yml
+!/.github/workflows/flutter.yml
 
 node_modules/
 dist/
@@ -44,3 +45,22 @@ output/
 *.keystore
 *.p12
 *.mobileprovision
+.dart_tool/
+.flutter-plugins-dependencies
+.packages
+pubspec_overrides.yaml
+sdk/flutter/pubspec.lock
+sdk/flutter-replay/pubspec.lock
+sdk/flutter/ios/feedbackrelay/Sources/feedbackrelay/Native/
+sdk/flutter/android/src/main/kotlin/app/feedbackrelay/sdk/
+sdk/flutter-replay/ios/feedbackrelay_replay/Sources/feedbackrelay_replay/Native/
+sdk/flutter-replay/android/src/main/kotlin/app/feedbackrelay/replay/
+sdk/flutter-replay/android/src/main/kotlin/app/feedbackrelay/sdk/
+sdk/flutter-replay/assets/relay_replay.js
+**/ios/Flutter/ephemeral/
+**/ios/Flutter/Generated.xcconfig
+**/ios/Flutter/flutter_export_environment.sh
+**/ios/Runner/GeneratedPluginRegistrant.*
+**/android/key.properties
+
+**/ios/FlutterFramework/

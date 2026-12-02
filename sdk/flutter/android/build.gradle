@@ -1,0 +1,19 @@
+group = 'app.feedbackrelay.flutter'
+version = '0.1.0'
+
+apply plugin: 'com.android.library'
+
+android {
+    namespace 'app.feedbackrelay.flutter'
+    compileSdk 36
+    defaultConfig { minSdk 24 }
+    sourceSets.main.java.srcDirs += ['src/main/kotlin']
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+kotlin { compilerOptions { jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17 } }
+
+tasks.withType(Zip).matching { it.name.endsWith('Aar') }.configureEach { from('../LICENSE') }
