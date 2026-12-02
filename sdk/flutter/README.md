@@ -10,26 +10,15 @@ The package requires Flutter 3.44+ and Dart 3.12+, including Flutter's built-in 
 
 ## 1. Install
 
-`feedbackrelay` version `0.1.0` is not published on pub.dev yet. For a local source checkout, add this dependency to your app's `pubspec.yaml`:
-
-```yaml
-dependencies:
-  flutter:
-    sdk: flutter
-  feedbackrelay:
-    path: /absolute/path/to/relay-sdk/sdk/flutter
-```
-
-First prepare the source checkout from its repository root:
+From your app folder, add the package:
 
 ```sh
-npm ci --prefix sdk/web
-node sdk/flutter/tool/prepare.mjs
+flutter pub add feedbackrelay:^0.1.0
 ```
 
-These build steps need Node.js 26/npm and stage the canonical native sources/resources and web helper for both Flutter packages. The npm tools are not app dependencies. Replace the dependency path with your checkout, then run `flutter pub get` in your app. Rebuild native targets after adding the plugin. Do not also install the standalone Swift/Kotlin SDKs or copy individual native files into your app. A prepared package contains its native files and does not use sibling source folders at runtime.
+This updates `pubspec.yaml` and downloads the dependency from pub.dev. Rebuild native targets after adding the plugin. The package includes its native sources and resources; no source checkout, Node.js or npm setup is needed. Do not also install the standalone Swift/Kotlin SDKs or copy native files into your app.
 
-iOS supports Flutter's default Swift Package Manager integration and CocoaPods. Both use `ios/feedbackrelay/Sources/feedbackrelay/`, with generated canonical files under `Native/`; the SwiftPM manifest is `ios/feedbackrelay/Package.swift`. Use an Xcode version supported by your Flutter release. Flutter supplies the sibling `ios/FlutterFramework` engine package during builds; it is not shipped with Relay.
+iOS supports Flutter's default Swift Package Manager integration and CocoaPods. Use an Xcode version supported by your Flutter release.
 
 ## 2. Create a client and send
 
@@ -190,15 +179,36 @@ The separate `feedbackrelay_replay` package adds up to ten seconds of silent H.2
 
 Browser replay API floors are Chrome/Edge 94+, Safari/iOS Safari 16.4+ and desktop Firefox 130+. Flutter's browser requirements can be higher. Firefox Android replay is unavailable. HTTPS/localhost and a runtime-validated H.264 encoder are required; version support alone does not guarantee encoding. The page's CSP must allow the packaged replay helper from its configured Flutter `assetBase`.
 
-See the [replay guide](https://github.com/apal21/relay-sdk/blob/main/sdk/flutter-replay/README.md) for local setup, auto/fixed FPS, offline preview, retries, sharing and cleanup. The host is responsible for required notice, consent and a recording indication. Apple requires explicit consent and a visual/audible recording indication under [guideline 2.5.14](https://developer.apple.com/app-store/review/guidelines/#software-requirements).
+See the [replay guide](https://github.com/apal21/relay-sdk/blob/main/sdk/flutter-replay/README.md) for installation, auto/fixed FPS, offline preview, retries, sharing and cleanup. The host is responsible for required notice, consent and a recording indication. Apple requires explicit consent and a visual/audible recording indication under [guideline 2.5.14](https://developer.apple.com/app-store/review/guidelines/#software-requirements).
 
-## Limits and contributor checks
+## Limits
 
 Strict data and context are each limited to 64 KiB; the complete JSON envelope is limited to 128 KiB. Diagnostics are bounded to 32 KiB, eight levels and 500 values. JSON nesting is limited to 32 levels/10,000 values. PNG is limited to 8 MiB. A PNG upload failure fails the send rather than silently dropping an image; retry explicitly without capture when appropriate.
 
 Use [the shared contract](https://github.com/apal21/relay-sdk/blob/main/sdk/CONTRACT.md) for endpoints, fields, units and complete limits. Core device readings are permission-free, best effort snapshots, not background monitoring. Battery is a native 0–1 fraction and is absent on web. Browser connection estimates are included when provided; no speed test runs. Storage, location, device IDs and intercepted logs/traffic are excluded.
 
-In a contributor checkout, run `node --test sdk/flutter/tool/prepare.test.mjs` from the repository root after preparation to check helper reload safety. Then run these from the package folder:
+## Contributor source setup
+
+To test unpublished changes, prepare a source checkout from the repository root:
+
+```sh
+npm ci --prefix sdk/web
+node sdk/flutter/tool/prepare.mjs
+```
+
+These preparation tools require Node.js 26/npm, but add no app dependency. The command stages canonical native sources/resources and the replay web helper. In a separate host app, replace the hosted dependency with your checkout path and run `flutter pub get`:
+
+```yaml
+dependencies:
+  flutter:
+    sdk: flutter
+  feedbackrelay:
+    path: /absolute/path/to/relay-sdk/sdk/flutter
+```
+
+Prepared packages build without sibling SDK folders. Both iOS dependency managers use `ios/feedbackrelay/Sources/feedbackrelay/`, with generated canonical files under `Native/` and the SwiftPM manifest at `ios/feedbackrelay/Package.swift`. Flutter injects the sibling `ios/FlutterFramework` engine package; it is excluded from Relay distribution.
+
+After preparation, run `node --test sdk/flutter/tool/prepare.test.mjs` from the repository root to check helper reload safety. Then run these from the package folder:
 
 ```sh
 flutter pub get

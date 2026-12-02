@@ -1,6 +1,6 @@
 # Flutter replay agent guide
 
-Read host instructions and [README.md](README.md). This optional package is `feedbackrelay_replay` `0.1.0`, unpublished. It depends on core `feedbackrelay: ^0.1.0`; source overrides belong to contributor/host configuration, not a published dependency. Do not publish without authorization.
+Read host instructions and [README.md](README.md). Install core and optional replay with `flutter pub add feedbackrelay:^0.1.0 feedbackrelay_replay:^0.1.0`. Normal integration needs no source checkout or Node/npm preparation. The addon depends on hosted core `feedbackrelay: ^0.1.0`; source overrides belong only to contributor/host configuration. Do not publish a new version without authorization.
 
 ## Integrate
 

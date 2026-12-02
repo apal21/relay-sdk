@@ -4,7 +4,7 @@ These small apps exercise the SDKs against a separate local endpoint. Their scre
 
 Use **web** or **Expo** to test the published npm packages. The **native iOS** app uses the public Swift Package Manager release `0.1.1` from GitHub; **native Android** uses Maven Central release `0.1.1`. See the [distribution guide](../sdk/DISTRIBUTION.md) for release status.
 
-The **Flutter** app uses prepared local core/replay packages at `0.1.0`; they are not published on pub.dev yet.
+The **Flutter** app targets the hosted `feedbackrelay` and `feedbackrelay_replay` packages at `0.1.0`. Hosted-package verification is pending; see its [guide](flutter/README.md).
 
 | Folder | Target | Guide |
 | --- | --- | --- |
@@ -13,7 +13,7 @@ The **Flutter** app uses prepared local core/replay packages at `0.1.0`; they ar
 | `android/` | Native Kotlin | [Android](android/README.md) |
 | `ios/` | Native Swift | [iOS](ios/README.md) |
 | `expo/` | React Native Android/iOS and Expo Web | [Expo](expo/README.md) |
-| `flutter/` | Flutter Android/iOS/web using local `0.1.0` packages | [Flutter](flutter/README.md) |
+| `flutter/` | Flutter Android/iOS/web using hosted `0.1.0` packages | [Flutter](flutter/README.md) |
 
 ## 1. Prepare only the tools you need
 
@@ -22,7 +22,7 @@ The **Flutter** app uses prepared local core/replay packages at `0.1.0`; they ar
 - **iOS:** macOS, Xcode with Swift 5.9+ and an installed iOS 15+ simulator runtime. Replay needs an available H.264 encoder.
 - **Expo Android:** also Node/npm, NDK 27.1.12297006 and CMake 3.22.1.
 - **Expo iOS:** also Node/npm and CocoaPods; this Expo host requires iOS 16.4+. Expo is pinned to 57.0.34 with React Native 0.86.3, React 19.2.3 and New Architecture.
-- **Flutter:** this host targets Flutter 3.50.1/Dart 3.14; SDK minimums are Flutter 3.44/Dart 3.12. Use `flutter doctor` for native platform tools; package preparation also needs Node.js 26/npm. Core needs iOS 15+/API 24+; Android recording needs API 26+.
+- **Flutter:** this host targets Flutter 3.50.1/Dart 3.14; SDK minimums are Flutter 3.44/Dart 3.12. Use `flutter doctor` for native platform tools. Core needs iOS 15+/API 24+; Android recording needs API 26+.
 
 Standalone browser core API floors are Chrome/Edge 93+, Firefox 92+ and Safari/iOS Safari 15.4+. Replay additionally needs WebCodecs, a working H.264 encoder and HTTPS or localhost: Chrome/Edge 94+, desktop Firefox 130+ or Safari/iOS Safari 16.4+ are API floors. Flutter web also has its Flutter runtime's browser requirements. Firefox Android cannot record replay. These are capability floors, not runtime certification of every browser/device; unavailable video does not prevent ordinary sends.
 
@@ -44,14 +44,7 @@ SDK sends post directly to the relay URL. They do not fetch settings. Connect bi
 
 For the published npm packages, use **web → Expo Android → Expo iOS → Expo Web**. Run native iOS/Android release checks separately. Keep the small endpoint running, but stop the previous app/dev server/emulator before starting the next target. Do not build Gradle and Xcode together. Use at most two build workers where supported.
 
-Run Flutter Android, iOS and web separately too. Before its first `flutter pub get` or native build, prepare the source packages from the repository root:
-
-```sh
-npm ci --prefix sdk/web
-node sdk/flutter/tool/prepare.mjs
-```
-
-Then follow its platform guide. Its local package overrides do not change the published native/npm consumers.
+Run Flutter Android, iOS and web separately too. Run `flutter pub get` in `test-apps/flutter`, then follow its [platform guide](flutter/README.md). Hosted SDK installation needs no source preparation; that guide also explains optional local overrides for contributors.
 
 On Android, forward the test port after booting the emulator:
 

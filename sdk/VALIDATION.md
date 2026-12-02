@@ -1,6 +1,6 @@
 # Verification and size record
 
-Updated 2 December 2026. The published npm/native releases remain `0.1.1`; the new Flutter packages are unpublished `0.1.0`. SDK configuration remains local. The version-2 event envelope and receipt stay unchanged; replay uses a separate version-1 media protocol.
+Updated 2 December 2026. The published npm/native releases remain `0.1.1`. Flutter core/replay `0.1.0` are prepared for pub.dev publication; publication and hosted-consumer verification are pending. SDK configuration remains local. The version-2 event envelope and receipt stay unchanged; replay uses a separate version-1 media protocol.
 
 ## Flutter 0.1.0 source verification
 

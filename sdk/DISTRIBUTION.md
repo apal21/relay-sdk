@@ -1,6 +1,6 @@
 # Distributing Relay SDKs
 
-This guide is for maintainers. Web and React Native use npm, native iOS uses Swift Package Manager, and native Android uses Maven Central. Those releases are available at `0.1.1`. Flutter core/replay `0.1.0` are unpublished source packages. Package preparation builds files locally; it does not publish them.
+This guide is for maintainers. Web and React Native use npm, native iOS uses Swift Package Manager, and native Android uses Maven Central. Those releases are available at `0.1.1`. Flutter core/replay use pub.dev; their `0.1.0` publication and hosted-consumer checks are pending. Package preparation builds files locally; it does not publish them.
 
 Keep `relay-sdk` as the source of truth. Edit Swift/Kotlin there, including the sources staged into the React Native packages. Publishing tools add no SDK runtime dependencies.
 
@@ -14,14 +14,14 @@ Keep `relay-sdk` as the source of truth. Edit Swift/Kotlin there, including the 
 | Native Android | Maven Central | `app.feedbackrelay:relay-sdk` | Published `0.1.1` |
 | Native Android replay | Maven Central | `app.feedbackrelay:relay-replay` | Published `0.1.1` |
 | Native iOS | Swift Package Manager | `RelaySDK` and `RelayReplay` from `apal21/relay-sdk-swift` | Published `0.1.1` |
-| Flutter | Planned pub.dev | `feedbackrelay` | Unpublished `0.1.0` |
-| Flutter replay | Planned pub.dev | `feedbackrelay_replay` | Unpublished `0.1.0` |
+| Flutter | pub.dev | `feedbackrelay` | `0.1.0` publication pending |
+| Flutter replay | pub.dev | `feedbackrelay_replay` | `0.1.0` publication pending |
 
 All three npm packages are published at `0.1.1`, including the Android upload connection handling change. The existing `0.1.0` releases remain unchanged. Published versions are immutable: fixes use a new version. Keep package versions and the SDK-reported version aligned.
 
 React Native needs only its npm packages, pods and a native rebuild. Its native sources, resources and Codegen configuration are included; do not also install the standalone native SDKs.
 
-Flutter packages also contain their required native sources/resources when prepared. Do not install a second standalone native SDK in a Flutter host.
+Flutter's pub.dev packages include their native sources/resources and web helper. Consumers run `flutter pub add`; only contributors/release maintainers need source preparation. Do not install a second standalone native SDK in a Flutter host.
 
 ## 1. Set up publishing accounts
 
@@ -67,6 +67,10 @@ Swift Package Manager requires `Package.swift` at the root of the repository bei
 
 The distribution repository and its version tag must remain readable without a GitHub login.
 
+### pub.dev
+
+Sign in to [pub.dev](https://pub.dev/) with a Google account. The first uploader owns each package; a verified publisher can manage team access. Publish core before replay because replay depends on the hosted core package. See Dart's [publishing guide](https://dart.dev/tools/pub/publishing) for account and publisher setup.
+
 ## 2. Prepare files locally
 
 Use Node.js 26/npm. Android preparation also needs JDK 17 and Android SDK 36. Swift compilation needs Xcode. Run commands from the `relay-sdk` repository root unless a step says otherwise.
@@ -98,7 +102,11 @@ node sdk/flutter/tool/prepare.mjs
 
 Node.js 26/npm are preparation tools only. The command stages canonical Swift/Kotlin files, manifests/privacy resources and the replay web helper into the package folders. Generated copies belong in the package but must not be hand-edited. A prepared package must build without sibling SDK folders.
 
-The addon declares `feedbackrelay: ^0.1.0`. Preparation creates an ignored local `pubspec_overrides.yaml` for source development; a host using local package paths needs the core override shown in the Flutter replay README. Keep overrides, build caches and test-host files out of distribution. Preserve each package's README, AGENTS.md and Apache license. Neither Flutter package is on pub.dev yet; publishing requires a separate reviewed release and explicit authorization.
+The addon declares `feedbackrelay: ^0.1.0`. Preparation creates an ignored local `pubspec_overrides.yaml` for source development; a host using local package paths needs the core override shown in the Flutter replay README. Keep overrides, build caches and test-host files out of distribution. Preserve each package's README, AGENTS.md and Apache license.
+
+Run `dart pub publish --dry-run` from each package folder and review every included file. Check that the native sources/privacy resources, SwiftPM manifests and replay helper are present, and that tests, tools, local overrides, caches and generated Flutter engine packages are absent. Use an independently extracted package for consumer compilation; a dry run alone does not prove integration.
+
+After a clean reviewed commit and explicit publication approval, run `dart pub publish` in `sdk/flutter`. Wait until that version is available on pub.dev, then run it in `sdk/flutter-replay`. Pub authenticates the account and asks for confirmation before uploading. Published versions are immutable; fixes require a new version. This publication is separate from the npm/Swift/Android workflow below.
 
 ### Android files
 

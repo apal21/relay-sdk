@@ -19,7 +19,7 @@ Install the package for your app:
 | Optional React Native replay | `npm install @feedbackrelay/react-native-replay@0.1.1` |
 | iOS | Add `https://github.com/apal21/relay-sdk-swift.git` in Xcode, starting at `0.1.1`; select `RelaySDK` and optional `RelayReplay` |
 | Android | Add `implementation("app.feedbackrelay:relay-sdk:0.1.1")` using Maven Central; optional replay uses `app.feedbackrelay:relay-replay:0.1.1` |
-| Flutter | [Source installation](sdk/flutter/README.md#1-install); `feedbackrelay` and optional `feedbackrelay_replay` `0.1.0` are not published on pub.dev yet |
+| Flutter | `flutter pub add feedbackrelay:^0.1.0`; optional replay: `flutter pub add feedbackrelay_replay:^0.1.0` |
 
 Choose your integration guide:
 

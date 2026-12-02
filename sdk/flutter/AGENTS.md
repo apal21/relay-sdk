@@ -1,6 +1,6 @@
 # Flutter agent guide
 
-Read the host's instructions and [README.md](README.md). Use the app's existing UI, lifecycle and error handling. This package is `feedbackrelay` `0.1.0`, currently unpublished; do not claim a pub.dev install or publish without authorization.
+Read the host's instructions and [README.md](README.md). Use the app's existing UI, lifecycle and error handling. Install `feedbackrelay` `^0.1.0` with `flutter pub add feedbackrelay:^0.1.0`. Normal integration needs no source checkout or Node/npm preparation. Source preparation belongs to the README's contributor section; do not publish a new version without authorization.
 
 ## Public integration
 

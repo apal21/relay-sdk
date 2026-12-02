@@ -1,6 +1,6 @@
 # Flutter test app
 
-A developer-owned Flutter screen for the local Relay packages. It runs on Android, iOS and the web. These Dart packages are not published yet: `pubspec.yaml` points to `../../sdk/flutter` and `../../sdk/flutter-replay` at version `0.1.0`.
+A developer-owned Flutter screen for Android, iOS and the web. It targets `feedbackrelay` and `feedbackrelay_replay` version `0.1.0` from pub.dev. Hosted-package verification is pending; the completed source-package checks are recorded below.
 
 The app shows the collected JSON, actual PNG and a playable local MP4. These previews come from the device before delivery; the server never sends them back. The current Flutter template's `material_ui` controls and `video_player` belong to this test app only. Neither is an SDK dependency.
 
@@ -8,16 +8,15 @@ The app shows the collected JSON, actual PNG and a playable local MP4. These pre
 
 Use Flutter 3.50.1 / Dart 3.14 and the platform tools described by `flutter doctor`. This test host uses the current Material package; the SDKs support Flutter 3.44 / Dart 3.12 and do not depend on it. Run one platform at a time. Close the other emulators/simulators before starting the next.
 
-Prepare the shared native/browser sources from the repository root. Node/npm are needed for this source checkout's preparation step:
+Install the app's dependencies:
 
 ```sh
-cd "/path/to/relay-sdk"
-npm ci --prefix sdk/web
-node sdk/flutter/tool/prepare.mjs
-cd test-apps/flutter
+cd "/path/to/relay-sdk/test-apps/flutter"
 flutter pub get
 flutter devices
 ```
+
+The hosted SDK packages include their native/browser sources; no Node/npm SDK preparation is needed. The separate test endpoint still uses Node.js.
 
 This iOS host uses SwiftPM. If you previously disabled Flutter's SwiftPM integration, run `flutter config --enable-swift-package-manager` before `flutter pub get`.
 
@@ -99,7 +98,28 @@ Seven groups cover:
 
 A replay omission fails the recording group. Browser battery and protected-window checks are not applicable. Actual OS backgrounding, rotation, process termination and physical-device performance need separate device checks; framework lifecycle simulation does not prove native cleanup.
 
-The [verification record](../../sdk/VALIDATION.md#flutter-010-source-verification) records the completed Android, iOS and Chrome runs and release builds. Physical-device performance, other browsers and actual OS lifecycle changes remain separate checks. A successful local preview alone does not prove server acceptance.
+The [verification record](../../sdk/VALIDATION.md#flutter-010-source-verification) records the completed source-package Android, iOS and Chrome runs and release builds. These are not hosted-package verification results. Physical-device performance, other browsers and actual OS lifecycle changes remain separate checks. A successful local preview alone does not prove server acceptance.
+
+## 5. Optional: test unpublished SDK changes
+
+Use this only when developing the SDKs in this checkout. From the repository root, prepare the shared native/browser sources with Node.js 26 and npm:
+
+```sh
+npm ci --prefix sdk/web
+node sdk/flutter/tool/prepare.mjs
+```
+
+Create `test-apps/flutter/pubspec_overrides.yaml` with:
+
+```yaml
+dependency_overrides:
+  feedbackrelay:
+    path: ../../sdk/flutter
+  feedbackrelay_replay:
+    path: ../../sdk/flutter-replay
+```
+
+The override file is ignored by Git. Run `flutter pub get` in this app's folder, then restart the app; rebuild after native SDK changes. Rerun preparation after changing shared native/browser SDK sources. To restore hosted packages, delete this override file and run `flutter pub get` again.
 
 ## Troubleshooting
 
