@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:feedbackrelay/feedbackrelay.dart';
 import 'package:feedbackrelay/replay_support.dart';
+import 'package:feedbackrelay/src/http_io.dart' show relayReadFile;
 import 'package:feedbackrelay/src/transport.dart' show relayReceipt;
 
 void main() {
@@ -100,6 +101,42 @@ void main() {
       );
       expect(_contains(wire, binary), true);
       expect(requests.last.key, 'pk_test');
+    },
+  );
+
+  test(
+    'localhost file URIs support previews and binary uploads without remote file access',
+    () async {
+      final directory = await Directory.systemTemp.createTemp(
+        'relay-local-file-',
+      );
+      try {
+        final bytes = Uint8List.fromList([0, 255, 13, 10, 42]);
+        final file = File('${directory.path}/local 雪.bin');
+        await file.writeAsBytes(bytes);
+        final local = file.uri.replace(host: 'localhost');
+        expect(await relayReadFile(local, bytes.length, bytes.length), bytes);
+        await transport.uploadMultipart(
+          url: 'http://127.0.0.1:${server.port}/storage',
+          fields: {'policy': 'ticket'},
+          file: RelayFile.uri(local, filename: 'source.bin'),
+          byteSize: bytes.length,
+          cancellation: RelayCancellationToken(),
+        );
+        expect(requests.single.key, isNull);
+        expect(_contains(requests.single.bytes, bytes), true);
+        for (final invalid in [
+          local.replace(host: 'remote.example'),
+          local.replace(port: 123),
+        ]) {
+          await expectLater(
+            relayReadFile(invalid, bytes.length, bytes.length),
+            throwsFormatException,
+          );
+        }
+      } finally {
+        await directory.delete(recursive: true);
+      }
     },
   );
 

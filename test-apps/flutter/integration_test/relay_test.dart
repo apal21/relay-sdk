@@ -52,10 +52,14 @@ void main() {
     WidgetTester tester, {
     String control = 'test.send',
   }) async {
+    final previousResult = demo.result;
     await tap(tester, control);
     await waitFor(
       tester,
-      () => !demo.pending && demo.status.startsWith('Accepted:'),
+      () =>
+          !demo.pending &&
+          demo.status.startsWith('Accepted:') &&
+          demo.result != previousResult,
       'accepted receipt',
       diagnostics: diagnostics,
     );
@@ -364,6 +368,11 @@ void main() {
         reason: 'Offline preview must not call the server.',
       );
       final oldUri = clip.uri!;
+      expect(
+        await localUriExists(oldUri),
+        true,
+        reason: 'The live preview URI must be readable before release.',
+      );
       await fill(tester, 'test.url', 'http://127.0.0.1:8787');
       await fill(tester, 'test.fps', 'auto');
       await tap(tester, 'test.connect');

@@ -433,11 +433,13 @@ final class RelayClient {
       });
       return receipt;
     } catch (error) {
-      if (token.isCancelled || _destroyed) {
+      if (phase != 'delivery' || token.isCancelled || _destroyed) {
         _quiet(() async {
           final lease = await frozen;
           await lease?.cancel();
         });
+      }
+      if (token.isCancelled || _destroyed) {
         throw RelaySendException(
           _destroyed && !registered ? 'destroyed' : 'cancelled',
           'Relay send was cancelled. It may already have been accepted.',

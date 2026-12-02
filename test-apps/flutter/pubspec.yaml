@@ -21,5 +21,6 @@ dev_dependencies:
     sdk: flutter
   integration_test:
     sdk: flutter
+  video_player_platform_interface: ^6.9.0
 flutter:
   uses-material-design: true

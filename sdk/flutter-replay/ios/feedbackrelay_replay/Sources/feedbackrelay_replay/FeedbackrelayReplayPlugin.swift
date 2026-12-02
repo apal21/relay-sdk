@@ -51,25 +51,23 @@ private final class RelayFlutterReplay {
     private var owners: [String: Owner] = [:]
     private var leases: [String: Lease] = [:]
     private let window: () -> UIWindow?
-    private var observers: [NSObjectProtocol] = []
+    private var ownershipObserver: NSObjectProtocol?
 
     init(window: @escaping () -> UIWindow?) {
         self.window = window
-        for name in [RelayVideoRecorder.ownershipAvailable, UIApplication.didBecomeActiveNotification, UIWindow.didBecomeKeyNotification] {
-            observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-                Task { @MainActor in self?.rebind() }
-            })
+        ownershipObserver = NotificationCenter.default.addObserver(forName: RelayVideoRecorder.ownershipAvailable, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.rebind() }
         }
     }
 
-    deinit { for observer in observers { NotificationCenter.default.removeObserver(observer) } }
+    deinit { if let ownershipObserver { NotificationCenter.default.removeObserver(ownershipObserver) } }
 
     func handle(_ method: String, arguments: [String: Any], result: @escaping FlutterResult) {
         if method == "reset" { reset(); result(nil); return }
         if method == "create" {
             let number = arguments["fps"] as? NSNumber
             let fps = number.flatMap { $0.doubleValue.isFinite && $0.doubleValue.rounded(.down) == $0.doubleValue && (1...10).contains($0.intValue) ? $0.intValue : nil }
-            let id = UUID().uuidString.lowercased(); recorders[id] = RelayVideoRecorder(fps: fps, completionTimestamps: true); result(id); return
+            let id = UUID().uuidString.lowercased(); recorders[id] = RelayVideoRecorder(fps: fps, completionTimestamps: true, windowProvider: window); result(id); return
         }
         if method == "attach" {
             guard let recorder = arguments["recorderId"] as? String, recorders[recorder] != nil,
@@ -136,10 +134,6 @@ private final class RelayFlutterReplay {
 
     private func bind(_ owner: Owner) {
         guard let recorder = recorders[owner.recorder] else { return }
-        if owner.enabled {
-            guard let window = window(), !window.isHidden, window.windowScene?.activationState == .foregroundActive else { return }
-            recorder.setWindow(window)
-        }
         if owner.attachment == nil { owner.attachment = recorder.attach(scope: owner.scope, enabled: owner.enabled) }
     }
 

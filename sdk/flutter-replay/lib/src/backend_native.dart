@@ -11,8 +11,13 @@ final class _NativeBackend implements RelayReplayBackend {
   static bool _ready = false;
 
   static Future<void> _initialize() async {
-    await _channel.invokeMethod<void>('reset');
-    _ready = true;
+    try {
+      await _channel.invokeMethod<void>('reset');
+      _ready = true;
+    } catch (_) {
+      _reset = null;
+      rethrow;
+    }
   }
 
   @override

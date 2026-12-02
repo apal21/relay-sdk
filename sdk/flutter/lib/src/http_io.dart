@@ -13,7 +13,7 @@ Future<Uint8List> relayReadFile(Uri uri, int expected, int limit) async {
   if (expected < 0 || expected > limit)
     throw const FormatException('Invalid file size.');
   final output = BytesBuilder(copy: false);
-  await for (final bytes in File.fromUri(uri).openRead()) {
+  await for (final bytes in _localFile(uri).openRead()) {
     if (output.length + bytes.length > expected)
       throw const FormatException('File size changed.');
     output.add(bytes);
@@ -70,10 +70,9 @@ final class _IoBackend implements RelayHttpBackend {
             '${file == null ? '' : '; filename="${_quote(file.filename)}"'}\r\n'
             '${file == null ? '' : 'Content-Type: ${file.mimeType}\r\n'}\r\n',
           );
-          final bytes = Uint8List.fromList(header);
-          prepared.add((part, bytes));
+          prepared.add((part, header));
           length +=
-              bytes.length +
+              header.length +
               (file == null ? utf8.encode(part.text!).length : part.byteSize!) +
               2;
         }
@@ -98,7 +97,7 @@ final class _IoBackend implements RelayHttpBackend {
               throw const FormatException('File size changed.');
             request.add(bytes);
           } else {
-            final file = File.fromUri(part.file!.uri!);
+            final file = _localFile(part.file!.uri!);
             if (await file.length() != part.byteSize)
               throw const FormatException('File size changed.');
             var read = 0;
@@ -153,3 +152,15 @@ final class _IoBackend implements RelayHttpBackend {
 
 String _quote(String value) =>
     value.replaceAll('\\', '\\\\').replaceAll('"', '\\"');
+
+File _localFile(Uri uri) {
+  if (uri.scheme != 'file' ||
+      (uri.host.isNotEmpty && uri.host.toLowerCase() != 'localhost') ||
+      uri.hasPort ||
+      uri.userInfo.isNotEmpty ||
+      uri.hasQuery ||
+      uri.hasFragment) {
+    throw const FormatException('Files must use a local file URI.');
+  }
+  return File.fromUri(uri.host.isEmpty ? uri : uri.replace(host: ''));
+}

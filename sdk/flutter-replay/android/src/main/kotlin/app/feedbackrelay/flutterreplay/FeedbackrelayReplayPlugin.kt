@@ -55,8 +55,13 @@ class FeedbackrelayReplayPlugin : FlutterPlugin, MethodChannel.MethodCallHandler
         recorders.values.forEach { it.observe(binding.activity) }
     }
     override fun onReattachedToActivityForConfigChanges(binding: ActivityPluginBinding) = onAttachedToActivity(binding)
-    override fun onDetachedFromActivityForConfigChanges() { activity = null }
-    override fun onDetachedFromActivity() { activity = null }
+    override fun onDetachedFromActivityForConfigChanges() = detachActivity()
+    override fun onDetachedFromActivity() = detachActivity()
+
+    private fun detachActivity() {
+        activity = null
+        recorders.values.forEach { it.invalidateCaptureSource() }
+    }
 
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
         try {
@@ -88,6 +93,7 @@ class FeedbackrelayReplayPlugin : FlutterPlugin, MethodChannel.MethodCallHandler
                     if (leases.size >= 4) { success(result, ""); return }
                     val ownerId = args.id("attachmentId"); val owner = checkNotNull(owners[ownerId])
                     val recorder = checkNotNull(recorders[owner.recorderId])
+                    if (activity == null) recorder.invalidateCaptureSource()
                     val invoked = (args["invokedAtEpochMs"] as? Number)?.toLong() ?: throw IllegalArgumentException()
                     val value = recorder.freezeAt(owner.attachment, args.id("submissionId"), activity,
                         args["allowed"] == true, args["isRetry"] == true, invoked)
@@ -98,6 +104,7 @@ class FeedbackrelayReplayPlugin : FlutterPlugin, MethodChannel.MethodCallHandler
                     if (leases.size >= 4) { success(result, ""); return }
                     val ownerId = args.id("attachmentId"); val owner = checkNotNull(owners[ownerId])
                     val recorder = checkNotNull(recorders[owner.recorderId])
+                    if (activity == null) recorder.invalidateCaptureSource()
                     activity?.let(recorder::observe)
                     val id = UUID.randomUUID().toString()
                     leases[id] = Lease(ownerId, recorder.freezePreview(owner.attachment))

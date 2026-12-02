@@ -99,6 +99,13 @@ class RelayReplayCapture(
     /** Supplies an already-resumed host when a native bridge initializes after onResume. */
     fun observe(activity: Activity) { synchronized(this) { owners.toList() }.forEach { it.observe(activity) } }
 
+    /** A native bridge lost its host. Discard rolling history while preserving frozen submissions. */
+    fun invalidateCaptureSource() {
+        val current = synchronized(this) { owners.toList() }
+        current.forEach { it.observed.clear() }
+        current.mapNotNull(Owner::engine).distinct().forEach { it.invalidateCaptureSource() }
+    }
+
     /** An asynchronous bridge supplies the original event time, before its platform call was queued. */
     fun freezeAt(attachment: RelayReplayAttachment, submissionId: String, activity: Activity?, captureEnabled: Boolean, isRetry: Boolean, invokedAtEpochMs: Long): RelayReplayLease {
         val owner = attachment as? Owner ?: throw IllegalArgumentException("Replay requires this recorder's attachment.")
@@ -407,6 +414,15 @@ class RelayReplayCapture(
             }
         }
 
+        fun invalidateCaptureSource() {
+            currentFps = null
+            val invalidate = {
+                resumed = false; host.clear(); main.removeCallbacks(tick)
+                clear("capture-unavailable", false)
+            }
+            if (Looper.myLooper() == main.looper) invalidate() else main.post(invalidate)
+        }
+
         fun clear(reason: String = "cleared", cancelLeases: Boolean = true) {
             currentFps = null
             val current = synchronized(lock) { generation++; buffer.clear(); format = null; this.reason = reason; if (cancelLeases) leases.toList() else emptyList() }
@@ -433,6 +449,10 @@ class RelayReplayCapture(
                 }
             } catch (_: Exception) { "capture-failed" }
             if (unavailable != null) return@synchronized Lease(owner, id, invoked, unavailable, deadline = deadline)
+            if (sourceSize != null && try { sourceSize.invoke(source!!)?.let { it.first > 0 && it.second > 0 } != true } catch (_: Exception) { true }) {
+                clear("capture-unavailable", false)
+                return@synchronized Lease(owner, id, invoked, "capture-unavailable", deadline = deadline)
+            }
             val eligible = buffer.eligible(invoked * 1_000)
             val bytes = eligible.sumOf { it.bytes.size.toLong() }
             val reserve = bytes * 2 + 128 * 1024

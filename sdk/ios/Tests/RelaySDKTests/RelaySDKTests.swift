@@ -995,6 +995,45 @@ final class RelayReplayTests: XCTestCase {
         XCTAssertEqual(recorder.deadline(leaseID: lease), deadline)
         XCTAssertNil(recorder.deadline(leaseID: lease, now: invoked.addingTimeInterval(61)))
     }
+    func testExplicitReplayWindowLossAndReplacementDiscardHistory() async throws {
+        let first = UIWindow(), second = UIWindow()
+        first.isHidden = false; second.isHidden = false
+        defer { first.isHidden = true; second.isHidden = true }
+        var selected: UIWindow? = first
+        let recorder = RelayVideoRecorder(windowProvider: { selected }); defer { recorder.destroy() }
+        let encoder = try XCTUnwrap(Mirror(reflecting: recorder).children.first { $0.label == "encoder" }?.value as? ReplayEncoder)
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 32, height: 48)).image { context in
+            UIColor.systemBlue.setFill(); context.fill(CGRect(x: 0, y: 0, width: 32, height: 48))
+        }
+        let cgImage = try XCTUnwrap(image.cgImage)
+        func seedHistory() async -> Double {
+            let capturedAt = CACurrentMediaTime() + 0.1, snapshotAt = capturedAt + 0.1
+            await withCheckedContinuation { continuation in encoder.encode(image: cgImage, time: capturedAt, fps: 1) { continuation.resume() } }
+            XCTAssertFalse(encoder.snapshot(at: snapshotAt).samples.isEmpty)
+            return snapshotAt
+        }
+        recorder.setWindow(first)
+        let originalTime = await seedHistory()
+        selected = nil
+        let attachment = try XCTUnwrap(recorder.attach(scope: "explicit-window"))
+        XCTAssertNil(recorder.currentFPS, "An engine without a host must not fall back to the app's active window")
+        XCTAssertTrue(encoder.snapshot(at: originalTime).samples.isEmpty)
+        let missing = recorder.freeze(attachmentID: attachment, submissionID: UUID().uuidString, isRetry: false, allowed: true)
+        let unavailable = try await recorder.materialize(leaseID: missing)
+        XCTAssertNil(unavailable.url); XCTAssertEqual(unavailable.omitted, "recorder-unavailable")
+        recorder.release(leaseID: missing)
+        recorder.detach(attachmentID: attachment)
+        selected = second
+        recorder.setWindow(first)
+        let replacementTime = await seedHistory()
+        let replacement = try XCTUnwrap(recorder.attach(scope: "explicit-window"))
+        let changed = recorder.freeze(attachmentID: replacement, submissionID: UUID().uuidString, isRetry: false, allowed: true)
+        let cleared = try await recorder.materialize(leaseID: changed)
+        XCTAssertNil(cleared.url)
+        // UIKit can assign an active scene to the replacement during the async encode.
+        XCTAssertTrue(["recorder-unavailable", "history-unavailable"].contains(cleared.omitted ?? ""))
+        XCTAssertTrue(encoder.snapshot(at: replacementTime).samples.isEmpty)
+    }
     func testOriginalLeaseDeadlineIsNotExtendedAndLateJobsAreRejected() async throws {
         let recorder = RelayVideoRecorder(); defer { recorder.destroy() }
         let attachment = try XCTUnwrap(recorder.attach(scope: "scope")), submission = UUID().uuidString
@@ -1070,5 +1109,26 @@ final class RelayReplayTests: XCTestCase {
         let duration = try await AVURLAsset(url: url).load(.duration)
         XCTAssertEqual(CMTimeGetSeconds(duration), end - start, accuracy: 0.01)
         XCTAssertLessThanOrEqual(CMTimeGetSeconds(duration), 10.001)
+    }
+    func testClearRejectsPreviouslyQueuedEncodeBeforeItsDeferredReset() async throws {
+        let encoder = ReplayEncoder(); defer { encoder.stop() }
+        let queue = try XCTUnwrap(Mirror(reflecting: encoder).children.first { $0.label == "queue" }?.value as? DispatchQueue)
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 32, height: 48)).image { context in
+            UIColor.systemBlue.setFill(); context.fill(CGRect(x: 0, y: 0, width: 32, height: 48))
+        }
+        let cgImage = try XCTUnwrap(image.cgImage), base = CACurrentMediaTime() + 1
+        await withCheckedContinuation { continuation in encoder.encode(image: cgImage, time: base, fps: 1) { continuation.resume() } }
+        XCTAssertFalse(encoder.snapshot(at: base + 0.1).samples.isEmpty)
+        let completed = expectation(description: "pre-clear encode rejected before deferred reset")
+        queue.suspend()
+        encoder.encode(image: cgImage, time: base + 1, fps: 1) {
+            XCTAssertTrue(encoder.snapshot(at: base + 1.1).samples.isEmpty)
+            completed.fulfill()
+        }
+        encoder.clear()
+        queue.resume()
+        await fulfillment(of: [completed], timeout: 5)
+        await withCheckedContinuation { continuation in encoder.encode(image: cgImage, time: base + 2, fps: 1) { continuation.resume() } }
+        XCTAssertFalse(encoder.snapshot(at: base + 2.1).samples.isEmpty)
     }
 }

@@ -89,7 +89,8 @@ private final class RelayFlutterOperations {
             }
             guard let milliseconds = arguments["deadlineMs"] as? NSNumber, milliseconds.doubleValue.isFinite else { result(nil); return }
             let deadline = min(Date(timeIntervalSince1970: milliseconds.doubleValue / 1000), Date().addingTimeInterval(5))
-            guard let window = operation.window, let screenshot = RelayNativeSupport.capture(window: window, deadline: deadline) else { result(nil); return }
+            guard let window = operation.window, self.window() === window,
+                  let screenshot = RelayNativeSupport.capture(window: window, deadline: deadline) else { result(nil); return }
             var created: URL?
             do {
                 let folder = try temporaryDirectory()

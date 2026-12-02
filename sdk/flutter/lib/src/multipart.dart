@@ -72,6 +72,8 @@ final class RelayFormData {
           validateMultipartText(uri.toString(), 65536);
         }
       } else {
+        if (part.text!.length > 65536 - textBytes)
+          throw const FormatException('Form names and text exceed 64 KiB.');
         validateUnicode(part.text!);
         textBytes += utf8.encode(part.text!).length;
       }

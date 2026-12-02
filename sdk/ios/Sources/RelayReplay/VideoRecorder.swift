@@ -20,6 +20,8 @@ struct RelayRecordedVideo: Sendable {
     private let encoder = ReplayEncoder()
     private let fixedFPS: Int?
     private let completionTimestamps: Bool
+    private let windowProvider: (() -> UIWindow?)?
+    private var explicitWindowAvailable = false
     private var fps: Int
     private weak var window: UIWindow?
     private var scope: String?
@@ -45,9 +47,10 @@ struct RelayRecordedVideo: Sendable {
     private var destroyed = false
     private var backgroundObserver: NSObjectProtocol?
 
-    init(fps: Int? = nil, completionTimestamps: Bool = false) {
+    init(fps: Int? = nil, completionTimestamps: Bool = false, windowProvider: (() -> UIWindow?)? = nil) {
         ReplayTemporaryFiles.pruneOnce()
         self.completionTimestamps = completionTimestamps
+        self.windowProvider = windowProvider
         fixedFPS = fps.flatMap { (1...10).contains($0) ? $0 : nil }; self.fps = fixedFPS ?? 1
         backgroundObserver = NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in self?.resetEpoch() }
@@ -66,7 +69,7 @@ struct RelayRecordedVideo: Sendable {
 
     var currentFPS: Int? {
         guard !destroyed, Self.activeRecorder === self, attachments.values.contains(true),
-              let window = window ?? Self.activeWindow(), !window.isHidden, window.windowScene?.activationState == .foregroundActive else { return nil }
+              let window = recordingWindow(), !window.isHidden, window.windowScene?.activationState == .foregroundActive else { return nil }
         return fps
     }
 
@@ -83,6 +86,7 @@ struct RelayRecordedVideo: Sendable {
     }
 
     func freeze(attachmentID: UUID, submissionID: String, isRetry: Bool, allowed: Bool, invokedAtEpochMs: Double? = nil) -> UUID {
+        let explicitWindow = windowProvider == nil ? nil : recordingWindow()
         expire()
         if let existing = leases.first(where: { $0.value.attachmentID == attachmentID && $0.value.submissionID == submissionID }) {
             if !allowed || attachments[attachmentID] == false {
@@ -101,6 +105,7 @@ struct RelayRecordedVideo: Sendable {
         if destroyed { reason = "recorder-unavailable" }
         else if attachments[attachmentID] == nil { reason = Self.activeRecorder != nil && Self.activeRecorder !== self ? "replay-busy" : "recorder-unavailable" }
         else if !allowed || attachments[attachmentID] == false { reason = "capture-disabled" }
+        else if windowProvider != nil && explicitWindow == nil { reason = "recorder-unavailable" }
         else if isRetry { reason = "retry-history-unavailable" }
         else if leases.count >= 4 { reason = "replay-busy" }
         else { reason = nil }
@@ -184,7 +189,7 @@ struct RelayRecordedVideo: Sendable {
 
     private func tick() {
         expire()
-        guard !destroyed, attachments.values.contains(true), let window = window ?? Self.activeWindow(), !window.isHidden, window.windowScene?.activationState == .foregroundActive else { return }
+        guard !destroyed, attachments.values.contains(true), let window = recordingWindow(), !window.isHidden, window.windowScene?.activationState == .foregroundActive else { return }
         if self.window == nil { self.window = window }
         let now = CACurrentMediaTime()
         if lastTick > 0 { schedulingLag = max(schedulingLag, max(0, now - lastTick - 0.1)) }; lastTick = now
@@ -250,6 +255,14 @@ struct RelayRecordedVideo: Sendable {
         encoder.clear()
     }
 
+    private func recordingWindow() -> UIWindow? {
+        guard let windowProvider else { return window ?? Self.activeWindow() }
+        let selected = windowProvider().flatMap { !$0.isHidden && $0.windowScene?.activationState == .foregroundActive ? $0 : nil }
+        if window !== selected || explicitWindowAvailable && selected == nil { resetEpoch(); window = selected }
+        explicitWindowAvailable = selected != nil
+        return selected
+    }
+
     private static func activeWindow() -> UIWindow? {
         let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
             .filter { $0.activationState == .foregroundActive }.flatMap(\.windows).filter { $0.isKeyWindow && !$0.isHidden }
@@ -303,20 +316,23 @@ final class ReplayEncoder: @unchecked Sendable {
     private var lastKeyframe = 0.0
     private var stopped = false
     private var minimumTime = 0.0
+    private var generation: UInt = 1
 
     func encode(image: CGImage, time: Double, fps: Int, completion: @escaping @Sendable () -> Void) {
+        lock.lock(); let generation = self.generation; lock.unlock()
         queue.async { [self] in
             defer { completion() }
-            guard !stopped else { return }
+            lock.lock(); let current = self.generation == generation; lock.unlock()
+            guard !stopped, current else { return }
             if session == nil || image.width != width || image.height != height {
                 invalidate(); reset()
                 width = image.width; height = image.height
                 var created: VTCompressionSession?
                 let status = VTCompressionSessionCreate(allocator: kCFAllocatorDefault, width: Int32(width), height: Int32(height), codecType: kCMVideoCodecType_H264,
                     encoderSpecification: nil, imageBufferAttributes: [kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_32BGRA, kCVPixelBufferWidthKey: width, kCVPixelBufferHeightKey: height, kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary,
-                    compressedDataAllocator: nil, outputCallback: { refcon, _, status, _, sample in
-                        guard status == noErr, let sample, let refcon else { return }
-                        Unmanaged<ReplayEncoder>.fromOpaque(refcon).takeUnretainedValue().append(sample)
+                    compressedDataAllocator: nil, outputCallback: { refcon, frame, status, _, sample in
+                        guard status == noErr, let sample, let refcon, let frame else { return }
+                        Unmanaged<ReplayEncoder>.fromOpaque(refcon).takeUnretainedValue().append(sample, generation: UInt(bitPattern: frame))
                     }, refcon: Unmanaged.passUnretained(self).toOpaque(), compressionSessionOut: &created)
                 guard status == noErr, let created else { return }
                 session = created
@@ -338,14 +354,16 @@ final class ReplayEncoder: @unchecked Sendable {
             let force = time - lastKeyframe >= 1
             if force { lastKeyframe = time }
             let pts = CMTime(seconds: time, preferredTimescale: 600)
-            guard VTCompressionSessionEncodeFrame(session, imageBuffer: pixel, presentationTimeStamp: pts, duration: CMTime(seconds: 1 / Double(fps), preferredTimescale: 600), frameProperties: force ? [kVTEncodeFrameOptionKey_ForceKeyFrame: true] as CFDictionary : nil, sourceFrameRefcon: nil, infoFlagsOut: nil) == noErr else { return }
+            // VideoToolbox returns this opaque generation unchanged; it is never dereferenced.
+            guard VTCompressionSessionEncodeFrame(session, imageBuffer: pixel, presentationTimeStamp: pts, duration: CMTime(seconds: 1 / Double(fps), preferredTimescale: 600), frameProperties: force ? [kVTEncodeFrameOptionKey_ForceKeyFrame: true] as CFDictionary : nil, sourceFrameRefcon: UnsafeMutableRawPointer(bitPattern: generation), infoFlagsOut: nil) == noErr else { return }
             guard VTCompressionSessionCompleteFrames(session, untilPresentationTimeStamp: pts) == noErr else { invalidate(); reset(); return }
         }
     }
 
-    private func append(_ sample: CMSampleBuffer) {
+    private func append(_ sample: CMSampleBuffer, generation: UInt) {
         guard CMSampleBufferDataIsReady(sample) else { return }
         lock.lock(); defer { lock.unlock() }
+        guard self.generation == generation else { return }
         let sync = Self.isSync(sample)
         let size = CMSampleBufferGetTotalSampleSize(sample)
         guard size <= 2 * 1024 * 1024 else { samples.removeAll(); bytes = 0; return }
@@ -370,7 +388,11 @@ final class ReplayEncoder: @unchecked Sendable {
         return ReplayFrames(samples: valid, width: Int(dimensions?.width ?? 0), height: Int(dimensions?.height ?? 0), eventTime: time, bytes: valid.reduce(0) { $0 + CMSampleBufferGetTotalSampleSize($1) })
     }
 
-    func clear() { lock.lock(); minimumTime = CACurrentMediaTime(); samples.removeAll(); bytes = 0; lock.unlock(); queue.async { [self] in invalidate(); reset() } }
+    func clear() {
+        lock.lock(); generation = generation == UInt.max ? 1 : generation + 1
+        minimumTime = CACurrentMediaTime(); samples.removeAll(); bytes = 0; lock.unlock()
+        queue.async { [self] in invalidate(); reset() }
+    }
     func stop() { queue.async { [self] in stopped = true; invalidate(); reset() } }
     private func invalidate() { if let session { VTCompressionSessionInvalidate(session) }; session = nil }
     private func reset() { lock.lock(); samples.removeAll(); bytes = 0; lastKeyframe = 0; lock.unlock() }

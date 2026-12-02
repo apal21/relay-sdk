@@ -48,6 +48,9 @@ await build({
   entryPoints: [resolve(replay, 'tool/replay_web.ts')],
   outfile: resolve(replay, 'assets/relay_replay.js'),
   bundle: true, format: 'iife', globalName: 'RelayFlutterReplay',
+  // A timed-out script can execute late. Preserve the first helper's live registry.
+  banner: { js: '(() => {' },
+  footer: { js: 'globalThis.RelayFlutterReplay ??= RelayFlutterReplay; })();' },
   platform: 'browser', target: 'es2022', minify: true, legalComments: 'none',
 });
 process.stdout.write('Prepared self-contained Flutter core and replay packages.\n');

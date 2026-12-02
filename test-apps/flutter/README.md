@@ -19,6 +19,8 @@ flutter pub get
 flutter devices
 ```
 
+This iOS host uses SwiftPM. If you previously disabled Flutter's SwiftPM integration, run `flutter config --enable-swift-package-manager` before `flutter pub get`.
+
 Start the separate [test endpoint](../server/README.md) on port `8787`. Keep the default team `local-team`, key `pk_local_test` and relay `contact`. No AWS account or production backend is needed.
 
 For Android, forward the local port after starting the device:
@@ -27,7 +29,7 @@ For Android, forward the local port after starting the device:
 adb -s ANDROID_DEVICE_ID reverse tcp:8787 tcp:8787
 ```
 
-Replace `ANDROID_DEVICE_ID` with its ID from `flutter devices` or `adb devices`. iOS Simulator and the browser can reach the Mac's loopback address directly. A physical iPhone needs a reachable test-server address and appropriate local-network setup; the loopback default refers to the phone itself.
+Replace `ANDROID_DEVICE_ID` with its ID from `flutter devices` or `adb devices`. iOS Simulator and the browser can reach the Mac's loopback address directly. The default fixture listens only on the Mac’s loopback address; changing the URL to a LAN IP does not expose it. Physical-phone testing needs a separately reachable endpoint and local-network setup.
 
 ## 2. Run one app
 
@@ -62,6 +64,8 @@ The player borrows the SDK's temporary file or browser blob. The host stops/disp
 Core submissions require Android API 24+ or iOS 15+. Android replay needs API 26+. Browser replay needs a secure context and a usable WebCodecs H.264 encoder; an unsupported encoder is not a passed video test. See the [core](../../sdk/flutter/README.md) and [replay](../../sdk/flutter-replay/README.md) guides for final supported versions and limitations. Desktop Flutter targets are outside this app's scope.
 
 ## 4. Run integration tests
+
+The focused local player-cleanup tests need no endpoint or device: run `flutter test test/preview_test.dart` first.
 
 Keep the fixture running. Android/iOS, one device at a time:
 

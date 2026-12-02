@@ -135,7 +135,7 @@ Review the ZIP before uploading. Both artifact paths must use `app/feedbackrelay
 
 ## 3. Prepare a tagged release in GitHub Actions
 
-Commit the reviewed source and publishing files, then push its version tag, such as `v0.1.1`. The source and all package versions must agree. Tags and ordinary pushes do not publish automatically.
+Commit the reviewed source and publishing files, then push its version tag, such as `v0.1.1`. The npm, Swift and Android versions managed by this workflow must match the tag. Flutter packages have separate versions and preparation steps. Tags and ordinary pushes do not publish automatically.
 
 After the intended commit is pushed and `git status --short` shows no pending changes, create the new source tag. The example below uses `v0.1.1`, which already exists; replace it with the next release version rather than recreating it:
 
@@ -161,7 +161,7 @@ Publish from these reviewed files. Signed Android Central bundles still require 
 
 ## 4. Publish npm packages
 
-Only run these commands when you have scope access, the intended release is reviewed, and its version is not already published. `npm publish` uploads immediately. For a new release, update every package/SDK version and use its matching archive filenames below; the example uses `0.1.1`.
+Only run these commands when you have scope access, the intended release is reviewed, and its version is not already published. `npm publish` uploads immediately. For a new release, update the npm, Swift and Android versions managed by this workflow and use matching archive filenames below; the example uses `0.1.1`.
 
 Use the exact prepared archives. Set `relayReleaseDir` to their parent folder if you downloaded them from the workflow rather than preparing locally:
 

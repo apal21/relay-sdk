@@ -26,6 +26,7 @@ import java.io.File
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
@@ -218,6 +219,43 @@ class RelayReplayTest {
             main { pending.getAndSet(null)?.invoke() }
             control?.release(); lease?.let(attachment::cancel)
             attachment.detach(); capture.destroy()
+        }
+    }
+
+    @Test fun sourceLossBeforeTheNextSampleOmitsNewClipsAndPreservesFrozenHistory() = withHost { host ->
+        assumeTrue(Build.VERSION.SDK_INT >= 26)
+        val available = AtomicBoolean(true)
+        val capture = RelayReplayCapture(application, 5,
+            { if (available.get()) 320 to 480 else null },
+            { _, bitmap, done -> bitmap.eraseColor(Color.RED); done(true) }, Any())
+        val attachment = attachWhenAvailable(capture)
+        val leases = mutableListOf<RelayReplayLease>()
+        try {
+            main { capture.observe(host) }
+            instrumentation.waitForIdleSync(); SystemClock.sleep(2_200)
+            main {
+                leases.add(attachment.freeze(UUID.randomUUID().toString(), host, true, false))
+                available.set(false)
+                // There is no main-loop tick between losing the source and freezing again.
+                leases.add(attachment.freeze(UUID.randomUUID().toString(), host, true, false))
+                assertNull(capture.currentFps)
+            }
+            val retained = materialize(capture, leases.first())
+            assertNull("Losing the source must preserve an already-frozen submission", retained.omitted)
+            assertTrue(requireNotNull(retained.file).length() > 0)
+            val missing = materialize(capture, leases.last())
+            assertEquals("capture-unavailable", missing.omitted); assertNull(missing.file)
+            val preview = preview(capture)
+            assertEquals("capture-unavailable", preview.omitted); assertNull(preview.file); preview.release()
+            main {
+                capture.invalidateCaptureSource()
+                assertNull(capture.currentFps)
+                leases.add(attachment.freeze(UUID.randomUUID().toString(), null, true, false))
+            }
+            assertEquals("no-foreground-window", materialize(capture, leases.last()).omitted)
+            assertTrue("Host detachment must not delete an existing submission's file", requireNotNull(retained.file).isFile)
+        } finally {
+            leases.forEach(attachment::cancel); attachment.detach(); capture.destroy()
         }
     }
 

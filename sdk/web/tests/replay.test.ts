@@ -90,6 +90,17 @@ describe("optional local video recorder", () => {
     expect(bodies[0]!.video).toMatchObject({ durationMs: 1_500, startedBeforeEventMs: 1_500, endedBeforeEventMs: 0 });
     expect(disposed).toHaveBeenCalledOnce();
   });
+  it("expires delayed external freezes at the original occurrence deadline even when timers are suspended", async () => {
+    vi.mocked(fetch).mockRejectedValueOnce(new Error("Synthetic upload failure"));
+    const value = createReplayRecorderWithCapture({ fps: 1 }, capture); recorders.push(value);
+    const attachment = value.attach(scope); await vi.advanceTimersByTimeAsync(6_100);
+    const disposed = vi.fn(), lease = attachment.freeze("earlier", false, true, Date.now() - 5_000, disposed);
+    lease.accepted(receipt("earlier")); await vi.advanceTimersByTimeAsync(0);
+    expect(fetch).toHaveBeenCalledOnce(); expect(mux).toHaveBeenCalledOnce();
+    vi.setSystemTime(Date.now() + 55_001);
+    lease.accepted(receipt("earlier")); await vi.advanceTimersByTimeAsync(0);
+    expect(fetch).toHaveBeenCalledOnce(); expect(disposed).toHaveBeenCalledOnce();
+  });
   it("excludes a capture that completed after the external invocation", async () => {
     let finish!: () => void, timestamps: number[] = [];
     capture.mockImplementationOnce(capture.getMockImplementation()!).mockImplementationOnce((_options, consume) => new Promise(resolve => {

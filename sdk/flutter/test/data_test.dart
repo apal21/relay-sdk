@@ -122,6 +122,20 @@ void main() {
     ]);
   });
 
+  test('references first seen in a Set point to its emitted values', () {
+    final shared = <Object?>[];
+    final input = <String, Object?>{
+      'set': <Object?>{shared},
+      'again': shared,
+    };
+    final value = (relayPrepareData(input).data as Map)['value'] as Map;
+    expect(value['set'], {
+      r'$type': 'set',
+      'values': [<Object?>[]],
+    });
+    expect(value['again'], {r'$ref': '#/set/values/0'});
+  });
+
   test(
     'normalization redacts credential keys but never calls opaque serialization',
     () {
@@ -186,6 +200,30 @@ void main() {
     final parts = form.snapshot(const RelayUploadLimits());
     expect(parts.map((part) => part.name), ['tag', 'tag', 'attachment']);
     expect(parts.last.file!.bytes, [0, 255, 1]);
+  });
+
+  test('multipart checks its remaining text budget before encoding', () {
+    final exact = RelayFormData()..append('a', 'x' * 65535);
+    expect(exact.snapshot(const RelayUploadLimits()), hasLength(1));
+    final oversized = RelayFormData()
+      ..append('a', '${String.fromCharCode(0xd800)}${'x' * 65535}');
+    expect(
+      () => oversized.snapshot(const RelayUploadLimits()),
+      throwsA(
+        isA<FormatException>().having(
+          (error) => error.message,
+          'message',
+          'Form names and text exceed 64 KiB.',
+        ),
+      ),
+    );
+    final multibyte = RelayFormData()
+      ..append('a', 'x' * 65533)
+      ..append('b', '雪');
+    expect(
+      () => multibyte.snapshot(const RelayUploadLimits()),
+      throwsFormatException,
+    );
   });
 
   test(

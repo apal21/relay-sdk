@@ -17,6 +17,63 @@ concurrency:
 jobs:
   check:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 26
+          package-manager-cache: false
+      - name: Prepare canonical sources
+        run: |
+          npm ci --prefix sdk/web
+          node sdk/flutter/tool/prepare.mjs
+          node --test sdk/flutter/tool/prepare.test.mjs
+      - name: Set up Flutter 3.50.1
+        run: |
+          git clone --depth 1 --branch 3.50.1 https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
+          test "$(git -C "$RUNNER_TEMP/flutter" rev-parse HEAD)" = ae9b586f34a8443573f82ef57c3bf914a908cbf7
+          echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/flutter/bin/flutter" --disable-analytics
+      - name: Check packages sequentially
+        run: |
+          for package in sdk/flutter sdk/flutter-replay; do
+            pushd "$package"
+            flutter pub get
+            flutter analyze
+            flutter test --concurrency=1
+            dart pub publish --dry-run
+            popd
+          done
+          dart format --output=none --set-exit-if-changed sdk/flutter/lib sdk/flutter/test sdk/flutter-replay/lib sdk/flutter-replay/test test-apps/flutter/lib test-apps/flutter/test test-apps/flutter/integration_test test-apps/flutter/test_driver
+      - name: Check browser capture and binary transport
+        working-directory: sdk/flutter
+        run: flutter test --platform chrome test/capture_test.dart test/http_web_test.dart
+      - name: Check browser replay initialization
+        working-directory: sdk/flutter-replay
+        run: flutter test --platform chrome test/backend_web_test.dart
+      - name: Check Flutter web host
+        working-directory: test-apps/flutter
+        run: |
+          flutter pub get
+          flutter analyze
+          flutter test --concurrency=1
+          flutter build web --release
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Compile Flutter Android host
+        working-directory: test-apps/flutter
+        run: |
+          flutter config --jdk-dir "$JAVA_HOME"
+          flutter build apk --debug
+
+  ios:
+    needs: check
+    runs-on: macos-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -36,22 +93,9 @@ jobs:
           test "$(git -C "$RUNNER_TEMP/flutter" rev-parse HEAD)" = ae9b586f34a8443573f82ef57c3bf914a908cbf7
           echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
           "$RUNNER_TEMP/flutter/bin/flutter" --disable-analytics
-      - name: Check packages sequentially
-        run: |
-          for package in sdk/flutter sdk/flutter-replay; do
-            pushd "$package"
-            flutter pub get
-            flutter analyze
-            flutter test --concurrency=1
-            popd
-          done
-          dart format --output=none --set-exit-if-changed sdk/flutter/lib sdk/flutter/test sdk/flutter-replay/lib sdk/flutter-replay/test test-apps/flutter/lib test-apps/flutter/integration_test test-apps/flutter/test_driver
-      - name: Check browser capture and binary transport
-        working-directory: sdk/flutter
-        run: flutter test --platform chrome test/capture_test.dart test/http_web_test.dart
-      - name: Check Flutter web host
+      - name: Compile Flutter iOS host
         working-directory: test-apps/flutter
         run: |
+          flutter config --enable-swift-package-manager
           flutter pub get
-          flutter analyze
-          flutter build web --release
+          flutter build ios --simulator --debug --no-codesign

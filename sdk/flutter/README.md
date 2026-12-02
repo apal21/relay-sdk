@@ -127,6 +127,8 @@ For a deliberate retry, retain the original input, files and failed `RelaySendEx
 
 The client remembers capture permission for its 64 most recent new submission IDs. A retry cannot enable capture prohibited for the original occurrence. Unknown/evicted IDs omit capture conservatively; ordinary data can still be sent with the same ID.
 
+With replay, validation, file-preparation or local-size failures before delivery release the frozen clip. Network/upload/finalization failures retain original history for up to 60 seconds from the first send. A same-ID retry with cancelled/unknown history omits video; it never captures newer activity.
+
 ```dart
 Future<void> submitCancellable(RelayCancellationToken cancellation) async {
   try {
@@ -196,7 +198,7 @@ Strict data and context are each limited to 64 KiB; the complete JSON envelope i
 
 Use [the shared contract](https://github.com/apal21/relay-sdk/blob/main/sdk/CONTRACT.md) for endpoints, fields, units and complete limits. Core device readings are permission-free, best effort snapshots, not background monitoring. Battery is a native 0–1 fraction and is absent on web. Browser connection estimates are included when provided; no speed test runs. Storage, location, device IDs and intercepted logs/traffic are excluded.
 
-After preparation, run these from the package folder:
+In a contributor checkout, run `node --test sdk/flutter/tool/prepare.test.mjs` from the repository root after preparation to check helper reload safety. Then run these from the package folder:
 
 ```sh
 flutter pub get

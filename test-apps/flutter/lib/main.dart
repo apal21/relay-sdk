@@ -36,6 +36,33 @@ class _Retry {
   final bool screenshot;
 }
 
+class _LocalPreview {
+  _LocalPreview(this.clip);
+  final RelayReplayPreview clip;
+  VideoPlayerController? video;
+  bool ready = false, closed = false;
+  final _stopped = Completer<void>();
+  Future<void>? _closing;
+
+  Future<bool> setup(Future<void> Function() action) async {
+    if (closed) return false;
+    await Future.any([action(), _stopped.future]);
+    return !closed;
+  }
+
+  Future<void> close() => _closing ??= () async {
+    closed = true;
+    _stopped.complete();
+    try {
+      await video?.dispose();
+    } catch (_) {
+      // A failed player teardown must not prevent releasing the SDK lease.
+    } finally {
+      await clip.release();
+    }
+  }();
+}
+
 /// Application-owned state. No UI, player or fixture code is part of the SDK.
 class RelayDemoController extends ChangeNotifier with WidgetsBindingObserver {
   final captureSource = RelayCaptureSource();
@@ -71,10 +98,14 @@ class RelayDemoController extends ChangeNotifier with WidgetsBindingObserver {
   int? currentFps;
   int counter = 0, _clientGeneration = 0, _previewGeneration = 0;
   Uint8List? screenshot;
-  RelayReplayPreview? preview;
-  VideoPlayerController? player;
+  _LocalPreview? _localPreview;
+  RelayReplayPreview? get preview =>
+      _localPreview?.ready == true ? _localPreview?.clip : null;
+  VideoPlayerController? get player =>
+      _localPreview?.ready == true ? _localPreview?.video : null;
   Timer? _clock, _previewExpiry;
   Future<void>? _shutdown;
+  Future<void> _previewCleanup = Future.value();
   bool _closed = false, _foreground = true, _samplingFps = false;
   bool get canRetry => _retry != null && ready && !pending;
 
@@ -117,9 +148,9 @@ class RelayDemoController extends ChangeNotifier with WidgetsBindingObserver {
     _cancellation?.cancel();
     _cancellation = null;
     _retry = null;
+    await clearPreview();
     _client?.destroy();
     _client = null;
-    await clearPreview();
     final old = _recorder;
     _recorder = null;
     currentFps = null;
@@ -369,10 +400,10 @@ class RelayDemoController extends ChangeNotifier with WidgetsBindingObserver {
     _cancellation?.cancel();
     _cancellation = null;
     _retry = null;
-    _client?.destroy();
-    _client = null;
     screenshot = null;
     await clearPreview();
+    _client?.destroy();
+    _client = null;
     status = 'Client destroyed. Apply connection to create another.';
     _changed();
   }
@@ -388,10 +419,9 @@ class RelayDemoController extends ChangeNotifier with WidgetsBindingObserver {
     _previewExpiry = Timer(const Duration(seconds: 45), () {
       unawaited(clearPreview());
     });
-    RelayReplayPreview? clip;
-    VideoPlayerController? video;
+    _LocalPreview? owned;
     try {
-      clip = await recorder.preview();
+      final clip = await recorder.preview();
       if (_closed ||
           generation != _previewGeneration ||
           !identical(recorder, _recorder)) {
@@ -404,28 +434,30 @@ class RelayDemoController extends ChangeNotifier with WidgetsBindingObserver {
         await clip.release();
         return;
       }
-      video = openLocalVideo(uri);
-      await video.initialize();
-      if (_closed ||
+      final candidate = _LocalPreview(clip);
+      owned = candidate;
+      _localPreview = candidate;
+      final video = openLocalVideo(uri);
+      candidate.video = video;
+      if (!await candidate.setup(video.initialize) ||
+          !await candidate.setup(() => video.setLooping(true)) ||
+          !await candidate.setup(() => video.setVolume(0)) ||
+          !await candidate.setup(video.play) ||
+          _closed ||
           generation != _previewGeneration ||
-          !identical(recorder, _recorder)) {
-        await video.dispose();
-        await clip.release();
+          !identical(recorder, _recorder))
         return;
-      }
-      await video.setLooping(true);
-      await video.setVolume(0);
-      await video.play();
-      preview = clip;
-      player = video;
+      candidate.ready = true;
       previewStatus =
           '${clip.width} × ${clip.height} · ${clip.durationMs} ms · ${clip.byteSize} bytes · local only';
     } catch (error) {
-      await video?.dispose();
-      await clip?.release();
       if (generation == _previewGeneration)
         previewStatus = 'Preview failed: $error';
     } finally {
+      if (owned != null && !owned.ready) {
+        if (identical(_localPreview, owned)) _localPreview = null;
+        await _releasePreview(owned);
+      }
       if (generation == _previewGeneration) {
         previewBusy = false;
         _changed();
@@ -437,14 +469,23 @@ class RelayDemoController extends ChangeNotifier with WidgetsBindingObserver {
     _previewGeneration++;
     _previewExpiry?.cancel();
     _previewExpiry = null;
-    final video = player, clip = preview;
-    player = null;
-    preview = null;
+    final owned = _localPreview;
+    _localPreview = null;
     previewBusy = false;
     previewStatus = 'Local preview cleared.';
     _changed();
-    await video?.dispose();
-    await clip?.release();
+    await _releasePreview(owned);
+  }
+
+  Future<void> _releasePreview(_LocalPreview? owned) {
+    final previous = _previewCleanup, closing = owned?.close();
+    return _previewCleanup = () async {
+      // A later clear still waits for readers detached by an earlier clear.
+      try {
+        await previous;
+      } catch (_) {}
+      await closing;
+    }();
   }
 
   Future<void> clearReplay() async {
@@ -488,8 +529,8 @@ class RelayDemoController extends ChangeNotifier with WidgetsBindingObserver {
       } catch (_) {}
     }
     _cancellation?.cancel();
-    _client?.destroy();
     await clearPreview();
+    _client?.destroy();
     await _recorder?.destroy();
     captureSource.destroy();
     super.dispose();

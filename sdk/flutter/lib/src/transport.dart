@@ -1,5 +1,4 @@
 import 'dart:convert';
-import 'dart:typed_data';
 import 'data.dart';
 import 'http_backend.dart';
 import 'http_io.dart' if (dart.library.js_interop) 'http_web.dart';
@@ -52,7 +51,7 @@ final class RelayTransport {
             suffix.contains('#'))) {
       throw ArgumentError('Invalid Relay request suffix.');
     }
-    final encoded = Uint8List.fromList(utf8.encode(relayJsonEncode(body)));
+    final encoded = utf8.encode(relayJsonEncode(body));
     if (encoded.length > 131072)
       throw const FormatException('Relay submission exceeds 128 KiB.');
     final result = await _backend.send(

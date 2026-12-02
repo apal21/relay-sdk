@@ -73,7 +73,6 @@ final class RelayReplayRecorder implements RelayReplayProvider {
   final _queue = <_Entry>[];
   final _clock = Stopwatch()..start();
   bool _destroyed = false, _running = false;
-  int _generation = 0;
   Future<void>? _clearing, _destruction;
   String? _binding;
   _Entry? _preview;
@@ -157,10 +156,8 @@ final class RelayReplayRecorder implements RelayReplayProvider {
         enabled: scope.enabled,
       ),
     );
-    final generation = _generation;
     final recorderId = await _ready;
-    if (_destroyed || generation != _generation)
-      throw StateError('Relay replay attachment was cancelled.');
+    if (_destroyed) throw StateError('Relay replay attachment was cancelled.');
     owner.nativeId = recorderId.isEmpty
         ? ''
         : _id(
@@ -174,7 +171,10 @@ final class RelayReplayRecorder implements RelayReplayProvider {
               'enabled': scope.enabled,
             }),
           );
-    if (_destroyed || generation != _generation) {
+    // Clearing history preserves attachments; wait until its old work is gone.
+    final clearing = _clearing;
+    if (clearing != null) await clearing;
+    if (_destroyed) {
       if (owner.nativeId.isNotEmpty)
         await _call('detach', {'attachmentId': owner.nativeId});
       throw StateError('Relay replay attachment was cancelled.');
@@ -475,7 +475,6 @@ final class RelayReplayRecorder implements RelayReplayProvider {
 
   /// Discard history and cancel pending media work before releasing its files.
   Future<void> clear() => _clearing ??= () async {
-    _generation++;
     try {
       await Future.wait(_entries.toList().map(_cancel));
       _queue.clear();

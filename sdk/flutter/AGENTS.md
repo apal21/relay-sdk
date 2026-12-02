@@ -42,6 +42,8 @@ Only a validated event receipt is success. PNG upload failure must reject rather
 
 Core contains only the small provider interface; encoders/media workers belong to `feedbackrelay_replay`. Replay replaces PNG even when unavailable. Client-wide capture prohibition cannot be overridden by a send. Do not make a replay failure change an accepted event receipt.
 
+Cancel a newly frozen replay lease when send fails before delivery starts, including input/context/field validation, file preparation or local limits. Preserve the original lease for network/upload/finalization failures within its original 60-second lifetime. Same-ID retries of cancelled/unknown history omit media and must not capture a newer clip.
+
 Reuse canonical Swift/Kotlin sources and required privacy/network resources through packaging; do not maintain hand-edited implementation copies or require sibling folders in a prepared package. Native snapshots are not automatically masked. Hosts manage safe input, disclosure, consent and recording indication. Retain the [Apache license](LICENSE).
 
 ## Verify

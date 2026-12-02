@@ -315,7 +315,9 @@ export function createReplayRecorderWithCapture(options: ReplayRecorderOptions, 
               return { accepted() {}, cancel() {} };
             }
             const frozen = freeze(allowed && scope.enabled, isRetry, invokedAtMs);
-            lease = { owner, id, ...frozen, ...(onDispose ? { onDispose } : {}), expiresAt: Date.now() + 60_000, accepted: false, cancelled: false, timer: setTimeout(() => { if (lease) release(lease); }, 60_000) };
+            const now = Date.now(), age = typeof invokedAtMs === "number" && Number.isFinite(invokedAtMs) ? Math.max(0, now - invokedAtMs) : 0;
+            const lifetime = Math.max(0, 60_000 - age);
+            lease = { owner, id, ...frozen, ...(onDispose ? { onDispose } : {}), expiresAt: now + lifetime, accepted: false, cancelled: false, timer: setTimeout(() => { if (lease) release(lease); }, lifetime) };
             owner.leases.set(id, lease); leases.add(lease); leaseBytes += lease.bytes;
           }
           const retained = lease;

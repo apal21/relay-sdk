@@ -448,6 +448,39 @@ void main() {
     },
   );
 
+  test(
+    'invalid inputs release replay slots before the next valid send',
+    () async {
+      final recorder = _Recorder.limited();
+      final relay = client(replay: recorder);
+      await Future<void>.delayed(Duration.zero);
+      final oversized = 'x' * 65536;
+      for (var i = 0; i < 4; i++) {
+        await expectLater(
+          relay.send(oversized),
+          throwsA(
+            isA<RelaySendException>().having(
+              (e) => e.code,
+              'code',
+              'invalid-data',
+            ),
+          ),
+        );
+      }
+      await Future<void>.delayed(Duration.zero);
+      expect(recorder.attachment.leases, hasLength(4));
+      expect(
+        recorder.attachment.leases.values.every((lease) => lease.cancelled),
+        true,
+      );
+      expect(events, isEmpty);
+      await relay.send({'message': 'valid'});
+      await Future<void>.delayed(Duration.zero);
+      expect(recorder.attachment.leases.values.last.acceptances, 1);
+      relay.destroy();
+    },
+  );
+
   test('explicit caller cancellation still cancels both clients', () async {
     waitForResponse = true;
     final token = RelayCancellationToken();
@@ -560,6 +593,7 @@ void main() {
 
 class _Recorder implements RelayReplayProvider {
   _Recorder([List<String>? order]) : attachment = _Attachment(order);
+  _Recorder.limited() : attachment = _Attachment(null, maxLeases: 4);
   final _Attachment attachment;
   @override
   Future<RelayReplayAttachment> attach(RelayReplayScope scope) async =>
@@ -567,8 +601,9 @@ class _Recorder implements RelayReplayProvider {
 }
 
 class _Attachment implements RelayReplayAttachment {
-  _Attachment(this.order);
+  _Attachment(this.order, {this.maxLeases});
   final List<String>? order;
+  final int? maxLeases;
   final leases = <String, _Lease>{};
   @override
   Future<RelayReplayLease> freeze(
@@ -578,6 +613,11 @@ class _Attachment implements RelayReplayAttachment {
     required bool allowed,
   }) async {
     order?.add('freeze');
+    if (!leases.containsKey(submissionId) &&
+        maxLeases != null &&
+        leases.values.where((lease) => !lease.cancelled).length >= maxLeases!) {
+      throw StateError('Replay slots are full.');
+    }
     return leases.putIfAbsent(submissionId, _Lease.new);
   }
 

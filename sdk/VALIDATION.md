@@ -4,7 +4,7 @@ Updated 2 December 2026. The published npm/native releases remain `0.1.1`; the n
 
 ## Flutter 0.1.0 source verification
 
-Checked with Flutter 3.50.1/Dart 3.14 on macOS, one platform at a time. Both packages and the consumer passed static analysis. Core passed 31 VM regressions and five Chrome capture/transport/diagnostic tests; replay passed 18 lifecycle regressions. Shared browser code passed 253 tests, TypeScript checks and the separately checked Flutter helper. The shared Android sources passed 85 JVM tests and an actual-encoder delayed-frame regression. The Swift invocation/expiry regression executed and passed on the Simulator.
+Checked with Flutter 3.50.1/Dart 3.14 on macOS, one platform at a time. Both packages and the consumer passed static analysis. Core passed 35 VM regressions and five Chrome capture/transport/diagnostic tests; replay passed 19 lifecycle regressions and its browser initialization-recovery test. Three consumer preview-ownership tests passed, including disposal failure and shutdown ordering. Shared browser code passed 254 tests, TypeScript/package/SSR checks and the separately checked Flutter helper. The shared Android sources passed 85 JVM tests and two actual-encoder regressions for delayed capture and source loss. Four focused Swift regressions passed on the Simulator, covering host loss, invocation expiry, playable MP4s and queued-frame rejection after Clear.
 
 | Target | Completed runtime checks |
 | --- | --- |
@@ -12,11 +12,13 @@ Checked with Flutter 3.50.1/Dart 3.14 on macOS, one platform at a time. Both pac
 | iPhone 17 Pro Simulator, iOS 26.5 | All seven groups passed together, including real Flutter PNG, exact files, cancellation, local video playback and ready upload. Independently extracted packages compiled through both SwiftPM and CocoaPods; runtime used SwiftPM. |
 | Chrome 158 on macOS | All seven groups passed together, including raw Flutter pixels, binary multipart, offline playback, ready upload and cleanup. Both release JavaScript and WebAssembly builds compiled; WebAssembly runtime was not tested. |
 
-Accepted MP4 examples were 320 × 720 / 72,138 B / 3,445 ms on Android, 330 × 720 / 105,721 B / 4,125 ms on iOS, and 720 × 396 / 38,042 B / 4,030 ms in Chrome. These are synthetic examples, not performance or compression benchmarks. The browser video hash was `d5496d1b0ed8795c1ed189f5022989b2dcb7cc358625292b5a95e263d9c9bb84`.
+The follow-up run accepted MP4s of 320 × 720 / 49,203 B / 3,690 ms on Android, 330 × 720 / 81,190 B / 3,480 ms on iOS, and 720 × 396 / 38,031 B / 4,002 ms in Chrome. These are synthetic examples, not performance or compression benchmarks. The browser video hash was `3e2384ebad0ed6095af86f1f55d975a0c82282865bd1834408463a61950e9513`.
 
 The browser run exposed an immutable typed-array conversion failure; normalizing bytes only at the Blob boundary fixed it, with an exact-binary regression. Test controls also needed to clear Flutter's tracked focus after unfocus and mute silent browser previews for autoplay. Recording readiness is checked with a bounded preview wait; an omission never counts as a video pass. Shared caller cancellation tokens now remain unchanged when a single client is destroyed.
 
-Both pub packaging dry runs completed with zero warnings. The replay package reports the expected local core-override hint. Reported compressed source archives are 45 KB for core and 53 KB for replay, including guides and licenses. They contain staged native sources/privacy resources and SwiftPM manifests; generated Flutter engine frameworks are excluded. Core adds no package beyond Flutter; replay adds only core/Flutter and its web-only helper. No codec/player/networking library was added to either SDK.
+Both pub packaging dry runs completed with zero warnings. The replay package reports the expected local core-override hint. Reported compressed source archives are approximately 46 KB for core and 54 KB for replay, including guides and licenses. They contain staged native sources/privacy resources and SwiftPM manifests; generated Flutter engine frameworks are excluded. Core adds no package beyond Flutter; replay adds only core/Flutter and its web-only helper. No codec/player/networking library was added to either SDK.
+
+The follow-up review fixed Flutter host-loss and late-host capture, premature source reuse, pending attachment cancellation by Clear, failed-initialization caching, validation failures holding replay slots, Set reference paths, oversized-text allocation and localhost file URI handling. A native encoder generation guard prevents pre-Clear jobs from restoring stale frames. Replay expiry stays tied to the original event; a late helper script cannot replace a live browser registry. Consumer preview cleanup now owns pending players, waits for overlapping cleanup before releasing files, and stops media readers before detaching clients. Player-disposal failures cannot abort SDK shutdown. Empty test scaffolding and duplicate permissions were removed. No SDK runtime dependency was added.
 
 These archive sizes are not final-app increases. Flutter app-size deltas, physical devices, other browsers, actual OS rotation/background/termination behavior and performance remain unmeasured in this pass. Existing published-SDK size measurements below do not measure Flutter. Nothing was published during this implementation.
 
@@ -152,10 +154,10 @@ Minified, split ESM output. Measurements use Node.js 26.13.1 `gzipSync` at level
 | Base entry | 12,266 B | 4,795 B |
 | Shared runtime chunk | 10,716 B | 4,386 B |
 | Core total | 22,982 B | 9,181 B |
-| Optional replay increment | 15,963 B | 6,355 B |
+| Optional replay increment | 16,339 B | 6,514 B |
 | Lazy DOM renderer | 203,663 B | 47,810 B |
 | Core + renderer (PNG capture) | 226,645 B | 56,991 B |
-| Core + replay + renderer | 242,608 B | 63,346 B |
+| Core + replay + renderer | 242,984 B | 63,505 B |
 
 The core entry contains no video encoder. Replay adds its optional module; PNG/replay capture loads the existing DOM renderer when needed. The shared chunk is counted once. These are shipped JavaScript bytes, not memory use or a native-app increase; the host bundler/compression can change the result. Package archive bytes are not app-size measurements.
 

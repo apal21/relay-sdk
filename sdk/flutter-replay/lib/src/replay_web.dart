@@ -22,7 +22,14 @@ final class RelayReplayWebBackend implements RelayReplayBackend {
   _Backend? _backend;
 
   Future<_Backend> _create() async {
-    final helper = await (_loading ??= _load());
+    final loading = _loading ??= _load();
+    final _Helper helper;
+    try {
+      helper = await loading;
+    } catch (_) {
+      if (identical(_loading, loading)) _loading = null;
+      rethrow;
+    }
     final backend = helper.create(
       ((JSNumber edge, JSNumber deadline) => _capture(
         edge.toDartInt,
@@ -30,10 +37,16 @@ final class RelayReplayWebBackend implements RelayReplayBackend {
       ).toJS).toJS,
     );
     // A Flutter hot restart replaces Dart state without reloading the page.
-    await (_reset ??= backend
+    final reset = _reset ??= backend
         .invoke('reset', <String, Object?>{}.jsify() as JSObject)
         .toDart
-        .then((_) {}));
+        .then((_) {});
+    try {
+      await reset;
+    } catch (_) {
+      if (identical(_reset, reset)) _reset = null;
+      rethrow;
+    }
     _backend = backend;
     return backend;
   }

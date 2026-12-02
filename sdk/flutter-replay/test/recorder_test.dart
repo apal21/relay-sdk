@@ -391,7 +391,43 @@ void main() {
     await recorder.destroy();
   });
 
-  testWidgets('an attachment completed after clear is detached', (
+  testWidgets('a pending attachment survives clear and remains usable', (
+    tester,
+  ) async {
+    final backend = Backend();
+    final attached = Completer<Object?>();
+    final cleared = Completer<Object?>();
+    backend.handler = (method, args) async => switch (method) {
+      'create' => 'recorder',
+      'attach' => attached.future,
+      'freeze' => 'new-lease',
+      'clear' => cleared.future,
+      _ => null,
+    };
+    final recorder = RelayReplayRecorder.withBackend(backend);
+    final attaching = recorder.attach(scope);
+    var ready = false;
+    unawaited(
+      attaching.then((_) {
+        ready = true;
+      }),
+    );
+    await tester.pump();
+    final clearing = recorder.clear();
+    attached.complete('late-owner');
+    await tester.pump();
+    expect(ready, false);
+    cleared.complete(null);
+    await clearing;
+    final owner = await attaching;
+    expect(backend.count('clear'), 1);
+    expect(backend.count('detach'), 0);
+    await freeze(owner);
+    expect(backend.count('freeze'), 1);
+    await recorder.destroy();
+  });
+
+  testWidgets('a pending attachment completed after destroy is detached', (
     tester,
   ) async {
     final backend = Backend();
@@ -405,11 +441,11 @@ void main() {
     final attaching = recorder.attach(scope);
     final rejected = expectLater(attaching, throwsStateError);
     await tester.pump();
-    await recorder.clear();
+    await recorder.destroy();
     attached.complete('late-owner');
     await rejected;
     expect(backend.count('detach'), 1);
-    await recorder.destroy();
+    expect(backend.count('destroy'), 1);
   });
 
   testWidgets(

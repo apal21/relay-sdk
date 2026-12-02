@@ -191,6 +191,7 @@ Map<String, Object?> _diagnostic(Object? input, StackTrace? suppliedStack) {
       }
       if (value is List || value is Set) {
         final result = <Object?>[];
+        final valuesPath = value is Set ? '$path/values' : path;
         remaining -= 16;
         for (final entry in value as Iterable) {
           if (result.length >= 50 || full()) {
@@ -198,7 +199,7 @@ Map<String, Object?> _diagnostic(Object? input, StackTrace? suppliedStack) {
             result.add(marker('truncated'));
             break;
           }
-          result.add(walk(entry, '$path/${result.length}', depth + 1));
+          result.add(walk(entry, '$valuesPath/${result.length}', depth + 1));
         }
         return value is Set ? {r'$type': 'set', 'values': result} : result;
       }
