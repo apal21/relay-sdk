@@ -2,7 +2,7 @@
 
 Send JSON or diagnostics on iOS, Android and React Native Web using the same imports. Native targets reuse Swift/Kotlin capture and device collectors; browsers use the included web implementation. The SDK adds no UI components. Your app owns its interface.
 
-This guide describes source version `0.1.2`, which is not published yet. npm currently provides `0.1.1`; use the contributor archives below to test automatic web support and optional app identity before release.
+Version `0.1.2` adds automatic web support and inferred app identity.
 
 ## Before you start
 
@@ -17,7 +17,7 @@ Native targets use React Native `>=0.86.3 <0.87`, New Architecture and compatibl
 From your app folder, install the SDK:
 
 ```sh
-npm install @feedbackrelay/react-native
+npm install @feedbackrelay/react-native@0.1.2
 ```
 
 For bare iOS, install pods using your app's normal CocoaPods command, then rebuild its native target. For Expo, run your normal prebuild/native build flow, such as `npx expo run:ios` or `npx expo run:android`. Reloading JavaScript alone cannot add a native module.
@@ -243,14 +243,14 @@ cd "/path/to/relay-sdk"
 node sdk/scripts/prepare-npm.mjs "/absolute/path/to/relay-artifacts"
 ```
 
-The output folder must be empty or nonexistent and outside the checkout. Preparation builds and checks packages one at a time; it does not publish. Install web and core archives in a separate app:
+The output folder must be empty or nonexistent and outside the checkout. Preparation builds and checks packages one at a time; it does not publish. Install web and core archives in a separate app, using the filenames in that folder if the source version differs:
 
 ```sh
 cd "/path/to/your-react-native-app"
 npm install "/absolute/path/to/relay-artifacts/feedbackrelay-web-0.1.2.tgz" "/absolute/path/to/relay-artifacts/feedbackrelay-react-native-0.1.2.tgz"
 ```
 
-The web archive supplies core's exact-version dependency before it exists on npm. Normal registry installation resolves it automatically. Add the matching replay archive only when needed. Rerun preparation/reinstall after source changes and restart the bundler; rebuild when native code changes.
+Install the matching web archive alongside core so unpublished dependency versions resolve locally. Normal registry installation resolves the web dependency automatically. Add the matching replay archive only when needed. Rerun preparation/reinstall after source changes and restart the bundler; rebuild when native code changes.
 
 ### Checks
 

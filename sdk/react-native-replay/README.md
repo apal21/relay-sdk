@@ -4,7 +4,7 @@ Optional video history for `@feedbackrelay/react-native` on iOS, Android and web
 
 The core SDK works without this package. It does not include the recorder or video encoder.
 
-This guide describes source version `0.1.2`, which is not published yet. npm currently provides `0.1.1`; use the contributor archives below to test automatic web support before release.
+Version `0.1.2` adds automatic browser support through the same recorder import.
 
 ## 1. Install and rebuild
 
@@ -15,7 +15,7 @@ Expo Web and React Native Web use these same package imports automatically. No s
 From your app folder, install the core SDK and optional replay addon:
 
 ```sh
-npm install @feedbackrelay/react-native @feedbackrelay/react-native-replay
+npm install @feedbackrelay/react-native@0.1.2 @feedbackrelay/react-native-replay@0.1.2
 ```
 
 Install pods/rebuild using your host's normal native workflow. Expo can use `npx expo run:ios` or `npx expo run:android`. JavaScript reload alone cannot install the module. The package includes its canonical recorder sources and privacy resources; do not install separate Swift/Kotlin replay packages in the same app.
@@ -114,14 +114,14 @@ cd "/path/to/relay-sdk"
 node sdk/scripts/prepare-npm.mjs "/absolute/path/to/relay-artifacts"
 ```
 
-The output folder must be empty or nonexistent and outside the checkout. Preparation builds and checks packages one at a time; it does not publish. Install all three matching archives in a separate app:
+The output folder must be empty or nonexistent and outside the checkout. Preparation builds and checks packages one at a time; it does not publish. Install all three matching archives in a separate app, using the filenames in that folder if the source version differs:
 
 ```sh
 cd "/path/to/your-react-native-app"
 npm install "/absolute/path/to/relay-artifacts/feedbackrelay-web-0.1.2.tgz" "/absolute/path/to/relay-artifacts/feedbackrelay-react-native-0.1.2.tgz" "/absolute/path/to/relay-artifacts/feedbackrelay-react-native-replay-0.1.2.tgz"
 ```
 
-The web archive supplies the exact-version browser dependency before it exists on npm. Normal registry installation resolves it automatically. Rerun preparation/reinstall after source changes and restart the bundler; rebuild when native code changes.
+Install the matching web archive alongside core/replay so unpublished dependency versions resolve locally. Normal registry installation resolves the web dependency automatically. Rerun preparation/reinstall after source changes and restart the bundler; rebuild when native code changes.
 
 ### Checks
 
