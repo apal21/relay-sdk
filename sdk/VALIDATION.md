@@ -1,6 +1,27 @@
 # Verification and size record
 
-Updated 2 December 2026. The published npm/native releases remain `0.1.1`. Flutter core/replay `0.1.0` are prepared for pub.dev publication; publication and hosted-consumer verification are pending. SDK configuration remains local. The version-2 event envelope and receipt stay unchanged; replay uses a separate version-1 media protocol.
+Updated 2 December 2026. The published npm/native releases remain `0.1.1`; Flutter core/replay are published at `0.1.0`. SDK configuration remains local. The version-2 event envelope and receipt stay unchanged; replay uses a separate version-1 media protocol.
+
+## Flutter 0.1.0 publication
+
+Published [`feedbackrelay`](https://pub.dev/packages/feedbackrelay) and [`feedbackrelay_replay`](https://pub.dev/packages/feedbackrelay_replay) on 2 December 2026. Release commit `e55f574` contains their uploaded README/AGENTS guides. Both public version APIs returned HTTP 200. Pub.dev reports these archive SHA-256 values:
+
+| Package | Compressed archive | Files | Archive SHA-256 |
+| --- | --- | --- | --- |
+| `feedbackrelay` | 47,519 B | 37 | `5488a778b68b1453bc142003e39dbfd494ba4fa4856118963627e213452528fb` |
+| `feedbackrelay_replay` | 56,131 B | 25 | `3e4d015e46db19265341651dfff4d83d30214a0236d4d7df6ab7d30131535410` |
+
+Downloaded archive hashes matched the public metadata. Runtime code, native files/resources and the web helper matched prepared release source. Archives exclude caches, tools, tests, local overrides and generated Flutter engine files. These are source-archive sizes, not final-app increases.
+
+The consumer's manifest/lockfile resolve both hosted packages at exactly `0.1.0`, with no local overrides. Dart package resolution and SwiftPM symlink targets point into the pub cache, not this checkout. Analysis, all three host preview tests and nineteen replay lifecycle tests using hosted core passed.
+
+| Hosted-package target | Completed runtime checks |
+| --- | --- |
+| Pixel 10 ARM64, Android 17/API 37 | All seven integration groups passed |
+| iPhone 17 Pro Simulator, iOS 26.5 | All seven integration groups passed |
+| Chrome 158 on macOS | All seven integration groups passed |
+
+Targets ran one at a time and verified actual Flutter PNG, exact multipart files, offline MP4 playback and ready replay upload. Hosted JavaScript and WebAssembly release builds also compiled; WebAssembly runtime was not tested. Physical devices, other browsers, performance and actual OS lifecycle changes were not tested. The earlier source-package verification remains separate below.
 
 ## Flutter 0.1.0 source verification
 
@@ -20,7 +41,7 @@ Both pub packaging dry runs completed with zero warnings. The replay package rep
 
 The follow-up review fixed Flutter host-loss and late-host capture, premature source reuse, pending attachment cancellation by Clear, failed-initialization caching, validation failures holding replay slots, Set reference paths, oversized-text allocation and localhost file URI handling. A native encoder generation guard prevents pre-Clear jobs from restoring stale frames. Replay expiry stays tied to the original event; a late helper script cannot replace a live browser registry. Consumer preview cleanup now owns pending players, waits for overlapping cleanup before releasing files, and stops media readers before detaching clients. Player-disposal failures cannot abort SDK shutdown. Empty test scaffolding and duplicate permissions were removed. No SDK runtime dependency was added.
 
-These archive sizes are not final-app increases. Flutter app-size deltas, physical devices, other browsers, actual OS rotation/background/termination behavior and performance remain unmeasured in this pass. Existing published-SDK size measurements below do not measure Flutter. Nothing was published during this implementation.
+These archive sizes are not final-app increases. Flutter app-size deltas, physical devices, other browsers, actual OS rotation/background/termination behavior and performance remain unmeasured in this pass. Existing published-SDK size measurements below do not measure Flutter. These checks preceded pub.dev publication.
 
 ## Native 0.1.1 distribution
 

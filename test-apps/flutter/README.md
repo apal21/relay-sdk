@@ -1,6 +1,6 @@
 # Flutter test app
 
-A developer-owned Flutter screen for Android, iOS and the web. It targets `feedbackrelay` and `feedbackrelay_replay` version `0.1.0` from pub.dev. Hosted-package verification is pending; the completed source-package checks are recorded below.
+A developer-owned Flutter screen for Android, iOS and the web. It uses the published `feedbackrelay` and `feedbackrelay_replay` version `0.1.0` from pub.dev. All seven integration groups passed on Android emulator, iOS Simulator and Chrome using these hosted packages.
 
 The app shows the collected JSON, actual PNG and a playable local MP4. These previews come from the device before delivery; the server never sends them back. The current Flutter template's `material_ui` controls and `video_player` belong to this test app only. Neither is an SDK dependency.
 
@@ -98,7 +98,7 @@ Seven groups cover:
 
 A replay omission fails the recording group. Browser battery and protected-window checks are not applicable. Actual OS backgrounding, rotation, process termination and physical-device performance need separate device checks; framework lifecycle simulation does not prove native cleanup.
 
-The [verification record](../../sdk/VALIDATION.md#flutter-010-source-verification) records the completed source-package Android, iOS and Chrome runs and release builds. These are not hosted-package verification results. Physical-device performance, other browsers and actual OS lifecycle changes remain separate checks. A successful local preview alone does not prove server acceptance.
+The [verification record](../../sdk/VALIDATION.md#flutter-010-publication) records the pub.dev archive checks and completed hosted-package Android, iOS and Chrome runs separately from earlier source checks. Physical-device performance, other browsers and actual OS lifecycle changes remain separate checks. A successful local preview alone does not prove server acceptance.
 
 ## 5. Optional: test unpublished SDK changes
 

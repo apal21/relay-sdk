@@ -68,16 +68,18 @@ packages:
   feedbackrelay:
     dependency: "direct main"
     description:
-      path: "../../sdk/flutter"
-      relative: true
-    source: path
+      name: feedbackrelay
+      sha256: "5488a778b68b1453bc142003e39dbfd494ba4fa4856118963627e213452528fb"
+      url: "https://pub.dev"
+    source: hosted
     version: "0.1.0"
   feedbackrelay_replay:
     dependency: "direct main"
     description:
-      path: "../../sdk/flutter-replay"
-      relative: true
-    source: path
+      name: feedbackrelay_replay
+      sha256: "3e4d015e46db19265341651dfff4d83d30214a0236d4d7df6ab7d30131535410"
+      url: "https://pub.dev"
+    source: hosted
     version: "0.1.0"
   file:
     dependency: transitive

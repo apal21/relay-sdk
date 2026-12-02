@@ -4,7 +4,7 @@ These small apps exercise the SDKs against a separate local endpoint. Their scre
 
 Use **web** or **Expo** to test the published npm packages. The **native iOS** app uses the public Swift Package Manager release `0.1.1` from GitHub; **native Android** uses Maven Central release `0.1.1`. See the [distribution guide](../sdk/DISTRIBUTION.md) for release status.
 
-The **Flutter** app targets the hosted `feedbackrelay` and `feedbackrelay_replay` packages at `0.1.0`. Hosted-package verification is pending; see its [guide](flutter/README.md).
+The **Flutter** app uses the published `feedbackrelay` and `feedbackrelay_replay` packages at `0.1.0`. All seven integration groups passed with hosted packages on Android emulator, iOS Simulator and Chrome; see its [guide](flutter/README.md).
 
 | Folder | Target | Guide |
 | --- | --- | --- |
@@ -101,7 +101,7 @@ All three npm `0.1.1` packages are published, and their registry integrity value
 
 Native iOS also passed a fresh GitHub-package installation and all sixteen UI tests in one clean Simulator run. Its lockfile pins the released `0.1.1` commit; local and accepted payloads assert the SDK identity/version.
 
-| Released `0.1.1` consumer | Verified result |
+| Consumer | Verified result |
 | --- | --- |
 | Browser app | TypeScript/Vite production build passed |
 | Native iOS (Swift Package Manager) | Fresh package resolution and app/test build passed. All sixteen UI cases passed on iPhone 17 Pro Simulator, iOS 26.5, including offline PNG/video playback, multipart files, retry and cancellation. A completed MP4 upload was verified |
@@ -110,6 +110,7 @@ Native iOS also passed a fresh GitHub-package installation and all sixteen UI te
 | Expo Web | Production export and eleven scenario groups each in Chromium/WebKit passed; accepted submissions reported SDK version `0.1.1` |
 | Expo Android | App/test APK builds and all seven UI groups passed in one clean emulator run. Submitted SDK version `0.1.1` and two ready MP4 uploads were verified, including deliberate connection faults and binary hashes |
 | Expo iOS | App build and all eleven scenarios passed on iPhone 17 Pro Simulator, iOS 26.5: nine in the full run and two in a focused rerun. Submitted SDK version `0.1.1` and a ready MP4 were verified |
+| Flutter (pub.dev `0.1.0`) | Hosted package resolution and all seven integration groups passed on Pixel 10/Android 17/API 37, iPhone 17 Pro Simulator/iOS 26.5 and Chrome 158, one target at a time. Actual PNG/files, offline MP4 playback and ready replay uploads were verified |
 
 The initial Expo iOS run had two simulator app-launch timeouts before SDK assertions. Restarting the simulator service allowed both focused cases to pass; this was not one clean eleven-case run. Details are in the verification record below.
 

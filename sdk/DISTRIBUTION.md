@@ -1,6 +1,6 @@
 # Distributing Relay SDKs
 
-This guide is for maintainers. Web and React Native use npm, native iOS uses Swift Package Manager, and native Android uses Maven Central. Those releases are available at `0.1.1`. Flutter core/replay use pub.dev; their `0.1.0` publication and hosted-consumer checks are pending. Package preparation builds files locally; it does not publish them.
+This guide is for maintainers. Web and React Native use npm, native iOS uses Swift Package Manager, and native Android uses Maven Central. Those releases are available at `0.1.1`. Flutter core/replay `0.1.0` are published on pub.dev. Package preparation builds files locally; it does not publish them.
 
 Keep `relay-sdk` as the source of truth. Edit Swift/Kotlin there, including the sources staged into the React Native packages. Publishing tools add no SDK runtime dependencies.
 
@@ -14,8 +14,8 @@ Keep `relay-sdk` as the source of truth. Edit Swift/Kotlin there, including the 
 | Native Android | Maven Central | `app.feedbackrelay:relay-sdk` | Published `0.1.1` |
 | Native Android replay | Maven Central | `app.feedbackrelay:relay-replay` | Published `0.1.1` |
 | Native iOS | Swift Package Manager | `RelaySDK` and `RelayReplay` from `apal21/relay-sdk-swift` | Published `0.1.1` |
-| Flutter | pub.dev | `feedbackrelay` | `0.1.0` publication pending |
-| Flutter replay | pub.dev | `feedbackrelay_replay` | `0.1.0` publication pending |
+| Flutter | pub.dev | [`feedbackrelay`](https://pub.dev/packages/feedbackrelay) | Published `0.1.0` |
+| Flutter replay | pub.dev | [`feedbackrelay_replay`](https://pub.dev/packages/feedbackrelay_replay) | Published `0.1.0` |
 
 All three npm packages are published at `0.1.1`, including the Android upload connection handling change. The existing `0.1.0` releases remain unchanged. Published versions are immutable: fixes use a new version. Keep package versions and the SDK-reported version aligned.
 

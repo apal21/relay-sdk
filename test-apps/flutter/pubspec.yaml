@@ -8,14 +8,9 @@ dependencies:
   flutter:
     sdk: flutter
   material_ui: ^1.1.0
-  feedbackrelay:
-    path: ../../sdk/flutter
-  feedbackrelay_replay:
-    path: ../../sdk/flutter-replay
+  feedbackrelay: 0.1.0
+  feedbackrelay_replay: 0.1.0
   video_player: ^2.14.1
-dependency_overrides:
-  feedbackrelay:
-    path: ../../sdk/flutter
 dev_dependencies:
   flutter_test:
     sdk: flutter
