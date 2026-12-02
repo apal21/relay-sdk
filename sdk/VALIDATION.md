@@ -1,8 +1,41 @@
 # Verification and size record
 
-Updated 3 December 2026. The published npm/native releases remain `0.1.1`; Flutter core/replay are published at `0.1.0`. This checkout targets npm `0.1.2`, which is not published. SDK configuration remains local. The version-2 event envelope and receipt stay unchanged; replay uses a separate version-1 media protocol.
+Updated 3 December 2026. The npm SDKs are published at `0.1.2`; standalone native releases remain `0.1.1`, and Flutter core/replay remain `0.1.0`. SDK configuration remains local. The version-2 event envelope and receipt stay unchanged; replay uses a separate version-1 media protocol.
+
+## npm 0.1.2 publication and registry-consumer checks
+
+Published all three packages from clean source commit `f100483cc1258399498fef6c10eeff91c4dd2d2b`, tagged `v0.1.2`. Release preparation passed 273 web, 89 React Native core and 29 replay-addon tests, strict builds, Codegen, SSR/type checks and isolated consumer installation. Native Swift/Maven and Flutter were not republished.
+
+The public registry metadata and downloaded tarballs matched the tested archives. Both test apps then refreshed their SDK lock entries from npm and ran `npm ci`. Every installed SDK file matched its published archive, with no source links or local archive dependencies. Expo installs only core/replay directly; their web dependency resolves transitively.
+
+| npm package | Published archive | Files | SHA-256 |
+| --- | --- | --- | --- |
+| `@feedbackrelay/web` | 81,088 B | 12 | `3e8417cb36f6cc36b723854d02f709e0c0b1d4f53115fdc32141b0ea31a88daf` |
+| `@feedbackrelay/react-native` | 44,442 B | 35 | `ed9e39d7c68bb2eba0a7640cb9cc68354776db48a9783d2d97b242966112dddb` |
+| `@feedbackrelay/react-native-replay` | 46,069 B | 28 | `a1e36e11e3445b8c17ceb73a3565680c05df9faaeacd443bdf08e491ecdafd75` |
+
+| Registry consumer | Completed checks |
+| --- | --- |
+| Standalone web | TypeScript/Vite production build; URL-encoded Unicode and binary multipart HTML with JavaScript disabled; enhanced FormData, repeated fields, binary file hash, inferred origin and visible local JSON/PNG |
+| Expo Web | TypeScript, five player-lifecycle scenarios and Metro production export; all twelve scenario groups each in Chromium and WebKit, run sequentially |
+| Expo Android | Arm64 Debug app/test-APK builds and all seven UI groups passed in one emulator run |
+| Expo iOS | CocoaPods/arm64 Simulator app build; all eleven UI scenarios passed across the initial run and a focused rerun |
+
+Web checks used the separate local endpoint. It accepted 39 submissions across the standalone and Expo browser flows. WebKit attached a verified H.264 MP4: 88,995 B, 720 × 648, 2,048 ms, SHA-256 `9ad47a5372a1d1753c30294251ac439c5afce1345417a2a8109010cef1ed6bbc`. Chromium reported unsupported encoding and delivered events without PNG fallback.
+
+A separate WebKit check blocked the API, exported local replay before any Send, decoded a 720 × 648 clip of 2.071 seconds and observed its playback clock advance. It made zero API requests. These checks are not performance or physical-device measurements. Firefox remains unverified after the earlier host launch failure.
+
+Android ran on the Pixel 10 ARM64 emulator, Android 17/API 37, with SwiftShader graphics, two virtual CPUs and 4 GiB guest RAM. All thirteen accepted submissions reported SDK `0.1.2`, platform `react-native` and inferred app ID `app.feedbackrelay.test.expo`. Seven PNGs and exact multipart file hashes were received. No settings GET or scoped fatal/JavaScript/released-player error was observed.
+
+Two 320 × 720 MP4s reached ready: 114,670 B over 4,568 ms (SHA-256 `62d2b251e4069c561e81cab4ebf78102658ce7316ffc24757dc6289c5c9070c6`) and 182,552 B over 7,715 ms (`725f6ccdb2b8c63b5cee45b92994365ce06e1ba0cafa77b84cc1e8cadc3f3a23`). Both video routes and one PNG route recovered deliberate connection drops before `100 Continue`. The native harness prepared local preview but did not assert playback advancement. Android's emulator and Metro server were stopped before starting iOS; the shared test endpoint remained running.
+
+iOS used iPhone 18 Pro Simulator, iOS 27. The first run passed nine of eleven scenarios. One failed while launching the app; the replay test tapped Preview while replay remained disabled. Both scenarios passed in a focused rerun, including a ready MP4. This was not one clean eleven-case run. The host test now verifies the replay switch and waits for the enabled preview control after Apply; that strengthened scenario also passed separately. No published SDK code changed.
+
+The fixture accepted eighteen iOS submissions with inferred app identity `app.feedbackrelay.test.expo` and SDK `0.1.2`, including eight binary 663 × 1,440 PNGs and exact multipart files. The 19 B text attachment and 70 B PNG matched SHA-256 `de6e0602df8cff60fd70efb148b35384f912486c88aeb7a6a91bd1ac39f45c25` and `abc58d5127d7cdf313beb9ec8ee839860a9c6bfbc48c8b8eb6a3f7d8bb63de6f`. Two 330 × 720 MP4s reached ready: 249,146 B over 9,601 ms (SHA-256 `13d54649b32470039165b110802e6afabb28ed7c11e500e738090604b68f2eef`) and 239,786 B over 8,998 ms (`d48bba204a3c84c5aab7cabe33a8ca6cc55aa7257b7b6373a4a27a87e8c7f996`). These native preview assertions establish preparation, not playback-clock advancement. Web, Android and iOS ran sequentially; no physical devices or performance checks were used.
 
 ## npm 0.1.2 source update
+
+The following results used local archives before publication; the registry checks above are separate.
 
 React Native core/replay now select the canonical browser implementation through the same imports on web. JavaScript appId is optional and inferred from native app identity or browser origin. Native identity is read once before replay attaches; browser identity excludes paths, queries and fragments. Missing identity uses `unknown`. Explicit overrides remain supported.
 
@@ -30,7 +63,7 @@ Prepared local archives, not registry publications:
 | `@feedbackrelay/react-native` | 44,476 B | 35 | `d8a304f8a5949169861d1274c0001d582c75c2d521278d484c2daf9e56b56182` |
 | `@feedbackrelay/react-native-replay` | 46,094 B | 28 | `15e9c7914be5205828e06a40de2d3e8e6a62cf067d7cf35c130dff0b7da00bd5` |
 
-The browser adapter files are 224 B for core and 995 B for replay before bundling (144 B / 422 B gzip). They delegate to one shared web dependency; no codec, permission or third-party library was added. The explicit native entry excludes browser code. Web production modules total 23,332 B for core/shared code, plus the existing lazy renderer at 203,663 B; optional replay is 16,339 B. These source/module/archive sizes are not final application-size measurements. Consumer lockfiles contain the matching prepared archive integrity values; use local setup until `0.1.2` is published.
+The browser adapter files are 224 B for core and 995 B for replay before bundling (144 B / 422 B gzip). They delegate to one shared web dependency; no codec, permission or third-party library was added. The explicit native entry excludes browser code. Web production modules total 23,332 B for core/shared code, plus the existing lazy renderer at 203,663 B; optional replay is 16,339 B. These source/module/archive sizes are not final application-size measurements. This table describes pre-release local archives; consumer lockfiles now use the published archive integrity values recorded above.
 
 ## Flutter 0.1.0 publication
 

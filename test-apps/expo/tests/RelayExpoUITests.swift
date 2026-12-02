@@ -25,6 +25,16 @@ final class RelayExpoUITests: XCTestCase {
         let condition = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS %@", text), object: status)
         XCTAssertEqual(XCTWaiter.wait(for: [condition], timeout: timeout), .completed, status.label)
     }
+    private func enableReplay() {
+        let toggle = app.switches["test.replay"]
+        if toggle.value as? String != "1" { tap(toggle) }
+        let enabled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "1"), object: toggle)
+        XCTAssertEqual(XCTWaiter.wait(for: [enabled], timeout: 5), .completed, toggle.debugDescription)
+        tap(app.buttons["Apply connection"])
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: app.buttons["test.previewReplay"])
+        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 10), .completed, status.label)
+        wait("Ready")
+    }
     private func relay(_ id: String) { tap(app.buttons[id]) }
     private func accepted(_ submissionId: String? = nil) throws -> [String: Any] {
         wait("Accepted:")
@@ -122,7 +132,7 @@ final class RelayExpoUITests: XCTestCase {
         tap(app.buttons["test.destroy"]); wait("Destroyed.")
     }
     func testReplayOptInClearAndDestroyKeepEventDeliveryUsable() throws {
-        tap(app.switches["test.replay"]); tap(app.buttons["Apply connection"]); wait("Ready")
+        enableReplay()
         Thread.sleep(forTimeInterval: 2.1)
         tap(app.buttons["test.previewReplay"]); waitForPreview()
         tap(app.buttons["test.send"]); let first = try accepted(); XCTAssertNil(first["screenshot"])
@@ -154,7 +164,7 @@ final class RelayExpoUITests: XCTestCase {
     private func waitForPreview() {
         let condition = XCTNSPredicateExpectation(predicate: NSPredicate(format:
             "label CONTAINS %@ OR label CONTAINS %@", "local only", "Video unavailable:"), object: app.staticTexts["test.previewStatus"])
-        XCTAssertEqual(XCTWaiter.wait(for: [condition], timeout: 30), .completed)
+        XCTAssertEqual(XCTWaiter.wait(for: [condition], timeout: 30), .completed, app.staticTexts["test.previewStatus"].label)
     }
     private func replayState(_ id: String, waitForRecord: Bool = true) throws -> [String: Any]? {
         let deadline = Date().addingTimeInterval(15)

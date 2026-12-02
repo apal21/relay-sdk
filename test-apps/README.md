@@ -4,7 +4,7 @@ These small apps exercise the SDKs against a separate local endpoint. Their scre
 
 Use **web** or **Expo** for the JavaScript SDKs. The **native iOS** app uses the public Swift Package Manager release `0.1.1` from GitHub; **native Android** uses Maven Central release `0.1.1`. See the [distribution guide](../sdk/DISTRIBUTION.md) for release status.
 
-This checkout targets unpublished npm `0.1.2`; web/Expo require `npm run setup:local` before running. React Native Web uses the same core/replay imports as native, without a host web adapter or separate web SDK dependency. The recorded npm release results remain for `0.1.1`.
+The web/Expo apps target npm release `0.1.2`. React Native Web uses the same core/replay imports as native, without a host web adapter or separate web SDK dependency. Installation uses npm; local-source setup is optional.
 
 The **Flutter** app uses the published `feedbackrelay` and `feedbackrelay_replay` packages at `0.1.0`. All seven integration groups passed with hosted packages on Android emulator, iOS Simulator and Chrome; see its [guide](flutter/README.md).
 
@@ -57,9 +57,9 @@ export ANDROID_HOME="$HOME/Library/Android/sdk"
 
 Use your actual SDK path. Select `adb -s SERIAL` if several targets are connected. Simulators and desktop browsers reach the localhost address directly; physical phones need separate networking/signing setup.
 
-The web/Expo manifests target `0.1.2`, which is not on npm yet. Use their local setup command rather than `npm ci` or registry setup for this checkout. Native iOS resolves the public GitHub Swift package at exactly `0.1.1`; its committed lockfile pins the release commit. Native Android resolves the core/replay Maven Central artifacts at `0.1.1`.
+Run `npm ci` in `test-apps/web` or `test-apps/expo` to install the locked dependencies. `npm run setup` downloads the SDK versions selected in that app's manifest from npm. Neither command rebuilds local SDK edits. Native iOS resolves the public GitHub Swift package at exactly `0.1.1`; its committed lockfile pins the release commit. Native Android resolves the core/replay Maven Central artifacts at `0.1.1`.
 
-Stop the app server and run `npm run setup:local` in `test-apps/web` or `test-apps/expo`. It builds and installs local SDK archives without publishing or changing manifest/lockfile versions. Restart the app server afterward; rebuild Expo if native code changed. Native Android contributors can select SDK source with `-PrelaySdkSource=local`; see its guide.
+Contributors testing local SDK edits can stop the app server and run `npm run setup:local`. It builds and installs local archives without publishing or changing manifest/lockfile versions. Restart the app server afterward; rebuild Expo if native code changed. Run `npm ci` or `npm run setup` to restore installed npm packages. Native Android contributors can select SDK source with `-PrelaySdkSource=local`; see its guide.
 
 Local `sdk/ios` edits do not affect the pinned native iOS app. Use the SDK's own contributor example for source changes, following the [iOS contributor guide](../sdk/ios/README.md#contributor-development).
 
@@ -67,7 +67,7 @@ Local `sdk/ios` edits do not affect the pinned native iOS app. Use the SDK's own
 
 Every SDK uses one `send` method. It detects JSON, errors/circular objects and multipart data automatically. Valid JSON stays exact; files stay binary and oversized JSON fails.
 
-In the `0.1.2` web/React Native source, only `teamId`, `relayId` and `publishableKey` are required. Optional `appId` overrides the default iOS bundle ID, Android package name or browser origin.
+In web/React Native `0.1.2`, only `teamId`, `relayId` and `publishableKey` are required. Optional `appId` overrides the default iOS bundle ID, Android package name or browser origin.
 
 Follow the [complete checklist](TESTING.md) for ordinary JSON, errors/circular objects, capture restrictions, context, local capture controls, retry, cancellation, independent clients, replay and cleanup. Some extra controls exist only on web/Expo; the checklist distinguishes them from native basic checks.
 
@@ -93,7 +93,7 @@ For optional service debugging, open [accepted submissions and request history](
 | --- | --- |
 | Delivery failed / connection refused | Start the fixture on port 8787; confirm its health page and app URL. On Android repeat port forwarding after emulator restart. The local preview is not a receipt. |
 | Invalid configuration | Check URL, team, relay, key and local options. There is no settings endpoint. |
-| Old SDK behavior | Rerun setup:local for web/Expo source changes; rebuild native hosts when needed. Native iOS uses its pinned Swift release. |
+| Old SDK behavior | Check the installed npm version. For local edits, rerun setup:local and rebuild native hosts when needed. Native iOS uses its pinned Swift release. |
 | No image | Check client/per-send restrictions, protected windows and replay omission reasons. Capture is best effort. |
 | Waiting send | `wait` delays acceptance for 30 seconds; cancel promptly to test cancellation. |
 | Expo module unavailable | Use a native build, not Expo Go. |
@@ -101,25 +101,19 @@ For optional service debugging, open [accepted submissions and request history](
 
 ## Verification
 
-The unreleased npm `0.1.2` source passed consumer builds and twelve browser groups each in Chromium/WebKit. Native runtime checks remain deferred; see the [current source record](../sdk/VALIDATION.md#npm-012-source-update). The following npm checks used published `0.1.1`, including its former Expo host web adapter.
-
-All three npm `0.1.1` packages are published, and their registry integrity values match the clean release archives. Expo installed all three with `npm ci`; every installed package file matched the release archive, without source links. Checks ran one target at a time.
-
-Native iOS also passed a fresh GitHub-package installation and all sixteen UI tests in one clean Simulator run. Its lockfile pins the released `0.1.1` commit; local and accepted payloads assert the SDK identity/version.
+The following web/Expo checks used registry-installed npm `0.1.2`, one target at a time. These are separate from the earlier local-archive checks.
 
 | Consumer | Verified result |
 | --- | --- |
-| Browser app | TypeScript/Vite production build passed |
+| Browser app (`0.1.2`) | TypeScript/Vite build passed. Plain HTML worked with JavaScript disabled for Unicode text and binary multipart files; enhanced FormData preserved repeated fields and showed local JSON/PNG |
+| Expo host (`0.1.2`) | Five player-lifecycle scenarios passed |
+| Expo Web (`0.1.2`) | Production export and twelve scenario groups each in Chromium/WebKit passed through the shared React Native imports. WebKit decoded/played a local MP4 offline with no Relay requests |
+| Expo Android (`0.1.2`) | All seven UI groups passed in one completed Pixel 10/Android 17/API 37 emulator run. SDK version/inferred identity, PNG, exact file bytes, two ready MP4s and deliberate connection-fault recovery were verified |
+| Expo iOS (`0.1.2`) | All eleven cases passed: nine in the initial run and the remaining two in a focused rerun on iPhone 18 Pro Simulator/iOS 27. Native preview preparation and a ready MP4 upload were verified; this was not one clean eleven-case run |
 | Native iOS (Swift Package Manager) | Fresh package resolution and app/test build passed. All sixteen UI cases passed on iPhone 17 Pro Simulator, iOS 26.5, including offline PNG/video playback, multipart files, retry and cancellation. A completed MP4 upload was verified |
 | Native Android (Maven Central) | Debug/Release builds, Debug lint and dependency checks passed. All seven UI groups passed in one completed Pixel 10/Android 17/API 37 emulator run, including offline MP4 playback and a ready uploaded replay. An independent core-only Release consumer also compiled |
-| Expo host | TypeScript and five player lifecycle scenarios passed |
-| Expo Web | Production export and eleven scenario groups each in Chromium/WebKit passed; accepted submissions reported SDK version `0.1.1` |
-| Expo Android | App/test APK builds and all seven UI groups passed in one clean emulator run. Submitted SDK version `0.1.1` and two ready MP4 uploads were verified, including deliberate connection faults and binary hashes |
-| Expo iOS | App build and all eleven scenarios passed on iPhone 17 Pro Simulator, iOS 26.5: nine in the full run and two in a focused rerun. Submitted SDK version `0.1.1` and a ready MP4 were verified |
 | Flutter (pub.dev `0.1.0`) | Hosted package resolution and all seven integration groups passed on Pixel 10/Android 17/API 37, iPhone 17 Pro Simulator/iOS 26.5 and Chrome 158, one target at a time. Actual PNG/files, offline MP4 playback and ready replay uploads were verified |
 
-The initial Expo iOS run had two simulator app-launch timeouts before SDK assertions. Restarting the simulator service allowed both focused cases to pass; this was not one clean eleven-case run. Details are in the verification record below.
+Native Swift/Kotlin results use `0.1.1`; Flutter uses `0.1.0`. No physical phones were tested. These checks do not establish performance or every device/lifecycle combination. Firefox could not launch on this host; no Firefox pass is claimed. The npm `0.1.2` Expo native replay checks verified local preview creation and accepted uploads, not playback-clock advancement.
 
-No physical phones were tested. These checks do not establish performance or every device/lifecycle combination. Firefox was not rerun after its earlier host launch failure.
-
-Release `0.1.1` fixes the Android closed-stream upload failure found in `0.1.0`. The [verification record](../sdk/VALIDATION.md) preserves the earlier release/local-patch results, exact media sizes/hashes and remaining coverage limits.
+The [verification record](../sdk/VALIDATION.md) preserves the earlier `0.1.1` release and `0.1.2` source results, exact media evidence and remaining coverage limits.

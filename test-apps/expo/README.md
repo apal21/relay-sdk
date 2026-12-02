@@ -1,6 +1,6 @@
 # Expo Relay test app
 
-One app tests the React Native SDK on Android, iOS and Expo Web. The `0.1.2` source uses the same core/replay imports on every platform, without a host web adapter. The host owns all form/status controls. No production backend, AWS account, EAS service or Expo account is needed. Expo Go is unsupported for native targets because Relay includes native code. Use synthetic data only.
+One app tests the React Native SDK on Android, iOS and Expo Web. Version `0.1.2` uses the same core/replay imports on every platform, without a host web adapter. The host owns all form/status controls. No production backend, AWS account, EAS service or Expo account is needed. Expo Go is unsupported for native targets because Relay includes native code. Use synthetic data only.
 
 ## 1. Prepare
 
@@ -16,12 +16,12 @@ For delivery tests, start the [local endpoint](../server/README.md) in a separat
 
 ```sh
 cd "/path/to/relay-sdk/test-apps/expo"
-npm run setup:local
+npm ci
 ```
 
-This checkout targets unpublished `0.1.2`. Local setup prepares/installs SDK archives and the app dependencies. Until that version is released, use it rather than `npm ci` or registry setup for this checkout.
+The app targets npm `0.1.2`. `npm ci` installs its locked dependencies; `npm run setup` downloads the SDK versions selected in its manifest. Neither includes local SDK edits.
 
-For your own app, the registry installation command is `npm install @feedbackrelay/react-native @feedbackrelay/react-native-replay`; it installs the current published release, not unreleased changes. The `0.1.2` integration needs no separate `@feedbackrelay/web` dependency or standalone Swift/Kotlin installation. Only `teamId`, `relayId` and `publishableKey` are required. Optional `appId` overrides the inferred iOS bundle ID, Android package name or browser origin.
+For your own app, use `npm install @feedbackrelay/react-native @feedbackrelay/react-native-replay`. The `0.1.2` integration needs no separate `@feedbackrelay/web` dependency or standalone Swift/Kotlin installation. Only `teamId`, `relayId` and `publishableKey` are required. Optional `appId` overrides the inferred iOS bundle ID, Android package name or browser origin.
 
 ## 3. Android
 
@@ -81,7 +81,7 @@ For optional remote debugging, open [accepted records](http://127.0.0.1:8787/_te
 
 ## 7. Pick up SDK changes
 
-Stop Metro and rerun `npm run setup:local` after SDK edits. It installs local archives without changing manifest/lockfile versions. Restart Metro afterward and rebuild the native app if native code changed. Generated `ios/`/`android/` folders are ignored. Keep repeatable host settings in `app.config.js`. If native configuration changes, regenerate with:
+Normal installation uses npm packages and does not include local SDK edits. Contributors can stop Metro and run `npm run setup:local` after SDK edits. It installs local archives without changing manifest/lockfile versions. Restart Metro afterward and rebuild the native app if native code changed. Run `npm ci` or `npm run setup` to restore installed npm packages. Generated `ios/`/`android/` folders are ignored. Keep repeatable host settings in `app.config.js`. If native configuration changes, regenerate with:
 
 ```sh
 npm run prebuild
@@ -89,21 +89,13 @@ npm run prebuild
 
 This disposable test host's script uses `--clean --no-install`, recreating its ignored native folders. Do not use clean prebuild indiscriminately in a real app with hand-edited native projects. Then repeat the appropriate native run command. Do not edit node_modules or generated native files as a permanent fix. JavaScript-only SDK edits still require setup:local and a Metro restart.
 
-For source `0.1.2`, strict TypeScript, the five player-lifecycle scenarios, iOS Simulator app build/install, Android arm64 Debug build and Metro Web export passed. Chromium and WebKit each passed twelve browser scenario groups through the same RN package imports, including inferred/overridden app identity and binary files. WebKit attached a valid MP4; Chromium reported unsupported encoding. Firefox could not launch on this host. Native runtime checks remain deferred; iOS app launching stalled after installation. These are local-archive checks, not npm publication or physical-device results.
+With registry-installed npm `0.1.2`, the five player-lifecycle scenarios, Web export and twelve browser scenario groups each in Chromium/WebKit passed. WebKit also decoded/played a local MP4 offline without Relay requests. Android passed all seven groups in one completed Pixel 10/Android 17/API 37 emulator run, checking inferred identity, PNG, exact file hashes, two ready MP4 uploads and recovery from three intentional connection drops. The Android harness checked preview creation, not playback-clock advancement.
 
-The following results are historical npm `0.1.1` checks, including the former host web adapter.
-
-Release `0.1.1` includes the Android URI-upload fix. All three packages were installed from npm with `npm ci`, and their files matched the release archives without source links. Host TypeScript and five player lifecycle scenarios passed. Expo Web export and eleven scenario groups each in Chromium/WebKit passed, checking submitted SDK version `0.1.1`.
-
-Android app/test APK builds and all seven UI groups passed in one clean emulator run with npm `0.1.1`. The runner checked the submitted version and two ready MP4 uploads, including deliberate connection faults, exact binary hashes, recorder destruction/opt-out and cancellation.
-
-iOS app build and all eleven scenarios passed on the same iPhone 17 Pro Simulator, iOS 26.5: nine in the full run, then two in a focused rerun after restarting the simulator service. The initial failures were app-launch timeouts before SDK assertions, so this was not one clean eleven-case run. Accepted submissions reported SDK version `0.1.1`, and an actual MP4 reached ready.
-
-No physical phones were tested. Firefox was not rerun after its earlier host launch failure. The [verification record](../../sdk/VALIDATION.md) preserves earlier `0.1.0`/local-patch results and exact media evidence; those are separate from this npm `0.1.1` run.
+On iPhone 18 Pro Simulator/iOS 27, all eleven `0.1.2` cases passed: nine in the initial run and the remaining two in a focused rerun. The initial failures were a Simulator app-launch timeout and a test leaving replay off; both passed on rerun. Native preview preparation and a ready MP4 upload were verified, without a playback-clock assertion. This was not one clean eleven-case run. No physical phones were tested, and Firefox could not launch on this host. Earlier `0.1.1` registry runs and prepublication `0.1.2` source checks remain separate in the [verification record](../../sdk/VALIDATION.md).
 
 ## 8. Repeat automated checks
 
-Use registry-installed packages for release checks, or `setup:local` for the unreleased source, and record which was used. Build the target first, then run its UI/browser checks without another runtime running.
+Use registry-installed packages for release checks, or `setup:local` for local SDK changes, and record which was used. Build the target first, then run its UI/browser checks without another runtime running.
 
 For the test app's player lifecycle regressions, install the development tools in `sdk/web` with `npm ci` first, then run from this Expo folder:
 
@@ -147,7 +139,7 @@ npm run test:web
 
 The browser suite serves `dist/` itself on port 8081 and uses the web SDK's installed Playwright tools/browser runtimes. Install those browsers through the web SDK's development commands first. It attempts Chromium, Firefox and WebKit serially by default; select engines with `npm run test:web -- chromium webkit`. An engine that cannot launch is reported as UNAVAILABLE and returns a nonzero result, not a pass. Expo's React page needs JavaScript; this suite tests its normal HTML action and SDK enhancement after rendering, not initial JavaScript-disabled rendering.
 
-The recorded `0.1.1` Chromium/WebKit runs covered HTML action, enhanced FormData/PNG, JSON, errors/cycles, multipart file bytes, URI-shaped JSON, capture restrictions, validation, retry/upload failure, replay lifecycle and cancellation/destruction, including two-relay sends without media after recorder destruction. Replay cases permit an omission when encoding is unavailable. Firefox was not rerun after earlier attempts timed out at 20 seconds with host renderer/framebuffer errors before SDK assertions ran.
+The `0.1.2` Chromium/WebKit runs covered inferred/overridden identity, HTML action, enhanced FormData/PNG, JSON, errors/cycles, multipart file bytes, URI-shaped JSON, capture restrictions, validation, retry/upload failure, replay lifecycle and cancellation/destruction, including two-relay sends without media after recorder destruction. Replay cases permit an omission when encoding is unavailable; the separate WebKit playback check required a real MP4. Firefox could not launch because of host renderer/framebuffer errors before SDK assertions ran.
 
 See the [consumer results](../README.md#verification) and [SDK record](../../sdk/VALIDATION.md) for executed checks and browser limitations.
 
@@ -156,11 +148,11 @@ See the [consumer results](../README.md#verification) and [SDK record](../../sdk
 | Problem | Action |
 | --- | --- |
 | Native module missing | Use an installed development/production native build, not Expo Go; setup and rebuild. |
-| Built-in web support missing | Rerun setup:local, then restart Metro. The new integration needs only the React Native core/replay packages. |
+| Built-in web support missing | Check that npm `0.1.2` is installed, then restart Metro. The integration needs only the React Native core/replay packages. |
 | Metro busy/bundle unavailable | Keep one instance/port for this project, or use no-bundler. |
 | Player reports a released shared object | After updating the test app's JavaScript, stop Metro, restart it with npm run start, then reopen the app. The host's player lifecycle fix needs no SDK patch. |
 | Delivery failed / local endpoint unreachable | Start the fixture on 8787 and check its health page/app URL; Android also needs adb reverse. The separate port-8000 backend uses a different contract. Local collection is not acceptance. |
 | Android URI upload reports StreamClosed | Check the installed version. npm `0.1.0` lacks the fix included in `0.1.1`. Event acceptance does not confirm replay completion. |
 | Emulator hangs during startup | Update Android Emulator and Platform-Tools in Android Studio's SDK Manager. The verified run used Emulator 37.3.10, Platform-Tools 37.0.3 and one API 37 emulator with software graphics. |
 | Slow/blank emulator | Stop other runtimes, use enough guest RAM and automatic graphics. |
-| Old behavior | Rerun setup:local after SDK edits, restart Metro and rebuild for native changes. |
+| Old behavior | Check the installed npm version. For local SDK edits, rerun setup:local, restart Metro and rebuild for native changes. |

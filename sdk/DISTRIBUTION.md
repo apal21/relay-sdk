@@ -1,6 +1,6 @@
 # Distributing Relay SDKs
 
-This guide is for maintainers. Web and React Native use npm, native iOS uses Swift Package Manager, and native Android uses Maven Central. Those releases are available at `0.1.1`. This checkout prepares npm `0.1.2`, which is not published; native releases stay at `0.1.1`. Flutter core/replay `0.1.0` are published on pub.dev. Package preparation builds files locally; it does not publish them.
+This guide is for maintainers. Web and React Native are published on npm at `0.1.2`. Native iOS uses Swift Package Manager `0.1.1`, and native Android uses Maven Central `0.1.1`. Flutter core/replay `0.1.0` are published on pub.dev. Package preparation builds files locally; it does not publish them.
 
 Keep `relay-sdk` as the source of truth. Edit Swift/Kotlin there, including the sources staged into the React Native packages. Publishing tools add no SDK runtime dependencies.
 
@@ -8,16 +8,16 @@ Keep `relay-sdk` as the source of truth. Edit Swift/Kotlin there, including the 
 
 | Platform | Distribution | Name | Status |
 | --- | --- | --- | --- |
-| Web | npm | `@feedbackrelay/web` | Published `0.1.1`; source `0.1.2` |
-| React Native | npm | `@feedbackrelay/react-native` | Published `0.1.1`; source `0.1.2` |
-| React Native replay | npm | `@feedbackrelay/react-native-replay` | Published `0.1.1`; source `0.1.2` |
+| Web | npm | `@feedbackrelay/web` | Published `0.1.2` |
+| React Native | npm | `@feedbackrelay/react-native` | Published `0.1.2` |
+| React Native replay | npm | `@feedbackrelay/react-native-replay` | Published `0.1.2` |
 | Native Android | Maven Central | `app.feedbackrelay:relay-sdk` | Published `0.1.1` |
 | Native Android replay | Maven Central | `app.feedbackrelay:relay-replay` | Published `0.1.1` |
 | Native iOS | Swift Package Manager | `RelaySDK` and `RelayReplay` from `apal21/relay-sdk-swift` | Published `0.1.1` |
 | Flutter | pub.dev | [`feedbackrelay`](https://pub.dev/packages/feedbackrelay) | Published `0.1.0` |
 | Flutter replay | pub.dev | [`feedbackrelay_replay`](https://pub.dev/packages/feedbackrelay_replay) | Published `0.1.0` |
 
-All three npm packages are published at `0.1.1`, including the Android upload connection handling change. The existing `0.1.0` releases remain unchanged. Published versions are immutable: fixes use a new version. Keep package versions and the SDK-reported version aligned.
+The npm `0.1.2` release comes from source commit `f100483`, tagged `v0.1.2`, and adds automatic browser support and app identity. Public tarball integrity values match the clean release archives. Earlier releases remain unchanged. Published versions are immutable: fixes use a new version. Keep package versions and the SDK-reported version aligned.
 
 React Native needs only its core and optional replay npm packages. Native hosts install pods/rebuild; browser hosts use the same imports without a separate web SDK dependency or host adapter. Native sources, resources and Codegen configuration are included; do not also install the standalone native SDKs.
 
@@ -145,7 +145,7 @@ Review the ZIP before uploading. Both artifact paths must use `app/feedbackrelay
 
 Commit the reviewed source and publishing files, then push its npm version tag, such as `v0.1.2`. The three npm versions must match the tag; Swift and Android keep their own declared versions. Flutter packages have separate versions and preparation steps. Tags and ordinary pushes do not publish automatically.
 
-After the intended commit is pushed and `git status --short` shows no pending changes, create the new source tag. The example below is for npm `0.1.2`; create it only after reviewing that release commit, and never move an existing tag:
+After the intended commit is pushed and `git status --short` shows no pending changes, create its new source tag. The example below uses `v0.1.2`, which already exists; replace it with the next reviewed release version, and never move an existing tag:
 
 ```sh
 git tag v0.1.2
@@ -169,7 +169,7 @@ Publish from these reviewed files. Signed Android Central bundles still require 
 
 ## 4. Publish npm packages
 
-Only run these commands when you have scope access, the intended release is reviewed, and its version is not already published. `npm publish` uploads immediately. Update all three npm versions together and use matching archive filenames below; this example prepares `0.1.2`. Native versions change only when preparing their own releases.
+Only run these commands when you have scope access, the intended release is reviewed, and its version is not already published. `npm publish` uploads immediately. Update all three npm versions together and use matching archive filenames. The example shows `0.1.2`; use the next version for a later release. Native versions change only when preparing their own releases.
 
 Use the exact prepared archives. Set `relayReleaseDir` to their parent folder if you downloaded them from the workflow rather than preparing locally:
 
@@ -231,10 +231,10 @@ The manual browser upload uses your signed-in Portal session; it needs no API to
 
 ## Browser CDN use
 
-[jsDelivr](https://www.jsdelivr.com/documentation) can serve the web package's existing ES modules directly from npm. The currently published `0.1.1` module URL is:
+[jsDelivr](https://www.jsdelivr.com/documentation) can serve the web package's existing ES modules directly from npm. For npm release `0.1.2`, the module URL is:
 
 ```text
-https://cdn.jsdelivr.net/npm/@feedbackrelay/web@0.1.1/dist/index.js
+https://cdn.jsdelivr.net/npm/@feedbackrelay/web@0.1.2/dist/index.js
 ```
 
-Use it from a module script and pin the full version. Version `0.1.2` cannot be served from npm/CDNs until it is published. Relative chunks remain in the same npm package. No extra global script bundle or hosting service is needed. Plain HTML form actions remain independent and require no JavaScript.
+Use it from a module script and pin the full version. Relative chunks remain in the same npm package. No extra global script bundle or hosting service is needed. Plain HTML form actions remain independent and require no JavaScript.
