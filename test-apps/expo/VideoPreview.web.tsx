@@ -1,5 +1,5 @@
 import React, { useEffect, useRef } from 'react';
-import type { LocalReplayPreview } from './relay';
+import type { LocalReplayPreview } from './local-media';
 
 export default function VideoPreview({ clip }: { clip: LocalReplayPreview }) {
   const video = useRef<HTMLVideoElement>(null);

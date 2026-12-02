@@ -5,6 +5,7 @@ import { utf8ByteSize } from './payload';
 import type { RelayClient, RelayConfiguration, RelayContext, RelayErrorCode, RelayReceipt, RelayReplayAttachment, RelayReplayLease, RelaySendOptions, UploadLimits } from './types';
 
 export interface NativeBridge {
+  getAppId(): string;
   createId(): string;
   collect(optionsJson: string): Promise<string>;
   inspectFiles(optionsJson: string): Promise<string>;
@@ -19,12 +20,17 @@ function nonempty(value: unknown, name: string): string {
   if ((name === 'teamId' || name === 'relayId') && (trimmed === '.' || trimmed === '..')) throw new TypeError(`${name} cannot be a URL dot segment.`);
   return trimmed;
 }
+function nativeAppId(native: NativeBridge): string {
+  try { return nonempty(native.getAppId(), 'appId'); }
+  catch { return 'unknown'; }
+}
 
 /** Native only collects diagnostics and private PNG files; JavaScript owns delivery. */
 export function createClient(native: NativeBridge | null, configuration: RelayConfiguration): RelayClient {
   if (!native) throw new TypeError('RelaySDK native module is unavailable. Rebuild the native app; Expo Go is unsupported.');
   if (!configuration || typeof configuration !== 'object') throw new TypeError('Relay configuration is required.');
-  const appId = nonempty(configuration.appId, 'appId');
+  const suppliedAppId = configuration.appId;
+  const appId = suppliedAppId === undefined ? nativeAppId(native) : nonempty(suppliedAppId, 'appId');
   const teamId = nonempty(configuration.teamId, 'teamId');
   const relayId = nonempty(configuration.relayId, 'relayId');
   const key = nonempty(configuration.publishableKey, 'publishableKey');
@@ -62,6 +68,7 @@ export function createClient(native: NativeBridge | null, configuration: RelayCo
   };
 
   async function performSend(input: unknown, options: RelaySendOptions = {}): Promise<RelayReceipt> {
+    const defaultContext = context;
     const invokedAt = new Date().toISOString();
     let submissionId: string;
     try { submissionId = native!.createId(); }
@@ -73,7 +80,6 @@ export function createClient(native: NativeBridge | null, configuration: RelayCo
     }
     const fail = (code: RelayErrorCode, message: string): never => { throw new RelaySendError(code, submissionId, message); };
     let signal: AbortSignal | undefined;
-    let localContext: RelayContext;
     let screenshot: boolean;
     let onCollected: RelaySendOptions['onCollected'];
     let isRetry = false;
@@ -98,9 +104,7 @@ export function createClient(native: NativeBridge | null, configuration: RelayCo
       if (typeof screenshot !== 'boolean') throw new TypeError();
       onCollected = options.onCollected;
       if (onCollected !== undefined && typeof onCollected !== 'function') throw new TypeError();
-      const suppliedContext = options.context;
-      localContext = cloneContext(suppliedContext === undefined ? context : suppliedContext);
-    } catch { return fail('invalid-options', 'Check submissionId, signal, context, screenshot and onCollected options.'); }
+    } catch { return fail('invalid-options', 'Check submissionId, signal, screenshot and onCollected options.'); }
     if (destroyed) return fail('destroyed', 'Relay client has been destroyed.');
     if (wasAborted) return fail('cancelled', 'Relay submission was cancelled.');
     if (active.size >= 4) return fail('busy', 'Four Relay submissions are already in progress. Try again after one finishes.');
@@ -123,6 +127,12 @@ export function createClient(native: NativeBridge | null, configuration: RelayCo
       } catch { return fail('invalid-options', 'signal must support abort listeners.'); }
       check();
       try { replayLease = replayAttachment?.freeze(submissionId, isRetry, screenshotsAllowed && screenshot); } catch { /* Replay is best effort. */ }
+      let localContext: RelayContext;
+      try {
+        const suppliedContext = options.context;
+        localContext = cloneContext(suppliedContext === undefined ? defaultContext : suppliedContext);
+      } catch (error) { return fail('invalid-data', error instanceof TypeError ? error.message : 'Could not prepare Relay context.'); }
+      check();
       let prepared: PreparedData;
       try { prepared = prepareData(input); }
       catch (error) { return fail('invalid-data', error instanceof TypeError ? error.message : 'Could not prepare Relay data.'); }
@@ -170,7 +180,7 @@ export function createClient(native: NativeBridge | null, configuration: RelayCo
       check();
       const envelope: Envelope = {
         schemaVersion: 2, submissionId, invokedAt, kind: prepared.kind, ...(prepared.parts ? {} : { data: prepared.data! }),
-        app: snapshot.app, sdk: { name: 'relay-react-native', version: '0.1.1', platform: 'react-native' },
+        app: snapshot.app, sdk: { name: 'relay-react-native', version: '0.1.2', platform: 'react-native' },
         device: snapshot.device, context: localContext,
       };
       if (utf8ByteSize(JSON.stringify(envelope)) > 128 * 1024) return fail('invalid-data', 'Combined Relay data, context and diagnostics exceed 128 KiB.');

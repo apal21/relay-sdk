@@ -1,6 +1,6 @@
 {
   "name": "@feedbackrelay/web",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Small, data-only submissions and diagnostics for browser apps",
   "type": "module",
   "sideEffects": false,
@@ -53,7 +53,9 @@
     "directory": "sdk/web"
   },
   "homepage": "https://github.com/apal21/relay-sdk/tree/main/sdk/web#readme",
-  "bugs": { "url": "https://github.com/apal21/relay-sdk/issues" },
+  "bugs": {
+    "url": "https://github.com/apal21/relay-sdk/issues"
+  },
   "publishConfig": {
     "access": "public",
     "registry": "https://registry.npmjs.org/"

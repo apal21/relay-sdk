@@ -1,8 +1,9 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { lstatSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { checkRelease, createOutputDirectory, platforms, repositoryRoot } from './release-config.mjs';
+import { checkNpmConsumers } from './check-npm-consumers.mjs';
 
 const args = process.argv.slice(2);
 if (args.length === 1 && args[0] === '--help') {
@@ -10,7 +11,7 @@ if (args.length === 1 && args[0] === '--help') {
 } else {
   try {
     if (args.length !== 1) throw new Error('Provide exactly one output directory. Use --help for usage.');
-    const { version, packages } = checkRelease();
+    const { version, packages, nativeVersions } = checkRelease();
     const output = createOutputDirectory(args[0]);
     const npm = (command, cwd, capture = false) => execFileSync('npm', command, {
       cwd, stdio: capture ? ['ignore', 'pipe', 'inherit'] : 'inherit', encoding: 'utf8',
@@ -19,6 +20,16 @@ if (args.length === 1 && args[0] === '--help') {
     for (const [index, platform] of platforms.entries()) {
       const cwd = join(repositoryRoot, 'sdk', platform);
       npm(['ci', '--no-audit', '--no-fund'], cwd);
+      if (artifacts.length) {
+        npm(['install', '--no-save', '--no-package-lock', '--ignore-scripts', '--no-audit', '--no-fund',
+          ...artifacts.map(artifact => join(output, artifact.filename))], cwd);
+        for (const artifact of artifacts) {
+          const installed = join(cwd, 'node_modules', artifact.name);
+          if (lstatSync(installed).isSymbolicLink() || JSON.parse(readFileSync(join(installed, 'package.json'))).version !== version) {
+            throw new Error(`Install the prepared archive for ${artifact.name} before building ${platform}.`);
+          }
+        }
+      }
       npm(['run', 'test', ...(platform === 'web' ? ['--', '--maxWorkers=2'] : [])], cwd);
       if (platform === 'web') {
         npm(['run', 'test:package'], cwd);
@@ -47,12 +58,21 @@ if (args.length === 1 && args[0] === '--help') {
       } else if (!paths.some(path => path.endsWith('PrivacyInfo.xcprivacy')) || !paths.includes('native/android/AndroidManifest.xml')) {
         throw new Error('Native archive is missing privacy or Android resources.');
       }
+      if (platform !== 'web') {
+        if (!paths.includes('lib/browser.mjs') || !paths.includes('lib/browser.d.mts') || !unpack('lib/browser.mjs').includes(Buffer.from('@feedbackrelay/web'))) {
+          throw new Error(`${manifest.name} is missing its canonical browser entry.`);
+        }
+        if (paths.filter(path => /^lib\/.*\.js$/.test(path)).some(path => unpack(path).includes(Buffer.from('@feedbackrelay/web')))) {
+          throw new Error(`${manifest.name} imports browser code from its native JavaScript graph.`);
+        }
+      }
       artifacts.push({ name: manifest.name, filename, sha256: createHash('sha256').update(readFileSync(tarball)).digest('hex') });
     }
+    checkNpmConsumers(artifacts.map(artifact => join(output, artifact.filename)));
     const git = args => execFileSync('git', args, { cwd: repositoryRoot, encoding: 'utf8' }).trim();
     const commit = git(['rev-parse', 'HEAD']);
     const dirty = git(['status', '--porcelain']) !== '';
-    writeFileSync(join(output, 'release.json'), JSON.stringify({ version, commit, dirty, packages: artifacts }, null, 2) + '\n');
+    writeFileSync(join(output, 'release.json'), JSON.stringify({ version, nativeVersions, commit, dirty, packages: artifacts }, null, 2) + '\n');
     writeFileSync(join(output, 'SHA256SUMS'), artifacts.map(artifact => `${artifact.sha256}  ${artifact.filename}\n`).join(''));
     process.stdout.write(`Prepared ${artifacts.length} packages for ${version} in ${output}.${dirty ? ' Working-tree changes are included; use a clean version tag for publication.' : ''}\n`);
   } catch (error) {

@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { createRelayClient, type RelayClient } from '@feedbackrelay/web';
+import { createRelayClient, type RelayClient } from '@feedbackrelay/react-native';
 import RelayDemo from './RelayDemo';
 
 // This real browser form is app-owned. Its action submits without the SDK.
@@ -9,7 +9,7 @@ export default function App() {
   const [enhanced, setEnhanced] = useState(false);
   const [status, setStatus] = useState('Plain HTML action: no SDK diagnostics or screenshot.');
   useEffect(() => {
-    const owner = createRelayClient({ appId: 'app.feedbackrelay.test.expo.web', teamId: 'local-team', relayId: 'contact', publishableKey: 'pk_local_test', baseUrl: 'http://127.0.0.1:8787' });
+    const owner = createRelayClient({ teamId: 'local-team', relayId: 'contact', publishableKey: 'pk_local_test', baseUrl: 'http://127.0.0.1:8787' });
     client.current = owner;
     return () => { owner.destroy(); client.current = null; };
   }, []);

@@ -1,6 +1,36 @@
 # Verification and size record
 
-Updated 2 December 2026. The published npm/native releases remain `0.1.1`; Flutter core/replay are published at `0.1.0`. SDK configuration remains local. The version-2 event envelope and receipt stay unchanged; replay uses a separate version-1 media protocol.
+Updated 3 December 2026. The published npm/native releases remain `0.1.1`; Flutter core/replay are published at `0.1.0`. This checkout targets npm `0.1.2`, which is not published. SDK configuration remains local. The version-2 event envelope and receipt stay unchanged; replay uses a separate version-1 media protocol.
+
+## npm 0.1.2 source update
+
+React Native core/replay now select the canonical browser implementation through the same imports on web. JavaScript appId is optional and inferred from native app identity or browser origin. Native identity is read once before replay attaches; browser identity excludes paths, queries and fragments. Missing identity uses `unknown`. Explicit overrides remain supported.
+
+The serial preparation pipeline passed 273 web, 89 React Native core, 29 replay-addon and seven release-tooling tests, strict builds, Codegen and archive checks. Regression coverage includes identity defaults/overrides/failures, SSR factory construction, delayed native lookup, common error-code types, browser Blob ownership and replay freezing before input/context inspection. Invalid local data releases replay; delivery failure preserves retry history. Recorder handoff tests cover last-owner detach, disabled owners, failed native attachment and unfinished upload ownership. Unused-local/parameter checks are enabled; an unused type import was removed.
+
+An isolated host installed the three archives with normal strict npm peer resolution and no sibling sources. Browser-only installation added neither React nor React Native; supplied compatible native peers were also accepted. Default/browser factories worked during SSR without native frameworks installed, and the explicit React Native condition selected native entries. Browser conditions delivered exact JSON, errors, cycles and binary multipart files. The same TypeScript consumer compiled with browser and default conditions, including library declaration checks. Archive checks exclude development files and browser imports from native JavaScript files.
+
+| Consumer | Completed source checks |
+| --- | --- |
+| Standalone web | TypeScript and Vite production build |
+| Expo shared host | TypeScript and five player-lifecycle scenarios |
+| Expo iOS | CocoaPods integration at `0.1.2`, arm64 Simulator app compilation and installation |
+| Expo Android | Arm64 Debug APK compilation, including both generated native bindings |
+| Expo Web | Metro production export; all twelve scenario groups passed separately in Chromium and WebKit using the same RN imports |
+
+Browser flows checked inferred origin and explicit identity, HTML action, enhanced FormData, binary files/PNG, exact JSON, errors/cycles, capture restrictions, validation, same-ID retry, upload failure, replay lifecycle, cancellation and destruction. After review fixes, both browser suites passed again from the refreshed archives. The separate endpoint accepted 36 synthetic submissions. WebKit attached a verified H.264 MP4: 88,995 B, 720 × 648, 2,072 ms, SHA-256 `28f32a44853670e0ee25be6daf3d918ef92dca3cf4301fedced4f236e0ee499b`. Chromium reported unsupported encoding and continued delivering events without PNG fallback. These checks do not establish video playback or performance.
+
+iOS runtime checks are deferred: the app built/installed, but Simulator app launching stalled before a JavaScript request. Android runtime checks were not rerun. The native builds above precede the later JavaScript-only review fixes; native bridge sources were unchanged by that follow-up. Firefox failed its 20-second browser launch with a host framebuffer error before SDK assertions. No physical-device checks were run. Builds and browser engines ran one at a time; published-release results below remain separate.
+
+Prepared local archives, not registry publications:
+
+| npm package | Compressed archive | Files | SHA-256 |
+| --- | --- | --- | --- |
+| `@feedbackrelay/web` | 81,143 B | 12 | `6426953d12f59e62f7476080e5a18e4a9de2061527dc4b5b4986892194bb71f2` |
+| `@feedbackrelay/react-native` | 44,476 B | 35 | `d8a304f8a5949169861d1274c0001d582c75c2d521278d484c2daf9e56b56182` |
+| `@feedbackrelay/react-native-replay` | 46,094 B | 28 | `15e9c7914be5205828e06a40de2d3e8e6a62cf067d7cf35c130dff0b7da00bd5` |
+
+The browser adapter files are 224 B for core and 995 B for replay before bundling (144 B / 422 B gzip). They delegate to one shared web dependency; no codec, permission or third-party library was added. The explicit native entry excludes browser code. Web production modules total 23,332 B for core/shared code, plus the existing lazy renderer at 203,663 B; optional replay is 16,339 B. These source/module/archive sizes are not final application-size measurements. Consumer lockfiles contain the matching prepared archive integrity values; use local setup until `0.1.2` is published.
 
 ## Flutter 0.1.0 publication
 

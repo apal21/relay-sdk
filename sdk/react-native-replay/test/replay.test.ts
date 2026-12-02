@@ -148,6 +148,58 @@ test('one active recorder owns native capture; another can attach after it is de
   first.destroy(); owner.freeze('next', false, true).accepted(receipt('next')); await flush();
   assert.equal(b.calls.filter(call => call.method === 'attach').length, 1); assert.equal(b.calls.filter(call => call.method === 'freeze').length, 1);
 });
+test('last enabled owner releases capture without destroying its reusable recorder', t => {
+  network(t, []); const a = native(), b = native();
+  const first = createRecorder(a.bridge), second = createRecorder(b.bridge);
+  t.after(() => { first.destroy(); second.destroy(); });
+  const owner = first.attach(scope), sibling = first.attach({ ...scope, relayId: 'other' });
+  first.attach({ ...scope, enabled: false });
+  const waiting = second.attach(scope), blocked = waiting.freeze('blocked', false, true);
+  first.clear(); owner.detach();
+  waiting.freeze('still-blocked', false, true);
+  assert.equal(b.calls.filter(call => call.method === 'attach').length, 0);
+  sibling.detach();
+  assert.equal(waiting.freeze('blocked', true, true), blocked);
+  assert.equal(b.calls.filter(call => call.method === 'freeze').length, 0);
+  waiting.freeze('new', false, true);
+  assert.equal(b.calls.filter(call => call.method === 'attach').length, 1);
+  assert.equal(b.calls.filter(call => call.method === 'freeze').length, 1);
+  waiting.detach();
+  first.attach(scope).freeze('resumed', false, true);
+  assert.equal(a.calls.filter(call => call.method === 'attach').length, 3);
+  assert.equal(a.calls.filter(call => call.method === 'freeze').length, 1);
+});
+test('last-owner detach retains capture ownership until a cancelled upload actually settles', async t => {
+  let finish!: (value: Response) => void;
+  network(t, [ticket, () => new Promise(resolve => { finish = resolve; })]);
+  const a = native(), b = native(), first = createRecorder(a.bridge), second = createRecorder(b.bridge);
+  t.after(() => { first.destroy(); second.destroy(); });
+  const owner = first.attach(scope);
+  owner.freeze('uploading', false, true).accepted(receipt('uploading')); await flush();
+  assert.equal(typeof finish, 'function');
+  owner.detach(); first.destroy();
+  const waiting = second.attach(scope);
+  waiting.freeze('during-retirement', false, true);
+  assert.equal(b.calls.filter(call => call.method === 'attach').length, 0);
+  assert.equal(a.calls.filter(call => call.method === 'release').length, 0);
+  finish(Response.json({})); await flush();
+  assert.equal(a.calls.filter(call => call.method === 'release').length, 1);
+  waiting.freeze('after-retirement', false, true);
+  assert.equal(b.calls.filter(call => call.method === 'attach').length, 1);
+  assert.equal(b.calls.filter(call => call.method === 'freeze').length, 1);
+});
+for (const failure of ['empty', 'throw']) test(`failed native attach (${failure}) does not reserve capture or claim another recorder is active`, async t => {
+  const calls = network(t, [{ id: 'unavailable', status: 'omitted' }]);
+  const a = native(), b = native();
+  a.bridge.attach = () => { if (failure === 'throw') throw new Error('Native unavailable'); return ''; };
+  const first = createRecorder(a.bridge), second = createRecorder(b.bridge);
+  t.after(() => { first.destroy(); second.destroy(); });
+  first.attach(scope).freeze('unavailable', false, true).accepted(receipt('unavailable')); await flush();
+  assert.equal(JSON.parse(calls[0].init.body as string).omitted, 'capture-unavailable');
+  second.attach(scope).freeze('available', false, true);
+  assert.equal(b.calls.filter(call => call.method === 'attach').length, 1);
+  assert.equal(b.calls.filter(call => call.method === 'freeze').length, 1);
+});
 test('a disabled-only recorder does not reserve native capture when attaching or freezing', t => {
   const a = native(); const disabled = createRecorder(a.bridge); const b = native(); const enabled = createRecorder(b.bridge);
   t.after(() => { disabled.destroy(); enabled.destroy(); });

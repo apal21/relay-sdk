@@ -1,14 +1,11 @@
-export { createRelayClient, RelaySendError } from '@feedbackrelay/react-native';
-export { createReplayRecorder } from '@feedbackrelay/react-native-replay';
-export type { JSONValue, RelayClient, RelayReceipt, RelaySendOptions } from '@feedbackrelay/react-native';
 import { File, Paths } from 'expo-file-system';
 import type { ReplayPreview } from '@feedbackrelay/react-native-replay';
 
 export interface LocalReplayPreview { uri?: string; omitted?: string; byteSize: number; width: number; height: number; durationMs: number; stop?: () => Promise<void>; release(): Promise<void> }
 let previewIndex = 0;
 export interface LocalScreenshot { uri: string; release(): void }
-export function keepScreenshot(uri?: string): LocalScreenshot | undefined {
-  if (!uri) return undefined;
+export function keepScreenshot(uri?: string | Blob): LocalScreenshot | undefined {
+  if (typeof uri !== 'string' || !uri) return undefined;
   const file = new File(Paths.cache, `relay-screenshot-${Date.now()}-${++previewIndex}.png`);
   try { new File(uri).copySync(file); }
   catch (error) { try { file.delete(); } catch {} throw error; }

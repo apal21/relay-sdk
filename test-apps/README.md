@@ -2,7 +2,9 @@
 
 These small apps exercise the SDKs against a separate local endpoint. Their screens/forms belong to the apps; Relay displays no UI. The production backend, AWS and a database are not used. Use synthetic data only.
 
-Use **web** or **Expo** to test the published npm packages. The **native iOS** app uses the public Swift Package Manager release `0.1.1` from GitHub; **native Android** uses Maven Central release `0.1.1`. See the [distribution guide](../sdk/DISTRIBUTION.md) for release status.
+Use **web** or **Expo** for the JavaScript SDKs. The **native iOS** app uses the public Swift Package Manager release `0.1.1` from GitHub; **native Android** uses Maven Central release `0.1.1`. See the [distribution guide](../sdk/DISTRIBUTION.md) for release status.
+
+This checkout targets unpublished npm `0.1.2`; web/Expo require `npm run setup:local` before running. React Native Web uses the same core/replay imports as native, without a host web adapter or separate web SDK dependency. The recorded npm release results remain for `0.1.1`.
 
 The **Flutter** app uses the published `feedbackrelay` and `feedbackrelay_replay` packages at `0.1.0`. All seven integration groups passed with hosted packages on Android emulator, iOS Simulator and Chrome; see its [guide](flutter/README.md).
 
@@ -42,7 +44,7 @@ SDK sends post directly to the relay URL. They do not fetch settings. Connect bi
 
 ## 3. Run one target at a time
 
-For the published npm packages, use **web → Expo Android → Expo iOS → Expo Web**. Run native iOS/Android release checks separately. Keep the small endpoint running, but stop the previous app/dev server/emulator before starting the next target. Do not build Gradle and Xcode together. Use at most two build workers where supported.
+Run JavaScript consumers in this order: **web → Expo Android → Expo iOS → Expo Web**. Run native iOS/Android release checks separately. Keep the small endpoint running, but stop the previous app/dev server/emulator before starting the next target. Do not build Gradle and Xcode together. Use at most two build workers where supported.
 
 Run Flutter Android, iOS and web separately too. Run `flutter pub get` in `test-apps/flutter`, then follow its [platform guide](flutter/README.md). Hosted SDK installation needs no source preparation; that guide also explains optional local overrides for contributors.
 
@@ -55,9 +57,9 @@ export ANDROID_HOME="$HOME/Library/Android/sdk"
 
 Use your actual SDK path. Select `adb -s SERIAL` if several targets are connected. Simulators and desktop browsers reach the localhost address directly; physical phones need separate networking/signing setup.
 
-The web/Expo test target is the published npm release `0.1.1`. `npm run setup` installs those pinned SDK packages from npm and `npm ci` restores the app's locked dependencies. Expo uses the React Native core, optional replay add-on and web SDK for its `.web` adapter. Native iOS resolves the public GitHub Swift package at exactly `0.1.1`; its committed lockfile pins the release commit. Native Android resolves the core/replay Maven Central artifacts at `0.1.1`.
+The web/Expo manifests target `0.1.2`, which is not on npm yet. Use their local setup command rather than `npm ci` or registry setup for this checkout. Native iOS resolves the public GitHub Swift package at exactly `0.1.1`; its committed lockfile pins the release commit. Native Android resolves the core/replay Maven Central artifacts at `0.1.1`.
 
-Contributors testing unpublished JavaScript/RN edits can stop the app server and run `npm run setup:local`. It builds and temporarily installs local SDK packages without changing the registry pins in the manifest/lockfile. Restart the app server afterward; rebuild Expo if native code changed. Run `npm ci` or `npm run setup` to restore the installed registry packages. Native Android contributors can select SDK source with `-PrelaySdkSource=local`; see its guide. These commands do not publish anything.
+Stop the app server and run `npm run setup:local` in `test-apps/web` or `test-apps/expo`. It builds and installs local SDK archives without publishing or changing manifest/lockfile versions. Restart the app server afterward; rebuild Expo if native code changed. Native Android contributors can select SDK source with `-PrelaySdkSource=local`; see its guide.
 
 Local `sdk/ios` edits do not affect the pinned native iOS app. Use the SDK's own contributor example for source changes, following the [iOS contributor guide](../sdk/ios/README.md#contributor-development).
 
@@ -65,9 +67,11 @@ Local `sdk/ios` edits do not affect the pinned native iOS app. Use the SDK's own
 
 Every SDK uses one `send` method. It detects JSON, errors/circular objects and multipart data automatically. Valid JSON stays exact; files stay binary and oversized JSON fails.
 
+In the `0.1.2` web/React Native source, only `teamId`, `relayId` and `publishableKey` are required. Optional `appId` overrides the default iOS bundle ID, Android package name or browser origin.
+
 Follow the [complete checklist](TESTING.md) for ordinary JSON, errors/circular objects, capture restrictions, context, local capture controls, retry, cancellation, independent clients, replay and cleanup. Some extra controls exist only on web/Expo; the checklist distinguishes them from native basic checks.
 
-The apps display the latest five JSON collection records from `onCollected`, with delivery status/receipt separately. Flutter receives a `RelayCollected` object; the other SDKs pass JSON/PNG arguments. The JSON contains normalized data, device/context details and PNG/file descriptors, never binary bytes or SDK URIs. Invalid input or early cancellation can fail before collection.
+The apps display the latest five JSON collection records from `onCollected`, with delivery status/receipt separately. Flutter receives a `RelayCollected` object; the other SDKs pass JSON/PNG arguments. React Native supplies a borrowed PNG URI on native platforms or a Blob on web; the host copies the URI or creates its own object URL. The SDK does not create a display URL. The JSON contains normalized data, device/context details and PNG/file descriptors, never binary bytes or SDK URIs. Invalid input or early cancellation can fail before collection.
 
 Pressing Send also displays the latest actual PNG when capture succeeds. It uses the observer's PNG value, without another capture or server echo. When replay replaces PNG, a new Send starts local video preview from the existing history independently of delivery; it does not wait for a receipt. A same-ID retry keeps the original video preview rather than showing newer activity, unless it is cleared or media is prohibited. This local preview and the SDK's separately frozen event attachment can differ slightly; the preview is not proof of the uploaded clip. Media remains visible when delivery fails. Capture prohibition/failure or missing history shows an unavailable/omission state, never a stale successful capture. Keep only the latest local media; the apps own its cleanup. Neither a data view nor a playable image/video proves acceptance.
 
@@ -89,7 +93,7 @@ For optional service debugging, open [accepted submissions and request history](
 | --- | --- |
 | Delivery failed / connection refused | Start the fixture on port 8787; confirm its health page and app URL. On Android repeat port forwarding after emulator restart. The local preview is not a receipt. |
 | Invalid configuration | Check URL, team, relay, key and local options. There is no settings endpoint. |
-| Old SDK behavior | Web/Expo use pinned npm packages; native iOS uses the pinned Swift release. Follow the platform guide for local SDK edits and rebuild the host. |
+| Old SDK behavior | Rerun setup:local for web/Expo source changes; rebuild native hosts when needed. Native iOS uses its pinned Swift release. |
 | No image | Check client/per-send restrictions, protected windows and replay omission reasons. Capture is best effort. |
 | Waiting send | `wait` delays acceptance for 30 seconds; cancel promptly to test cancellation. |
 | Expo module unavailable | Use a native build, not Expo Go. |
@@ -97,7 +101,9 @@ For optional service debugging, open [accepted submissions and request history](
 
 ## Verification
 
-All three npm `0.1.1` packages are published, and their registry integrity values match the clean release archives. Expo installed all three with `npm ci`; every installed package file matched the release archive, without source links. Checks run one target at a time.
+The unreleased npm `0.1.2` source passed consumer builds and twelve browser groups each in Chromium/WebKit. Native runtime checks remain deferred; see the [current source record](../sdk/VALIDATION.md#npm-012-source-update). The following npm checks used published `0.1.1`, including its former Expo host web adapter.
+
+All three npm `0.1.1` packages are published, and their registry integrity values match the clean release archives. Expo installed all three with `npm ci`; every installed package file matched the release archive, without source links. Checks ran one target at a time.
 
 Native iOS also passed a fresh GitHub-package installation and all sixteen UI tests in one clean Simulator run. Its lockfile pins the released `0.1.1` commit; local and accepted payloads assert the SDK identity/version.
 

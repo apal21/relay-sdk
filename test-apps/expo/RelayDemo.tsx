@@ -1,12 +1,14 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { AppState, Platform, Pressable, ScrollView, StatusBar, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
-import { createRelayClient, createReplayRecorder, keepReplayPreview, keepScreenshot, RelaySendError, type JSONValue, type LocalReplayPreview, type LocalScreenshot, type RelayClient, type RelaySendOptions } from './relay';
+import { createRelayClient, RelaySendError, type JSONValue, type RelayClient, type RelaySendOptions } from '@feedbackrelay/react-native';
+import { createReplayRecorder } from '@feedbackrelay/react-native-replay';
+import { keepReplayPreview, keepScreenshot, type LocalReplayPreview, type LocalScreenshot } from './local-media';
 import { fileFormData } from './fixtures';
 import VideoPreview from './VideoPreview';
 import ScreenshotPreview from './ScreenshotPreview';
 
 type Retry = { data: unknown; submissionId: string; screenshot: boolean; context: Record<string, JSONValue> };
-const team = { appId: 'app.feedbackrelay.test.expo', teamId: 'local-team', publishableKey: 'pk_local_test' };
+const team = { teamId: 'local-team', publishableKey: 'pk_local_test' };
 const relays = ['contact', 'diagnostic', 'fail-once', 'wait', 'upload-fail', 'upload-disconnect-once', 'replay-upload-fail', 'replay-complete-fail', 'small-files', 'uploads-disabled', 'disabled'];
 function Button({ title, onPress, disabled = false, id }: { title: string; onPress: () => void; disabled?: boolean; id?: string }) {
   return <Pressable testID={id} accessibilityRole="button" accessibilityLabel={title} disabled={disabled}
@@ -28,7 +30,8 @@ export default function App() {
   const mediaGeneration = useRef(0);
   const context = useRef<Record<string, JSONValue>>({ source: 'expo-test-app', platform: Platform.OS });
   const [baseUrl, setBaseUrl] = useState('http://127.0.0.1:8787');
-  const [connection, setConnection] = useState({ baseUrl, screenshot: true, replay: false, fps: 'auto' as number | 'auto', revision: 0 });
+  const [appId, setAppId] = useState('');
+  const [connection, setConnection] = useState({ baseUrl, appId: undefined as string | undefined, screenshot: true, replay: false, fps: 'auto' as number | 'auto', revision: 0 });
   const [hostCapture, setHostCapture] = useState(true);
   const [replayEnabled, setReplayEnabled] = useState(false);
   const [replayFPS, setReplayFPS] = useState('auto');
@@ -89,7 +92,7 @@ export default function App() {
     retry.current = null; setCanRetry(false); setReady(false);
     try {
       if (connection.replay && !recorder.current) throw new Error('Could not create the replay recorder. Check the native build.');
-      owner = createRelayClient({ ...team, relayId, baseUrl: connection.baseUrl, screenshot: connection.screenshot, context: context.current,
+      owner = createRelayClient({ ...team, appId: connection.appId, relayId, baseUrl: connection.baseUrl, screenshot: connection.screenshot, context: context.current,
         ...(recorder.current ? { replay: recorder.current } : {}) });
     }
     catch (error) { client.current = null; setStatus(`Configuration error: ${String(error)}`); return; }
@@ -177,7 +180,7 @@ export default function App() {
     const peers = ['contact', 'diagnostic'].map(relayId => {
       let peer = temporaryClients.current.get(relayId);
       if (!peer) {
-        peer = createRelayClient({ ...team, relayId, baseUrl: connection.baseUrl, screenshot: connection.screenshot,
+        peer = createRelayClient({ ...team, appId: connection.appId, relayId, baseUrl: connection.baseUrl, screenshot: connection.screenshot,
           context: context.current, ...(recorder.current ? { replay: recorder.current } : {}) });
         temporaryClients.current.set(relayId, peer);
       }
@@ -207,6 +210,7 @@ export default function App() {
     <Text testID="test.battery">Battery from latest collected diagnostics: {battery}</Text>
     <Text>Test server URL</Text>
     <TextInput accessibilityLabel="Test server URL" style={styles.input} value={baseUrl} onChangeText={setBaseUrl} autoCapitalize="none" autoCorrect={false} />
+    <TextInput testID="test.appId" accessibilityLabel="App ID override (optional)" placeholder="App ID override (optional)" style={styles.input} value={appId} onChangeText={setAppId} autoCapitalize="none" autoCorrect={false} />
     <View style={styles.row}><Text>Allow screenshot or replay media</Text><Switch testID="test.hostScreenshot" accessibilityLabel="Allow screenshot or replay media" value={hostCapture} onValueChange={setHostCapture} /></View>
     <View style={styles.row}><Text>Record local replay (last 10 seconds)</Text><Switch testID="test.replay" accessibilityLabel="Record local replay" value={replayEnabled} onValueChange={setReplayEnabled} /></View>
     <Text>Replay FPS: auto (1–5) or a fixed number from 1 to 10</Text>
@@ -216,10 +220,10 @@ export default function App() {
       const fps = replayFPS.trim() === 'auto' ? 'auto' : Number(replayFPS);
       if (fps !== 'auto' && (!Number.isInteger(fps) || fps < 1 || fps > 10)) { setStatus('Use auto or a whole FPS from 1 to 10.'); return; }
       try {
-        const validation = createRelayClient({ ...team, relayId, baseUrl: baseUrl.trim(), screenshot: false }); validation.destroy();
+        const validation = createRelayClient({ ...team, appId: appId.trim() || undefined, relayId, baseUrl: baseUrl.trim(), screenshot: false }); validation.destroy();
       } catch (error) { setStatus(`Configuration error: ${String(error)}`); return; }
       mediaGeneration.current++; clearScreenshot(); void clearPreview(); client.current?.destroy(); recorder.current?.destroy(); recorder.current = null; setCurrentFPS(undefined); setReady(false);
-      setConnection({ baseUrl: baseUrl.trim(), screenshot: hostCapture, replay: replayEnabled, fps, revision: connection.revision + 1 });
+      setConnection({ baseUrl: baseUrl.trim(), appId: appId.trim() || undefined, screenshot: hostCapture, replay: replayEnabled, fps, revision: connection.revision + 1 });
     }} />
     <Button id="test.previewReplay" title="Preview recording" disabled={!ready || !connection.replay || previewBusy} onPress={() => { void previewRecording(); }} />
     <Button id="test.clearPreview" title="Clear preview" onPress={() => { void clearPreview(); }} />

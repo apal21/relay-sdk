@@ -11,6 +11,7 @@ RCT_EXPORT_MODULE(RelaySDK)
   return self;
 }
 - (NSString *)createId { return [[NSUUID UUID].UUIDString lowercaseString]; }
+- (NSString *)getAppId { return [_bridge getAppId]; }
 - (void)collect:(NSString *)optionsJson resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
   dispatch_async(dispatch_get_main_queue(), ^{ [self->_bridge collect:optionsJson resolve:resolve reject:reject]; });
 }

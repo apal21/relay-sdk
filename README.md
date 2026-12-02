@@ -14,9 +14,9 @@ Install the package for your app:
 
 | App | Install |
 | --- | --- |
-| Browser | `npm install @feedbackrelay/web@0.1.1` |
-| React Native | `npm install @feedbackrelay/react-native@0.1.1` |
-| Optional React Native replay | `npm install @feedbackrelay/react-native-replay@0.1.1` |
+| Browser | `npm install @feedbackrelay/web` |
+| React Native, including web | `npm install @feedbackrelay/react-native` |
+| Optional React Native replay | `npm install @feedbackrelay/react-native-replay` |
 | iOS | Add `https://github.com/apal21/relay-sdk-swift.git` in Xcode, starting at `0.1.1`; select `RelaySDK` and optional `RelayReplay` |
 | Android | Add `implementation("app.feedbackrelay:relay-sdk:0.1.1")` using Maven Central; optional replay uses `app.feedbackrelay:relay-replay:0.1.1` |
 | Flutter | `flutter pub add feedbackrelay:^0.1.0`; optional replay: `flutter pub add feedbackrelay_replay:^0.1.0` |
@@ -27,16 +27,18 @@ Choose your integration guide:
 | --- | --- | --- | --- |
 | iOS | iOS 15+, Swift 5.9+ | iOS 15+; available H.264 encoder | [Swift](sdk/ios/README.md) |
 | Android | API 24+ | Recording requires API 26+ | [Kotlin](sdk/android/README.md) |
-| React Native | RN 0.86.3 New Architecture; iOS 15.1+/API 24+ | Same RN requirements; Android recording requires API 26+ | [React Native](sdk/react-native/README.md) |
+| React Native | RN 0.86.3 New Architecture; iOS 15.1+/API 24+ or a supported browser | Android recording requires API 26+; browser replay needs WebCodecs/H.264 | [React Native](sdk/react-native/README.md) |
 | Flutter | Flutter 3.44+/Dart 3.12+; iOS 15+/API 24+ or Flutter-supported web browser | Android recording requires API 26+; web needs WebCodecs/H.264 | [Flutter](sdk/flutter/README.md) |
 | Web | Chrome/Edge 93+, Firefox 92+, Safari/iOS Safari 15.4+ | Chrome/Edge 94+, desktop Firefox 130+, Safari/iOS Safari 16.4+ with H.264 support | [TypeScript / HTML](sdk/web/README.md) |
 
 See the [compatibility details](sdk/README.md#choose-a-platform) for host/build requirements and unsupported environments. These are source/API minimums; replay runtime coverage is still limited, as recorded in the verification guide. Firefox Android replay and Expo Go/React Native Legacy Architecture are unsupported. Plain HTML submission needs no SDK or JavaScript.
 
+This checkout targets npm `0.1.2`, not yet published. It adds the same React Native imports on web and infers app identity. Published npm `0.1.1` still needs explicit `appId` and a separate web integration. Use the platform guide's source archive steps to test these changes before release. Swift/Maven remain `0.1.1`; Flutter remains `0.1.0`.
+
 Each integration follows the same steps:
 
 1. Install the package in your app.
-2. Create a client with your team ID, relay ID and publishable key. The default API address is `https://api.feedbackrelay.app`; set `baseUrl` for another compatible service.
+2. Create a client with your team ID, relay ID and publishable key. App identity is inferred; set `appId` only to override it. The default API address is `https://api.feedbackrelay.app`; set `baseUrl` for another compatible service.
 3. Call `send(data)` from your own action. Optional screenshot/file settings stay in your app; there is no settings request, diagnostic flag or converter. Each client sends to its configured relay; create separate clients for separate destinations.
 4. Await the receipt and show success or failure in your app. An optional per-send `onCollected(json, screenshot)` callback lets your app inspect collected data and the captured PNG before delivery, even when the network later fails. A preview is not proof of acceptance. Retry only when requested, using the original input and submission ID.
 5. Destroy the client when retiring its owner.

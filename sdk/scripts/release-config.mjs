@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 
 export const repositoryRoot = fileURLToPath(new URL('../../', import.meta.url));
 export const platforms = ['web', 'react-native', 'react-native-replay'];
+const stable = value => typeof value === 'string' && /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(value);
 
 export function checkRelease(root = repositoryRoot) {
   const packages = platforms.map(platform => {
@@ -16,26 +17,36 @@ export function checkRelease(root = repositoryRoot) {
     return manifest;
   });
   const version = packages[0].version;
-  if (!/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(version) || packages.some(manifest => manifest.version !== version)) {
-    throw new Error('All SDK packages need the same stable semantic version.');
+  if (!stable(version) || packages.some(manifest => manifest.version !== version)) {
+    throw new Error('All npm SDK packages need the same stable semantic version.');
   }
   if (packages[2].peerDependencies?.['@feedbackrelay/react-native'] !== `^${version}`) {
     throw new Error('Replay must declare the matching React Native core version.');
+  }
+  if (packages.slice(1).some(manifest => manifest.dependencies?.['@feedbackrelay/web'] !== version)) {
+    throw new Error('Both React Native packages must depend on the exact matching web version.');
   }
   const reportedVersions = [
     ['sdk/web/src/index.ts', /version:\s*"([^"]+)"/],
     ['sdk/web/src/types.ts', /version:\s*"([^"]+)"/],
     ['sdk/react-native/src/client.ts', /version:\s*'([^']+)'/],
-    ['sdk/ios/Sources/RelaySDK/Models.swift', /"version":\s*\.string\("([^"]+)"\)/],
-    ['sdk/android/library/src/main/java/app/feedbackrelay/sdk/RelayModels.kt', /val version: String = "([^"]+)"/],
-    ['sdk/android/build.gradle.kts', /^version\s*=\s*"([^"]+)"/m],
   ];
   for (const [path, pattern] of reportedVersions) {
     if (readFileSync(resolve(root, path), 'utf8').match(pattern)?.[1] !== version) {
       throw new Error(`Update the SDK version in ${path} to ${version}.`);
     }
   }
-  return { version, packages };
+  const iosPath = 'sdk/ios/Sources/RelaySDK/Models.swift';
+  const ios = readFileSync(resolve(root, iosPath), 'utf8').match(/"version":\s*\.string\("([^"]+)"\)/)?.[1];
+  if (!stable(ios)) throw new Error(`Use a stable native SDK version in ${iosPath}.`);
+  const androidPath = 'sdk/android/build.gradle.kts';
+  const android = readFileSync(resolve(root, androidPath), 'utf8').match(/^version\s*=\s*"([^"]+)"/m)?.[1];
+  if (!stable(android)) throw new Error(`Use a stable native SDK version in ${androidPath}.`);
+  const modelsPath = 'sdk/android/library/src/main/java/app/feedbackrelay/sdk/RelayModels.kt';
+  if (readFileSync(resolve(root, modelsPath), 'utf8').match(/val version: String = "([^"]+)"/)?.[1] !== android) {
+    throw new Error(`Update the native SDK version in ${modelsPath} to ${android}.`);
+  }
+  return { version, packages, nativeVersions: { ios, android } };
 }
 
 export function createOutputDirectory(destination, root = repositoryRoot) {

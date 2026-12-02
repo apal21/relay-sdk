@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Text } from 'react-native';
 import { createVideoPlayer, VideoView, type VideoPlayer } from 'expo-video';
-import type { LocalReplayPreview } from './relay';
+import type { LocalReplayPreview } from './local-media';
 
 export default function VideoPreview({ clip }: { clip: LocalReplayPreview }) {
   const [playback, setPlayback] = useState<{ clip: LocalReplayPreview; player: VideoPlayer | null }>();

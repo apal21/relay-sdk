@@ -1,6 +1,6 @@
 # Relay for web
 
-Send your own form values, JSON or diagnostics from a browser. The SDK is framework-neutral and displays no UI. Imports are safe during server rendering; sending requires a browser document.
+Send your own form values, JSON or diagnostics from a browser. The SDK is framework-neutral and displays no UI. Imports and factory construction are safe during server rendering; sending and recording require a browser document.
 
 For a plain HTML form, skip package installation and use [the HTML example](#plain-html-without-javascript). It needs no script. Use the JavaScript SDK below when you need app metadata, diagnostics or optional screenshots.
 
@@ -17,8 +17,10 @@ Use Node.js 26/npm for this checkout's build tools. Core API floors are Chrome/E
 From your app folder, install the SDK:
 
 ```sh
-npm install @feedbackrelay/web@0.1.1
+npm install @feedbackrelay/web
 ```
+
+This checkout targets `0.1.2`, which is not published yet. Its automatic app identity below requires a source archive until release; published `0.1.1` still requires an explicit `appId`. See [contributor development](#contributor-development).
 
 ## 2. Create a client and send
 
@@ -26,7 +28,6 @@ npm install @feedbackrelay/web@0.1.1
 import { createRelayClient, RelaySendError } from '@feedbackrelay/web';
 
 const relay = createRelayClient({
-  appId: 'com.example.app',
   teamId: 'your-team-id',
   relayId: 'your-relay-id',
   publishableKey: 'your-publishable-key',
@@ -45,7 +46,7 @@ async function sendMessage(message: string): Promise<void> {
 }
 ```
 
-Call `void sendMessage(message)` from your Submit handler. Without replay, creating the client makes no request or listeners. `appId` is a stable source label, such as `my-website`; it is not an authentication check. Optional `appVersion`, `appBuild` and `context` add metadata. `screenshot: false` is a global privacy restriction; leave it enabled only when your app should allow capture.
+Call `void sendMessage(message)` from your Submit handler. Without replay, creating the client makes no request or listeners. `appId` defaults to the browser origin, such as `https://example.com:8443`, without a path, query or fragment. It falls back to `unknown` when the origin is unavailable or opaque. Set `appId: 'my-website'` only when you want another stable source label; it is not an authentication check. Optional `appVersion`, `appBuild` and `context` add metadata. `screenshot: false` is a global privacy restriction; leave it enabled only when your app should allow capture.
 
 ## 3. Send forms, errors and files
 
@@ -198,7 +199,7 @@ import { createReplayRecorder } from '@feedbackrelay/web/replay';
 
 const replay = createReplayRecorder({ fps: 'auto' });
 const relay = createRelayClient({
-  appId: 'com.example.app', teamId: 'your-team', relayId: 'your-relay',
+  teamId: 'your-team', relayId: 'your-relay',
   publishableKey: 'your-key', replay,
 });
 await relay.send({ message: 'Checkout failed' });
@@ -218,7 +219,7 @@ The recorder uses WebCodecs when available: Chrome/Edge 94+, desktop Firefox 130
 
 The window can be shorter after startup, a keyframe boundary, backgrounding, resize or capture failure. Video is capped at a 720-pixel longest edge and targets 500 kbit/s; actual output varies. The encoded ring is limited to 2 MiB, retained encoded data to 8 MiB and four leases, each expiring after 60 seconds. Browser rendering and encoder buffers use additional memory. Actual peak RAM and CPU overhead have not been benchmarked. Upload jobs have a 30-second budget. No audio, gestures or device-vitals timeline is collected. The automatic rate controller uses local capture timing only.
 
-An ordinary event or media-delivery failure retains the same clip until its original 60-second expiry for an explicit same-ID retry. There is no automatic retry. Cancellation, client destruction or expiry releases it. A retry after expiry does not attach a newer recording to the old event. `relay.destroy()` detaches that client; it does not destroy a shared recorder.
+Local validation failure releases the newly frozen clip. Network/event-delivery or media-delivery failure retains the original clip until its initial 60-second expiry for an explicit same-ID retry. There is no automatic retry. Cancellation, client destruction or expiry releases it. Retrying cancelled/unknown/expired history omits video, never attaches newer activity to the old event. `relay.destroy()` detaches that client; it does not destroy a shared recorder.
 
 At an account change, cancel old-user sends, call `replay.clear()` and update context. Context changes alone do not clear shared history. `replay.destroy()` stops recording and cancels retained/background replay work permanently. Neither operation retracts data already accepted by the service. Call these methods from your app's existing lifecycle; the SDK adds no error handlers or UI.
 
@@ -269,7 +270,7 @@ Each send posts directly to `/v1/sdk/teams/{teamId}/relays/{relayId}`, with `X-R
 
 ```ts
 const relay = createRelayClient({
-  appId: 'com.example.app', teamId: 'your-team', relayId: 'your-relay',
+  teamId: 'your-team', relayId: 'your-relay',
   publishableKey: 'your-key',
   uploadLimits: { maxFiles: 2, maxFileBytes: 1048576, maxTotalFileBytes: 2097152 },
 });
@@ -312,7 +313,7 @@ Install the generated archive in a separate app:
 
 ```sh
 cd "/path/to/your-web-app"
-npm install "/path/to/relay-sdk/sdk/web/feedbackrelay-web-0.1.1.tgz"
+npm install "/path/to/relay-sdk/sdk/web/feedbackrelay-web-0.1.2.tgz"
 ```
 
 Replace the paths with your folders. Repack and reinstall after source changes. `npm pack` does not publish anything.

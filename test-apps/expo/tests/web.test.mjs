@@ -54,11 +54,12 @@ try {
       };
       const tap = title => page.getByRole('button', { name: title, exact: true }).click();
       const status = text => page.waitForFunction(value => document.querySelector('[data-testid="test.status"]')?.textContent?.includes(value), text);
-      const accepted = async () => {
+      const accepted = async (appId = base) => {
         await status('Accepted:');
         const id = (await page.getByTestId('test.status').innerText()).split('Accepted: ')[1];
         const body = (await rows()).find(row => row.submission.submissionId === id).submission;
-        assert.equal(body.sdk.version, '0.1.1');
+        assert.equal(body.sdk.version, '0.1.2');
+        assert.equal(body.app.id, appId);
         return body;
       };
       const failure = async code => {
@@ -89,7 +90,8 @@ try {
       const enhancedId = (await page.locator('form [role="status"]').innerText()).split('Accepted: ')[1];
       const enhanced = (await rows()).find(row => row.submission.submissionId === enhancedId).submission;
       assert.deepEqual(enhanced.data.tags, ['mobile', 'web']); assert.equal(enhanced.data._relay_key, undefined);
-      assert.equal(enhanced.sdk.platform, 'web'); assert.ok(enhanced.screenshot.byteSize > 0); assert.ok(page.url().startsWith(base));
+      assert.equal(enhanced.sdk.platform, 'web'); assert.equal(enhanced.sdk.version, '0.1.2'); assert.equal(enhanced.app.id, base);
+      assert.ok(enhanced.screenshot.byteSize > 0); assert.ok(page.url().startsWith(base));
       assert.deepEqual(enhanced.attachments.map(file => file.sha256), [textFile, binaryFile].map(file => createHash('sha256').update(file.buffer).digest('hex')));
       console.log(`${name}: enhanced FormData and binary screenshot passed`);
 
@@ -98,6 +100,11 @@ try {
       assert.deepEqual(body.data.tags, ['mobile', 'test']); assert.ok(body.screenshot.byteSize > 0);
       assert.equal(await page.getByRole('dialog').count(), 0);
       console.log(`${name}: developer form data and diagnostics passed`);
+
+      await fresh(); await page.getByTestId('test.appId').fill('app.feedbackrelay.explicit-test');
+      await tap('Apply connection'); await status('Ready'); await tap('Send form data');
+      await accepted('app.feedbackrelay.explicit-test');
+      console.log(`${name}: optional app identity override passed`);
 
       await fresh(); await tap('diagnostic'); await tap('Send an error'); body = await accepted();
       assert.equal(body.kind, 'diagnostic'); assert.equal(body.data.type, 'error');

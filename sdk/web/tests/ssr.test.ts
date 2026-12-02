@@ -3,6 +3,18 @@ import { afterEach, expect, it, vi } from "vitest";
 
 afterEach(() => vi.unstubAllGlobals());
 
+it("constructs without appId or browser globals and gives replay the unknown identity", async () => {
+  const { createRelayClient } = await import("../src/index");
+  const attach = vi.fn(() => ({ freeze: vi.fn(), detach() {} }));
+  const client = createRelayClient({
+    teamId: "team", relayId: "contact", publishableKey: "pk_example",
+    replay: { attach, clear() {}, destroy() {} },
+  });
+  expect(attach).toHaveBeenCalledWith(expect.objectContaining({ appId: "unknown" }));
+  await expect(client.send({})).rejects.toMatchObject({ message: expect.stringContaining("browser") });
+  client.destroy();
+});
+
 it("imports and constructs without browser globals, requests or UI exports", async () => {
   expect(typeof window).toBe("undefined"); expect(typeof document).toBe("undefined");
   const fetcher = vi.fn(); vi.stubGlobal("fetch", fetcher); const sdk = await import("../src/index");

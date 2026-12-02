@@ -124,7 +124,7 @@ function apply(): void {
 
 function makeClient(relayId: string): ReturnType<typeof createRelayClient> {
   const owner = createRelayClient({
-    appId: 'dev.relay.test.web', appVersion: '0.1.0', appBuild: 'web-test-app',
+    appVersion: '0.1.0', appBuild: 'web-test-app',
     teamId: 'local-team', relayId, publishableKey: 'pk_local_test', baseUrl: serverURL,
     screenshot: input('allow-screenshot').checked,
     ...(replay ? { replay } : {}),

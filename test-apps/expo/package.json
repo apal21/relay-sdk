@@ -19,9 +19,8 @@
     "test:web": "node tests/web.test.mjs"
   },
   "dependencies": {
-    "@feedbackrelay/react-native": "0.1.1",
-    "@feedbackrelay/react-native-replay": "0.1.1",
-    "@feedbackrelay/web": "0.1.1",
+    "@feedbackrelay/react-native": "0.1.2",
+    "@feedbackrelay/react-native-replay": "0.1.2",
     "expo": "57.0.34",
     "expo-build-properties": "~57.0.24",
     "expo-file-system": "57.0.7",

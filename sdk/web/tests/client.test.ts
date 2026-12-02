@@ -27,6 +27,39 @@ beforeEach(() => { capture.mockReset().mockResolvedValue(undefined); fetcher.moc
 afterEach(() => { clients.splice(0).forEach(client => client.destroy()); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe("explicit data-only sending", () => {
+  it("infers only the browser origin once when appId is omitted", async () => {
+    const browser = { location: new URL("https://shop.example.test:8443/settings?private=value#details") };
+    vi.stubGlobal("window", browser);
+    const client = fixture({ appId: undefined, screenshot: false });
+    browser.location = new URL("https://other.example.test/changed");
+    await client.send({ message: "first" });
+    await client.send({ message: "second" });
+    expect(reports.map(report => report.app)).toEqual([
+      { id: "https://shop.example.test:8443" },
+      { id: "https://shop.example.test:8443" },
+    ]);
+  });
+  it("trims an explicit appId without accessing the browser origin", async () => {
+    const location = vi.fn(() => { throw new Error("Origin unavailable"); });
+    vi.stubGlobal("window", { get location() { return location(); } });
+    await fixture({ appId: "  com.example.custom  ", screenshot: false }).send({});
+    expect(reports[0]!.app).toEqual({ id: "com.example.custom" });
+    expect(location).not.toHaveBeenCalled();
+  });
+  it.each([null, false, 42, {}, "", "  ", "x".repeat(513)])("rejects an invalid explicit appId: %j", appId => {
+    expect(() => fixture({ appId: appId as never })).toThrow(/appId/);
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+  it.each(["null", "", "not a URL"])("uses unknown for an opaque or unavailable origin: %s", async origin => {
+    vi.stubGlobal("window", { location: { origin } });
+    await fixture({ appId: undefined, screenshot: false }).send({});
+    expect(reports[0]!.app).toEqual({ id: "unknown" });
+  });
+  it("uses unknown when reading the browser origin throws", async () => {
+    vi.stubGlobal("window", { get location() { throw new Error("Origin unavailable"); } });
+    await fixture({ appId: undefined, screenshot: false }).send({});
+    expect(reports[0]!.app).toEqual({ id: "unknown" });
+  });
   it("has no network, listener or UI side effects during initialization", () => {
     const listen = vi.spyOn(document, "addEventListener"); const client = fixture();
     expect(fetcher).not.toHaveBeenCalled(); expect(document.body.children).toHaveLength(1);
@@ -355,6 +388,16 @@ describe("optional replay hooks", () => {
     const replay = { attach: vi.fn(() => attachment), clear: vi.fn(), destroy: vi.fn() };
     return { replay, attachment, lease };
   };
+  it("shares the inferred stable app identity with replay and submission metadata", async () => {
+    const browser = { location: new URL("https://shop.example.test:8443/account?private=value") };
+    vi.stubGlobal("window", browser);
+    const { replay } = provider();
+    const client = fixture({ appId: undefined, replay });
+    browser.location = new URL("https://other.example.test");
+    await client.send({});
+    expect(replay.attach).toHaveBeenCalledWith(expect.objectContaining({ appId: "https://shop.example.test:8443" }));
+    expect(reports[0]!.app).toEqual({ id: "https://shop.example.test:8443" });
+  });
   it("attaches local scope, replaces PNG and accepts media only after the event receipt", async () => {
     const { replay, attachment, lease } = provider();
     const client = fixture({ replay, privateSelectors: [".secret"] });
@@ -365,6 +408,30 @@ describe("optional replay hooks", () => {
     expect(lease.accepted).toHaveBeenCalledWith(receipt); expect(lease.cancel).not.toHaveBeenCalled(); expect(capture).not.toHaveBeenCalled();
     client.clearContext(); client.setContext({ user: "new" }); expect(replay.clear).not.toHaveBeenCalled();
     client.destroy(); expect(attachment.detach).toHaveBeenCalledOnce(); expect(replay.destroy).not.toHaveBeenCalled();
+  });
+  it("freezes replay before reading context, diagnostics or input", async () => {
+    const order: string[] = [];
+    const { replay, attachment, lease } = provider();
+    attachment.freeze.mockImplementationOnce(() => { order.push("freeze"); return lease; });
+    const width = Object.getOwnPropertyDescriptor(window, "innerWidth")!;
+    Object.defineProperty(window, "innerWidth", { configurable: true, get() { order.push("diagnostics"); return 800; } });
+    const input = new Proxy({ message: "before inspection" }, {
+      ownKeys(target) { order.push("input"); return Reflect.ownKeys(target); },
+    });
+    try {
+      await fixture({ replay }).send(input, { get context() { order.push("context"); return { userId: "before" }; } });
+      expect(order[0]).toBe("freeze");
+      expect(order).toContain("context"); expect(order).toContain("diagnostics"); expect(order).toContain("input");
+      expect(lease.accepted).toHaveBeenCalledOnce();
+    } finally { Object.defineProperty(window, "innerWidth", width); }
+  });
+  it.each(["JSON", "files", "context"] as const)("cancels the frozen lease on invalid %s without queueing delivery", async kind => {
+    const { replay, attachment, lease } = provider();
+    const client = fixture({ replay, uploadLimits: { maxFiles: 1, maxFileBytes: 1, maxTotalFileBytes: 1 } });
+    const input = kind === "JSON" ? "x".repeat(64 * 1024) : kind === "files" ? new Blob(["too large"]) : {};
+    await expect(client.send(input, kind === "context" ? { context: null as never } : {})).rejects.toMatchObject({ code: "invalid-data" });
+    expect(attachment.freeze).toHaveBeenCalledOnce(); expect(lease.cancel).toHaveBeenCalledOnce();
+    expect(lease.accepted).not.toHaveBeenCalled(); expect(fetcher).not.toHaveBeenCalled(); expect(capture).not.toHaveBeenCalled();
   });
   it("contains optional hook failures without falling back to PNG", async () => {
     const { replay, attachment, lease } = provider();

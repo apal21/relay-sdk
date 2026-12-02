@@ -1,5 +1,6 @@
 export type JSONValue = string | number | boolean | null | JSONValue[] | { [key: string]: JSONValue };
 export type RelayContext = Record<string, JSONValue>;
+export type RelayErrorCode = "invalid-data" | "invalid-options" | "busy" | "cancelled" | "destroyed" | "delivery" | "screenshot-too-large";
 
 export interface DiagnosticData {
   type: string;
@@ -27,7 +28,7 @@ export interface RelaySubmission {
   kind: "data" | "diagnostic";
   data?: JSONValue | DiagnosticData;
   app: { id: string; version?: string; build?: string };
-  sdk: { name: "@feedbackrelay/web"; version: "0.1.1"; platform: "web" };
+  sdk: { name: "@feedbackrelay/web"; version: "0.1.2"; platform: "web" };
   device: DeviceDiagnostics;
   context: RelayContext;
   screenshot?: Screenshot;
@@ -63,7 +64,8 @@ export interface DeviceDiagnostics {
 }
 
 export interface RelayOptions {
-  appId: string;
+  /** Defaults to the browser origin, or unknown when no non-opaque origin is available. */
+  appId?: string;
   teamId: string;
   relayId: string;
   publishableKey: string;

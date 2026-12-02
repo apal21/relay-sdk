@@ -2,7 +2,7 @@
 
 A small UIKit host for the public Swift package, pinned to version `0.1.1` from [relay-sdk-swift](https://github.com/apal21/relay-sdk-swift). The app owns its JSON/error controls and status; Relay displays no UI. Requires macOS, Xcode with Swift 5.9+ and an iOS 15+ simulator runtime. Replay also needs an available H.264 encoder. No npm or CocoaPods step is needed. Use synthetic data. Start the [local endpoint](../server/README.md) for delivery tests; local video preview does not require it.
 
-This app tests the released package; edits under `sdk/ios` do not change it. For your own app, follow the [iOS SDK installation guide](../../sdk/ios/README.md#1-install). To test the published React Native package on iOS, use the [Expo app](../expo/README.md).
+This app tests the released package; edits under `sdk/ios` do not change it. For your own app, follow the [iOS SDK installation guide](../../sdk/ios/README.md#1-install). To test the React Native SDK on iOS, use the [Expo app](../expo/README.md).
 
 ## 1. Run with Xcode
 

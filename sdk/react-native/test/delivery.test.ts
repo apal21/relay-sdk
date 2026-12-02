@@ -115,6 +115,7 @@ test('client keeps the native file alive through upload and durable finalization
     async () => { finalized = true; return new Promise<Response>(resolve => { finalize = resolve; }); },
   ]);
   const client = createClient({
+    getAppId: () => 'app.example',
     createId: () => `00000000-0000-4000-8000-${String(++ids).padStart(12, '0')}`,
     collect: async () => JSON.stringify({ app: envelope.app, device: {} }),
     inspectFiles: async () => JSON.stringify({ attachments: [] }),

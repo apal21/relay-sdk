@@ -26,6 +26,8 @@ public final class RelaySDKBridge: NSObject {
     private var invalidated = false
     private var fileInspections = 0
 
+    @objc public nonisolated func getAppId() -> String { Bundle.main.bundleIdentifier ?? "unknown" }
+
     @objc(collect:resolve:reject:)
     public func collect(_ json: String, resolve: @escaping (Any?) -> Void,
                         reject: @escaping (String, String, NSError?) -> Void) {

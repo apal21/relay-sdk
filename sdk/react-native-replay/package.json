@@ -1,6 +1,6 @@
 {
   "name": "@feedbackrelay/react-native-replay",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Optional local video replay for Relay React Native",
   "main": "lib/index.js",
   "types": "lib/index.d.ts",
@@ -21,7 +21,9 @@
     "android/src/main/java",
     "README.md",
     "AGENTS.md",
-    "LICENSE"
+    "LICENSE",
+    "lib/browser.mjs",
+    "lib/browser.d.mts"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.json",
@@ -31,7 +33,7 @@
     "prepack": "npm run stage-native && npm run build"
   },
   "peerDependencies": {
-    "@feedbackrelay/react-native": "^0.1.1",
+    "@feedbackrelay/react-native": "^0.1.2",
     "react": "^19.2.3",
     "react-native": ">=0.86.3 <0.87"
   },
@@ -43,7 +45,8 @@
     "react": "19.3.0",
     "react-native": "0.86.3",
     "tsx": "^4.20.0",
-    "typescript": "^5.9.0"
+    "typescript": "^5.9.0",
+    "@feedbackrelay/web": "file:../web"
   },
   "codegenConfig": {
     "name": "RelayReplaySpec",
@@ -67,9 +70,38 @@
     "directory": "sdk/react-native-replay"
   },
   "homepage": "https://github.com/apal21/relay-sdk/tree/main/sdk/react-native-replay#readme",
-  "bugs": { "url": "https://github.com/apal21/relay-sdk/issues" },
+  "bugs": {
+    "url": "https://github.com/apal21/relay-sdk/issues"
+  },
   "publishConfig": {
     "access": "public",
     "registry": "https://registry.npmjs.org/"
+  },
+  "browser": "./lib/browser.mjs",
+  "exports": {
+    ".": {
+      "browser": {
+        "types": "./lib/browser.d.mts",
+        "default": "./lib/browser.mjs"
+      },
+      "react-native": {
+        "types": "./lib/index.d.ts",
+        "default": "./lib/index.js"
+      },
+      "types": "./lib/index.d.ts",
+      "default": "./lib/browser.mjs"
+    },
+    "./package.json": "./package.json"
+  },
+  "dependencies": {
+    "@feedbackrelay/web": "0.1.2"
+  },
+  "peerDependenciesMeta": {
+    "react": {
+      "optional": true
+    },
+    "react-native": {
+      "optional": true
+    }
   }
 }

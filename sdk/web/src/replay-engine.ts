@@ -1,7 +1,7 @@
 import type { CaptureOptions } from "./capture";
 import { httpURL, request } from "./delivery";
 import { muxMP4, validateAVC, type ReplaySample } from "./replay-mp4";
-import type { RelayReceipt, RelayReplayAttachment, RelayReplayLease, RelayReplayProvider } from "./types";
+import type { RelayReplayAttachment, RelayReplayLease, RelayReplayProvider } from "./types";
 
 export interface ReplayRecorderOptions { fps?: "auto" | number }
 export interface ReplayRecorder extends RelayReplayProvider {

@@ -2,7 +2,7 @@ export type JSONValue = string | number | boolean | null | JSONValue[] | { [key:
 export type RelayContext = Record<string, JSONValue>;
 export interface RelayDiagnosticPayload { type: string; value: JSONValue; truncated: boolean }
 export interface RelayConfiguration {
-  appId: string;
+  appId?: string;
   teamId: string;
   relayId: string;
   publishableKey: string;
@@ -12,12 +12,14 @@ export interface RelayConfiguration {
   context?: RelayContext;
   /** Local media capture ceiling. Defaults to true. */
   screenshot?: boolean;
+  /** Browser-only CSS selectors excluded from capture. */
+  privateSelectors?: string[];
   uploadLimits?: UploadLimits;
   replay?: RelayReplayProvider;
 }
 export interface UploadLimits { maxFiles: number; maxFileBytes: number; maxTotalFileBytes: number }
 export interface RelayReplayProvider {
-  attach(scope: { baseUrl: string; teamId: string; relayId: string; appId: string; publishableKey: string; enabled: boolean }): RelayReplayAttachment;
+  attach(scope: { baseUrl: string; teamId: string; relayId: string; appId: string; publishableKey: string; enabled: boolean; privateSelectors?: readonly string[] }): RelayReplayAttachment;
   clear(): void;
   destroy(): void;
 }
@@ -30,8 +32,8 @@ export interface RelaySendOptions {
   context?: RelayContext;
   /** False disables capture; true cannot override the client's prohibition. */
   screenshot?: boolean;
-  /** JSON excludes attachments and local file URIs. Copy screenshotUri synchronously before this callback returns. */
-  onCollected?: (json: string, screenshotUri?: string) => void | Promise<void>;
+  /** Native PNG URIs are borrowed until callback return; browser PNG Blobs may be retained. */
+  onCollected?: (json: string, screenshot?: string | Blob) => void | Promise<void>;
 }
 export interface RelayReceipt { id: string; submissionId: string; receivedAt: string }
 export type RelayErrorCode = 'invalid-data' | 'invalid-options' | 'busy' | 'cancelled' | 'destroyed' | 'delivery' | 'screenshot-too-large';

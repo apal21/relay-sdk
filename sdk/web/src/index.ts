@@ -4,10 +4,10 @@ import { createTransport, describeScreenshot } from "./delivery";
 import { RelaySendError } from "./errors";
 import { snapshotDevice } from "./metadata";
 import { utf8ByteSize } from "./payload";
-import type { RelayClient, RelayContext, RelayOptions, RelayReceipt, RelayReplayAttachment, RelayReplayLease, RelaySubmission, Screenshot, SendOptions } from "./types";
+import type { RelayClient, RelayContext, RelayErrorCode, RelayOptions, RelayReceipt, RelayReplayAttachment, RelayReplayLease, RelaySubmission, Screenshot, SendOptions } from "./types";
 
 export { RelaySendError } from "./errors";
-export type { JSONValue, RelayClient, RelayContext, RelayOptions, RelayReceipt, RelayReplayProvider, SendOptions, UploadLimits } from "./types";
+export type { JSONValue, RelayClient, RelayContext, RelayErrorCode, RelayOptions, RelayReceipt, RelayReplayProvider, SendOptions, UploadLimits } from "./types";
 
 interface Operation { controller: AbortController; capture: AbortController }
 
@@ -29,11 +29,26 @@ function collectedJSON(report: RelaySubmission, multipart?: FormData): string {
   return `{"submission":${json}${fields ? `,"formData":${JSON.stringify(fields)}` : ""}}`;
 }
 
+function appIdentity(value: unknown): string {
+  if (value !== undefined) {
+    if (typeof value !== "string" || !value.trim() || value.length > 512) throw new TypeError("appId must be a nonempty string of at most 512 characters.");
+    return value.trim();
+  }
+  try {
+    if (typeof window !== "undefined") {
+      const origin = new URL(window.location.origin).origin;
+      if (origin !== "null") return origin;
+    }
+  } catch { /* App identity is best effort when the browser origin is unavailable. */ }
+  return "unknown";
+}
+
 export function createRelayClient(options: RelayOptions): RelayClient {
-  if (!options || typeof options.appId !== "string" || !options.appId.trim()) throw new TypeError("Relay requires a nonempty appId.");
+  if (!options) throw new TypeError("Relay configuration is required.");
+  const appId = appIdentity(options.appId);
   for (const key of ["appVersion", "appBuild"] as const) if (options[key] !== undefined && typeof options[key] !== "string") throw new TypeError(`${key} must be a string.`);
   if (options.screenshot !== undefined && typeof options.screenshot !== "boolean") throw new TypeError("screenshot must be boolean.");
-  const app = { id: options.appId, ...(options.appVersion !== undefined ? { version: options.appVersion } : {}), ...(options.appBuild !== undefined ? { build: options.appBuild } : {}) };
+  const app = { id: appId, ...(options.appVersion !== undefined ? { version: options.appVersion } : {}), ...(options.appBuild !== undefined ? { build: options.appBuild } : {}) };
   const transport = createTransport(options);
   const screenshotsEnabled = options.screenshot !== false;
   const limits = options.uploadLimits === undefined ? { maxFiles: 10, maxFileBytes: 3 * 1024 * 1024, maxTotalFileBytes: 3 * 1024 * 1024 } : options.uploadLimits;
@@ -76,7 +91,7 @@ export function createRelayClient(options: RelayOptions): RelayClient {
     const defaultContext = context;
     const invokedAt = new Date().toISOString();
     let submissionId = uuid();
-    let code = "invalid-options";
+    let code: RelayErrorCode = "invalid-options";
     let operation: Operation | undefined;
     let external: AbortSignal | undefined;
     let cancel: (() => void) | undefined;
@@ -107,6 +122,7 @@ export function createRelayClient(options: RelayOptions): RelayClient {
       const check = () => { if (current.controller.signal.aborted || destroyed) throw new RelaySendError("cancelled", submissionId, "Relay send cancelled. It may already have been accepted; retry with the same submissionId."); };
       check();
       code = "invalid-data";
+      try { replayLease = replayAttachment?.freeze(submissionId, requestedId !== undefined, screenshotAllowed); } catch {}
       const suppliedContext = sendOptions.context;
       const sendContext = cloneContext(suppliedContext === undefined ? defaultContext : suppliedContext);
       const device = snapshotDevice();
@@ -116,7 +132,7 @@ export function createRelayClient(options: RelayOptions): RelayClient {
       const report: RelaySubmission = {
         schemaVersion: 2, submissionId, invokedAt, kind: prepared.kind,
         ...(!(data instanceof FormData) ? { data } : {}),
-        app: { ...app }, sdk: { name: "@feedbackrelay/web", version: "0.1.1", platform: "web" },
+        app: { ...app }, sdk: { name: "@feedbackrelay/web", version: "0.1.2", platform: "web" },
         device, context: sendContext,
       };
       if (utf8ByteSize(JSON.stringify(report)) > 128 * 1024) throw new TypeError("Relay submission exceeds 128 KiB. Reduce data or context.");
@@ -127,7 +143,6 @@ export function createRelayClient(options: RelayOptions): RelayClient {
           throw new RelaySendError("invalid-data", submissionId, "Files exceed this relay's upload limits. Use fewer or smaller files.");
         }
       }
-      try { replayLease = replayAttachment?.freeze(submissionId, requestedId !== undefined, screenshotAllowed); } catch {}
       if (!replay && screenshotAllowed && document.body) {
         const screenshot = await capture(current); check();
         if (screenshot) report.screenshot = screenshot;
@@ -147,6 +162,9 @@ export function createRelayClient(options: RelayOptions): RelayClient {
       if (operation?.controller.signal.aborted || (destroyed && operation)) {
         try { replayLease?.cancel(); } catch {}
         throw new RelaySendError("cancelled", submissionId, "Relay send cancelled. It may already have been accepted; retry with the same submissionId.");
+      }
+      if (code === "invalid-data" || error instanceof RelaySendError && error.code === "invalid-data") {
+        try { replayLease?.cancel(); } catch {}
       }
       if (error instanceof RelaySendError) throw error;
       throw new RelaySendError(code, submissionId, code === "invalid-data" || code === "invalid-options" ? (error instanceof TypeError ? error.message : "Invalid Relay submission.") : "Could not send to Relay. Retry with the same submissionId.");

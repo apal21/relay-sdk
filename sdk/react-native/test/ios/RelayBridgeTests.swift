@@ -24,6 +24,11 @@ final class RelayBridgeTests: XCTestCase {
         bridge = nil; window = nil
     }
 
+    func testAppIdUsesHostBundleWithoutAnOperation() {
+        XCTAssertEqual(bridge.getAppId(), Bundle.main.bundleIdentifier ?? "unknown")
+        bridge.invalidate()
+        XCTAssertEqual(bridge.getAppId(), Bundle.main.bundleIdentifier ?? "unknown")
+    }
     func testSnapshotHasConfiguredAppAndCheapDiagnosticsWithoutUI() async throws {
         let id = UUID().uuidString.lowercased()
         let value = try await collect(id)

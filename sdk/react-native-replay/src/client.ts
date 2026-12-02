@@ -1,7 +1,10 @@
 import type { RelayReceipt, RelayReplayAttachment, RelayReplayLease, RelayReplayProvider } from '@feedbackrelay/react-native';
 import { sendReplay, validateVideo, type Destination, type ReplayVideo } from './delivery';
 export interface ReplayOptions { fps?: 'auto' | number }
-export interface ReplayPreview { uri?: string; omitted?: string; byteSize: number; width: number; height: number; durationMs: number; release(): void }
+export interface ReplayPreview {
+  uri?: string; video?: Blob; omitted?: string; byteSize: number; width: number; height: number; durationMs: number;
+  startedBeforeEventMs?: number; endedBeforeEventMs?: number; release(): void;
+}
 export interface ReplayRecorder extends RelayReplayProvider { readonly currentFPS: number | undefined; preview(): Promise<ReplayPreview> }
 export interface NativeBridge {
   create(optionsJson: string): string; attach(optionsJson: string): string; freeze(optionsJson: string): string;
@@ -25,8 +28,16 @@ export function createRecorder(native: NativeBridge | null, options: ReplayOptio
   const quiet = (action: () => unknown) => { try { action(); } catch {} };
   const attachNative = (scope: Destination): string => {
     if (!scope.enabled || activeRecorder !== undefined && activeRecorder !== token) return '';
-    activeRecorder = token;
-    try { return recorderId ? native.attach(JSON.stringify({ recorderId, ...scope })) : ''; } catch { return ''; }
+    try {
+      const id = recorderId ? native.attach(JSON.stringify({ recorderId, ...scope })) : '';
+      if (id) activeRecorder = token;
+      return id;
+    } catch { return ''; }
+  };
+  const releaseOwnershipIfIdle = () => {
+    if (running || activeRecorder !== token) return;
+    for (const attachment of attachments.values()) if (attachment.id && attachment.scope.enabled) return;
+    activeRecorder = undefined;
   };
   const settlePreview = (entry: Entry, video: ReplayVideo) => {
     const resolve = entry.preview?.resolve; if (!resolve) return;
@@ -83,7 +94,7 @@ export function createRecorder(native: NativeBridge | null, options: ReplayOptio
       clearTimeout(timer); current.running = false; current.phase = undefined; current.controller = undefined; current.accepted = false;
       if (current.video?.omitted && current.nativeId) { quiet(() => native.release(current.nativeId!)); current.nativeId = undefined; }
       if (current.cancelled || !entries.has(current)) dispose(current);
-      running = false; if (destroyed && activeRecorder === token) activeRecorder = undefined; pump();
+      running = false; releaseOwnershipIfIdle(); pump();
     }).catch(() => {});
   };
   const clear = () => { for (const entry of [...entries]) release(entry); queue = []; if (recorderId) quiet(() => native.clear(recorderId)); };
@@ -118,7 +129,7 @@ export function createRecorder(native: NativeBridge | null, options: ReplayOptio
           let nativeId = ''; let reason: string | undefined;
           if (!allowed || !normalized.enabled) reason = 'capture-disabled';
           else if (isRetry) reason = 'retry';
-          else if (!attachment.id) reason = activeRecorder === token ? 'capture-unavailable' : 'recorder-in-use';
+          else if (!attachment.id) reason = activeRecorder !== undefined && activeRecorder !== token ? 'recorder-in-use' : 'capture-unavailable';
           else { try { nativeId = native.freeze(JSON.stringify({ attachmentId: attachment.id, submissionId: id, isRetry, allowed })); } catch {} if (!nativeId) reason = 'capture-failed'; }
           const entry = {} as Entry;
           const lease: RelayReplayLease = {
@@ -137,6 +148,7 @@ export function createRecorder(native: NativeBridge | null, options: ReplayOptio
           if (detached) return; detached = true;
           for (const entry of [...entries]) if (entry.owner === owner) release(entry);
           attachments.delete(owner); if (attachment.id) quiet(() => native.detach(attachment.id));
+          releaseOwnershipIfIdle();
         },
       };
     },
@@ -165,7 +177,7 @@ export function createRecorder(native: NativeBridge | null, options: ReplayOptio
       if (destroyed) return; destroyed = true; clear();
       for (const attachment of attachments.values()) if (attachment.id) quiet(() => native.detach(attachment.id));
       attachments.clear(); if (recorderId) quiet(() => native.destroy(recorderId)); recorderId = '';
-      if (!running && activeRecorder === token) activeRecorder = undefined;
+      releaseOwnershipIfIdle();
     },
   };
 }

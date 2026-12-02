@@ -8,16 +8,16 @@ These SDKs send data directly to a compatible Relay API. They add no screens or 
 | --- | --- | --- | --- |
 | Swift | iOS 15+, Swift 5.9+ | iOS 15+ and an available H.264 encoder | [iOS](ios/README.md) |
 | Kotlin | Android API 24+ (Android 7) | Recording requires API 26+ (Android 8); the module still installs on API 24–25 | [Android](android/README.md) |
-| React Native | RN 0.86.3, New Architecture; iOS 15.1+/Android API 24+ | Same RN requirements; Android recording requires API 26+ | [React Native](react-native/README.md) |
+| React Native | RN 0.86.3, New Architecture; iOS 15.1+/Android API 24+ or a supported browser | Android recording requires API 26+; browser replay needs WebCodecs/H.264 | [React Native](react-native/README.md) |
 | Flutter | Flutter 3.44+/Dart 3.12+; iOS 15+/Android API 24+ or Flutter-supported web browser | Android recording requires API 26+; web needs a secure context and WebCodecs/H.264 | [Flutter](flutter/README.md) |
 | Web SDK | Chrome/Edge 93+, Firefox 92+, Safari/iOS Safari 15.4+ | Chrome/Edge 94+, desktop Firefox 130+, Safari/iOS Safari 16.4+; H.264 capability check required | [Web](web/README.md) |
 | Plain HTML | Browser form POST support; no JavaScript package | No SDK capture, diagnostics or replay | [HTML](web/README.md#plain-html-without-javascript) |
 
-These are declared source/API baselines, not certification that every listed version/device has passed runtime tests. Web imports are safe during server rendering; send only in a browser document. RN native bindings support only iOS/Android; React Native Windows/macOS are unsupported. Web targets use the standalone web SDK. Web's core floor follows [Object.hasOwn support](https://github.com/mdn/browser-compat-data/blob/main/javascript/builtins/Object.json); replay also needs HTTPS/localhost and a working encoder. Firefox Android replay is unsupported. Older core browsers and React Native's Legacy Architecture/Expo Go are unsupported. A supported core can still deliver events when replay is unavailable; video is omitted without PNG fallback.
+These are declared source/API baselines, not certification that every listed version/device has passed runtime tests. Browser imports and factory construction, including React Native's default entry, are safe during server rendering; browser sending/recording requires a browser document. RN uses the same imports on iOS, Android and web. Its browser/default entry selects the canonical web implementation without installing React Native in a browser-only host; native hosts still need the supported React/RN versions below. Native bindings remain iOS/Android only; React Native Windows/macOS are unsupported. Browser core floors follow [Object.hasOwn support](https://github.com/mdn/browser-compat-data/blob/main/javascript/builtins/Object.json); replay also needs HTTPS/localhost and a working encoder. Firefox Android replay is unsupported. Older core browsers and React Native's Legacy Architecture/Expo Go are unsupported. A supported core can still deliver events when replay is unavailable; video is omitted without PNG fallback.
 
 RN packages declare `>=0.86.3 <0.87` and React `^19.2.3`. A host may require newer OS versions: the Expo 57.0.34 host used for builds requires iOS 16.4. Flutter's own OS/browser support also applies; its desktop targets are unsupported by Relay. Native builds use Xcode or JDK 17/Android SDK 36; this checkout's JavaScript build tools use Node.js 26/npm. Build-tool versions are separate from the device minimums above.
 
-Native SDKs use system frameworks; RN and Flutter reuse the Swift/Kotlin collectors. The standalone web SDK loads its DOM renderer only for capture; Flutter web captures an explicitly selected Flutter subtree. Each guide covers installation, JSON/errors/files, retries, cancellation and checks. Web and React Native use npm version `0.1.1`. Native iOS uses Swift Package Manager version `0.1.1` from [relay-sdk-swift](https://github.com/apal21/relay-sdk-swift). Native Android uses Maven Central version `0.1.1`: `app.feedbackrelay:relay-sdk` and optional `app.feedbackrelay:relay-replay`. Flutter `0.1.0` is published on pub.dev as [`feedbackrelay`](https://pub.dev/packages/feedbackrelay) and optional [`feedbackrelay_replay`](https://pub.dev/packages/feedbackrelay_replay). Normal package installation needs no source checkout; source preparation is for contributors. Maintainers can follow the [distribution guide](DISTRIBUTION.md). The SDKs are licensed under the [Apache License 2.0](../LICENSE). Third-party components retain their own licenses.
+Native SDKs use system frameworks; RN and Flutter reuse the Swift/Kotlin collectors. Browser capture loads its DOM renderer only when needed; Flutter web captures an explicitly selected Flutter subtree. Each guide covers installation, JSON/errors/files, retries, cancellation and checks. Published npm packages are `0.1.1`; this checkout targets unpublished `0.1.2` for automatic app identity and same-import RN web support. Use contributor archives for those changes until release. Native iOS remains Swift Package Manager `0.1.1` from [relay-sdk-swift](https://github.com/apal21/relay-sdk-swift). Native Android remains Maven Central `0.1.1`: `app.feedbackrelay:relay-sdk` and optional `app.feedbackrelay:relay-replay`. Flutter `0.1.0` is published on pub.dev as [`feedbackrelay`](https://pub.dev/packages/feedbackrelay) and optional [`feedbackrelay_replay`](https://pub.dev/packages/feedbackrelay_replay). Maintainers can follow the [distribution guide](DISTRIBUTION.md). The SDKs are licensed under the [Apache License 2.0](../LICENSE). Third-party components retain their own licenses.
 
 ## One send method
 
@@ -36,7 +36,7 @@ Each client has one required, immutable relay ID and allows up to four active se
 
 ## Configure a client
 
-Supply `teamId`, `relayId` and `publishableKey` at initialization. `send(data, options)` uses that fixed relay; changing destinations requires a new client. JavaScript also requires `appId`; native SDKs read the bundle/package identity, and Flutter can infer native identity or browser origin. `baseUrl` defaults to `https://api.feedbackrelay.app`. That address is a default, not a claim that a production service or account is available.
+Supply `teamId`, `relayId` and `publishableKey` at initialization. `send(data, options)` uses that fixed relay; changing destinations requires a new client. App identity defaults to the iOS bundle ID, Android package ID or browser origin. The browser origin includes scheme, host and port, without path/query/fragment; unavailable or opaque origins use `unknown`. Set `appId` only when you need an override. `baseUrl` defaults to `https://api.feedbackrelay.app`. That address is a default, not a claim that a production service or account is available.
 
 A compatible service must implement the [version-2 JSON and multipart contract](CONTRACT.md). Get the team/relay/key from that service. A publishable key identifies where submissions go; it does not prove they came from your app.
 
@@ -53,14 +53,14 @@ Swift uses `ID`/`URL` spellings, such as `teamID` and `baseURL`. Other SDKs use 
 | `teamId` | Required everywhere | Team scope in the current API route. Removing it would require changing backend routing. |
 | `relayId` | Required everywhere | The destination for this client. Create another client for another relay. |
 | `publishableKey` | Required everywhere | A revocable submission credential. It is public and does not prove app authenticity. |
-| `appId` | Required on web/RN; optional override on Swift/Kotlin/Flutter | Stable source-app metadata, not authorization. Native defaults are bundle/package IDs; Flutter web defaults to the browser origin. |
+| `appId` | Optional override | Stable source-app metadata, not authorization. Defaults to native bundle/package identity or browser origin. |
 | `baseUrl` | Default: `https://api.feedbackrelay.app` | Optional override for local testing and compatible deployments. |
 | `appVersion`, `appBuild` | Optional | Release metadata for diagnosing regressions. Native collectors, including RN, read host defaults; web supplies them explicitly. |
 | `context` | Default: empty object | Optional explicit values reused by later sends, such as user ID or screen name. |
 | `screenshot` / native `screenshotEnabled` | Default: true | Allow PNG capture, or video when a replay provider is supplied. False is a client-wide privacy ceiling. |
 | `uploadLimits` | Default: 10 files / 3 MiB each / 3 MiB combined | Local count/per-file/combined checks before file reads. The service still enforces its own limits. |
 | `replay` | Optional; no recorder by default | A provider from the separate replay module. Replaces PNG capture without adding replay code to the core SDK. |
-| `privateSelectors` | Standalone web SDK only; default: empty array | Additional CSS selectors to hide in PNGs/replay frames without changing the live page. Password/private/iframe exclusions already apply. |
+| `privateSelectors` | Browser capture; default: empty array | Additional CSS selectors to hide in PNGs/replay frames without changing the live page. Password/private/iframe exclusions already apply. Native capture does not use DOM selectors. |
 | `captureSource` | Flutter web only for capture | An explicit painted Flutter subtree, attached with the nonvisual RelayCaptureBoundary. Ordinary sends work without it; DOM selectors do not mask canvas content. |
 | `requestTimeout` | Swift only; default: 30 seconds | Optional limit for network requests. |
 | `connectTimeoutMillis`, `readTimeoutMillis` | Kotlin only; defaults: 15,000 / 30,000 | Optional connection/read limits. Keep the defaults unless the host needs different limits. |
@@ -87,7 +87,7 @@ For file parts, a field name identifies the form field. Browser File/Blob and RN
 
 The SDK generates new submission IDs, invocation timestamps, input kind, SDK/device metadata, screenshot dimensions and HTTP headers. Supply a submission ID only for retry; the service generates the receipt id and receivedAt. Replay/media IDs and upload permissions are also issued by the service. Capture and file allowances are local SDK options.
 
-The smallest setup is team, relay and key, plus appId on web/RN. Privacy, retry, cancellation and replay controls remain optional.
+The smallest setup is team, relay and key. Privacy, retry, cancellation, identity overrides and replay controls remain optional.
 
 ## Optional ten-second replay
 
@@ -121,12 +121,12 @@ Auto can remain at 1 FPS when capture cost or resource limits leave no room for 
 
 The optional recorder can export its current history without sending an event or contacting the Relay service. This is separate from `onCollected`, which supplies JSON plus an optional PNG, never video. Your app supplies the player. A preview can be unavailable while history starts, when recording is prohibited, or when the encoder/worker is unavailable.
 
-Only one local preview can be held at a time. It shares the recorder's existing lease, worker, byte and expiry limits; it does not create a second recorder. Native and Flutter-web URIs are borrowed: retain the lease or copy media before releasing it. Clean up host-owned copies. The standalone web SDK returns a Blob; its host owns/revokes its display URL. Release the SDK preview promptly; `clear`, `destroy` and expiry can invalidate SDK-owned clips. Preview creates no receipt or automatic upload. A later send freezes that send's own event history.
+Only one local preview can be held at a time. It shares the recorder's existing lease, worker, byte and expiry limits; it does not create a second recorder. Native and Flutter-web URIs are borrowed: retain the lease or copy media before releasing it. Clean up host-owned copies. Browser JavaScript, including RN web, returns a Blob; the host creates/revokes its display URL. Release the SDK preview promptly; `clear`, `destroy` and expiry can invalidate SDK-owned clips. Preview creates no receipt or automatic upload. A later send freezes that send's own event history.
 
 ## Submission flow
 
-1. Copy explicit data/context, collect available diagnostics and validate local options/files.
-2. For an ordinary client, capture a permitted app-only PNG. Capture failure or a five-second budget permits data without an image. For a replay client, freeze pre-event history instead.
+1. Record the invocation time and preserve any pre-event replay history. Copy explicit data/context, collect available diagnostics and validate local options/files.
+2. For a client without replay, capture a permitted app-only PNG. Capture failure or a five-second budget permits data without an image. Replay replaces this capture.
 3. If supplied, call `onCollected` once with the completed local snapshot and optional PNG, before any ticket, upload or event request. Flutter passes a RelayCollected object.
 4. Upload any PNG through its ticket, then submit JSON or real multipart data to the configured relay URL.
 5. Validate the event receipt and, for replay, schedule the separate media follow-up without waiting for it. Return the same event receipt so your app can show the outcome.
@@ -137,7 +137,7 @@ A PNG upload failure fails the submission; it is not silently dropped. For an ov
 
 Pass `onCollected` in the send options to inspect the collected submission before delivery. Its JSON value is the first argument, or `RelayCollected.json` on Flutter. It contains `submission` (the version-2 envelope) and optional ordered `formData` text/file descriptors. The JSON includes only a PNG descriptor, not bytes, keys or internal file URIs; explicit app data/context remain unchanged.
 
-The optional PNG value is the **actual image from that send's capture**, without another capture: Swift Data, a detached Kotlin ByteArray, a web Blob, a borrowed RN file URI or Flutter's host-owned Uint8List at `RelayCollected.screenshot`. Swift/Kotlin/web/Flutter values can be retained by your app. RN must synchronously copy its URI before the callback returns; an asynchronous copy is too late. No PNG is supplied when capture is absent or replay is configured. Video uses the optional recorder's local preview API instead.
+The optional PNG value is the **actual image from that send's capture**, without another capture: Swift Data, a detached Kotlin ByteArray, a browser Blob (also RN web), a borrowed native RN file URI or Flutter's host-owned Uint8List at `RelayCollected.screenshot`. Data/bytes/Blobs can be retained by your app. Native RN must synchronously copy its URI before the callback returns; an asynchronous copy is too late. The SDK creates no display object URL. No PNG is supplied when capture is absent or replay is configured. Video uses the optional recorder's local preview API instead.
 
 The callback runs once after successful collection/validation, before Relay delivery requests. A later delivery failure does not remove a host-owned preview. Invalid input or early cancellation may produce no callback. Observer errors are contained; web/RN do not await returned Promises. Omit the observer to avoid preview serialization/copies; the SDK adds no viewer. Clean up your own image/object URLs or files when replacing them. Only a receipt confirms acceptance. See the [types and ownership](CONTRACT.md#local-collection-observer) and platform examples.
 

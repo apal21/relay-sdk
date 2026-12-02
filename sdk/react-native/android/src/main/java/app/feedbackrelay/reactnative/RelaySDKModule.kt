@@ -46,6 +46,7 @@ class RelaySDKModule(private val context: ReactApplicationContext) : NativeRelay
     private var invalidated = false
 
     override fun createId(): String = UUID.randomUUID().toString()
+    override fun getAppId(): String = runCatching { context.applicationContext.packageName }.getOrNull() ?: "unknown"
 
     override fun collect(optionsJson: String, promise: Promise) = onMain(promise) {
         val options = JSONObject(optionsJson)

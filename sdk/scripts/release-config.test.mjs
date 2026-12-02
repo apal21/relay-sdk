@@ -19,6 +19,15 @@ function fixture(t) {
 }
 
 test('release metadata and SDK-reported versions agree', () => assert.equal(checkRelease().packages.length, 3));
+test('native distributions can version independently of npm and each other', t => {
+  const root = fixture(t);
+  for (const [path, pattern, replacement] of [
+    ['sdk/ios/Sources/RelaySDK/Models.swift', /"version": \.string\("[^"]+"\)/, '"version": .string("1.2.3")'],
+    ['sdk/android/build.gradle.kts', /^version\s*=\s*"[^"]+"/m, 'version = "2.3.4"'],
+    ['sdk/android/library/src/main/java/app/feedbackrelay/sdk/RelayModels.kt', /val version: String = "[^"]+"/, 'val version: String = "2.3.4"'],
+  ]) writeFileSync(join(root, path), readFileSync(join(root, path), 'utf8').replace(pattern, replacement));
+  assert.deepEqual(checkRelease(root).nativeVersions, { ios: '1.2.3', android: '2.3.4' });
+});
 test('refuses an unpublished private package', t => {
   const root = fixture(t);
   const path = join(root, 'sdk/react-native/package.json');
@@ -38,6 +47,17 @@ test('refuses a mismatched replay peer', t => {
   manifest.peerDependencies['@feedbackrelay/react-native'] = 'invalid';
   writeFileSync(path, JSON.stringify(manifest));
   assert.throws(() => checkRelease(root), /matching React Native/);
+});
+test('refuses mismatched runtime browser dependencies and Android diagnostic versions', t => {
+  const root = fixture(t), path = join(root, 'sdk/react-native/package.json');
+  const original = readFileSync(path, 'utf8'), manifest = JSON.parse(original);
+  manifest.dependencies['@feedbackrelay/web'] = 'invalid';
+  writeFileSync(path, JSON.stringify(manifest));
+  assert.throws(() => checkRelease(root), /exact matching web/);
+  writeFileSync(path, original);
+  const model = join(root, 'sdk/android/library/src/main/java/app/feedbackrelay/sdk/RelayModels.kt');
+  writeFileSync(model, readFileSync(model, 'utf8').replace(/val version: String = "[^"]+"/, 'val version: String = "99.0.0"'));
+  assert.throws(() => checkRelease(root), /RelayModels.kt/);
 });
 test('output refuses checkout, ancestors, existing files and symlink aliases without deleting them', t => {
   const root = fixture(t);

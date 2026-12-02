@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing release tag, such as v0.1.0
+        description: Existing npm release tag, such as v0.1.2
         required: true
         type: string
       publish_npm:
@@ -34,7 +34,7 @@ jobs:
           RELEASE_TAG: ${{ inputs.tag }}
         run: |
           if [[ ! "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
-            echo "Use an existing stable version tag, such as v0.1.0."
+            echo "Use an existing stable npm version tag, such as v0.1.2."
             exit 1
           fi
           if [[ "$GITHUB_REF" != "refs/tags/$RELEASE_TAG" ]]; then
@@ -61,12 +61,12 @@ jobs:
           import { appendFileSync } from 'node:fs';
           import { execFileSync } from 'node:child_process';
           import { checkRelease } from './sdk/scripts/release-config.mjs';
-          const { version } = checkRelease();
+          const { version, nativeVersions } = checkRelease();
           if (`v${version}` !== process.env.RELEASE_TAG) throw new Error('The tag must match the package version.');
           if (execFileSync('git', ['status', '--porcelain'], { encoding: 'utf8' }).trim()) throw new Error('The checkout must be clean.');
           const commit = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
           if (commit !== process.env.GITHUB_SHA) throw new Error('The workflow and package source commits must match.');
-          appendFileSync(process.env.GITHUB_OUTPUT, `version=${version}\ncommit=${commit}\n`);
+          appendFileSync(process.env.GITHUB_OUTPUT, `version=${version}\ncommit=${commit}\nandroid_version=${nativeVersions.android}\n`);
           NODE
 
       - name: Check release tooling
@@ -103,7 +103,7 @@ jobs:
 
       - name: Collect local Android Maven repository
         env:
-          RELEASE_VERSION: ${{ steps.release.outputs.version }}
+          RELEASE_VERSION: ${{ steps.release.outputs.android_version }}
         run: |
           for artifact in relay-sdk relay-replay; do
             destination="$RUNNER_TEMP/relay-distribution/android/app/feedbackrelay/$artifact"

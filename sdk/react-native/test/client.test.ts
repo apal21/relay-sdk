@@ -12,8 +12,9 @@ function mock() {
   let index = 0;
   const calls: { method: string; value: string }[] = [];
   const native: NativeBridge = {
+    getAppId: () => 'app.example',
     createId: () => `00000000-0000-4000-8000-${String(++index).padStart(12, '0')}`,
-    async collect(value) { calls.push({ method: 'collect', value }); return JSON.stringify({ app: { id: 'app.example' }, device: { memoryTotalBytes: 1234 } }); },
+    async collect(value) { calls.push({ method: 'collect', value }); return JSON.stringify({ app: { id: JSON.parse(value).appId }, device: { memoryTotalBytes: 1234 } }); },
     async inspectFiles(value) { calls.push({ method: 'inspectFiles', value }); return JSON.stringify({ attachments: JSON.parse(value).attachmentURIs.map(() => 12) }); },
     async capture(value) { calls.push({ method: 'capture', value }); return 'null'; },
     async release(value) { calls.push({ method: 'release', value }); },
@@ -82,6 +83,43 @@ test('factory validates configuration and requires the native module', () => {
     assert.throws(() => createClient(m.native, { ...configuration, ...changes } as never), TypeError);
   }
   assert.equal(m.calls.length, 0);
+});
+
+test('omitted app identity is read once before replay attaches and stays fixed for delivery', async t => {
+  const calls = network(t), m = mock(), replay = replayMock(); let reads = 0;
+  m.native.getAppId = () => { reads++; return 'native.example'; };
+  const defaults = { ...configuration, replay: replay.provider }; delete defaults.appId;
+  const relay = createClient(m.native, defaults);
+  assert.equal(reads, 1); assert.equal(replay.scopes[0].appId, 'native.example');
+  m.native.getAppId = () => { throw new Error('Identity changed after initialization'); };
+  await relay.send({ message: 'Use the same identity' });
+  assert.equal(JSON.parse(m.calls.find(call => call.method === 'collect')!.value).appId, 'native.example');
+  assert.equal(JSON.parse(calls[0].init.body as string).app.id, 'native.example');
+  relay.destroy();
+});
+
+test('explicit app identity is validated and never reads the native default', async t => {
+  const calls = network(t), m = mock(); let reads = 0;
+  Object.defineProperty(m.native, 'getAppId', { get() { reads++; throw new Error('Unavailable'); } });
+  await createClient(m.native, { ...configuration, appId: ' custom.example ' }).send({});
+  assert.equal(JSON.parse(calls[0].init.body as string).app.id, 'custom.example');
+  for (const appId of ['', ' ', null, 42, 'x'.repeat(513)]) assert.throws(() => createClient(m.native, { ...configuration, appId } as never), TypeError);
+  assert.equal(reads, 0);
+});
+
+test('failed or invalid native app identity falls back without preventing delivery', async t => {
+  const calls = network(t), defaults = { ...configuration }; delete defaults.appId;
+  for (const value of [undefined, null, 42, '', ' ', 'x'.repeat(513)]) {
+    const m = mock(); m.native.getAppId = () => value as string;
+    await createClient(m.native, defaults).send({});
+    assert.equal(JSON.parse(calls.at(-1)!.init.body as string).app.id, 'unknown');
+  }
+  const throwing = mock(); throwing.native.getAppId = () => { throw new Error('Unavailable'); };
+  await createClient(throwing.native, defaults).send({});
+  assert.equal(JSON.parse(calls.at(-1)!.init.body as string).app.id, 'unknown');
+  const olderBridge = mock(); delete (olderBridge.native as Partial<NativeBridge>).getAppId;
+  await createClient(olderBridge.native, defaults).send({});
+  assert.equal(JSON.parse(calls.at(-1)!.init.body as string).app.id, 'unknown');
 });
 
 test('base URLs reject empty delimiters without rejecting encoded path characters', async t => {
@@ -167,6 +205,43 @@ test('context replacement, per-send override and clearing are detached and do no
   await relay.send(null); relay.clearContext(); await relay.send(null);
   assert.deepEqual(calls.filter(call => call.init.method === 'POST').map(call => JSON.parse(call.init.body as string).context), [{ only: true }, { user: { id: 'one' } }, {}]);
   assert.throws(() => relay.setContext({ value: NaN }), TypeError);
+});
+
+test('invocation context remains fixed when reading options replaces stored context', async t => {
+  const calls = network(t), relay = createClient(mock().native, { ...configuration, context: { before: true } });
+  await relay.send({}, { get screenshot() { relay.setContext({ after: true }); return false; } });
+  await relay.send({});
+  assert.deepEqual(calls.map(call => JSON.parse(call.init.body as string).context), [{ before: true }, { after: true }]);
+});
+
+test('invalid per-send context releases replay without native collection or delivery', async t => {
+  const calls = network(t), m = mock(), replay = replayMock();
+  const relay = createClient(m.native, { ...configuration, replay: replay.provider });
+  for (const context of [null, [], { invalid: NaN }]) {
+    await assert.rejects(relay.send({}, { context } as never), code('invalid-data'));
+    assert.equal(replay.cancelled.at(-1), replay.frozen.at(-1)!.submissionId);
+  }
+  assert.equal(replay.frozen.length, 3); assert.equal(replay.cancelled.length, 3);
+  assert.equal(m.calls.length, 0); assert.equal(calls.length, 0);
+});
+
+test('cancellation or destruction during context inspection prevents native collection', async t => {
+  const calls = network(t);
+  for (const destroy of [false, true]) {
+    const m = mock(), replay = replayMock(), controller = new AbortController();
+    const relay = createClient(m.native, { ...configuration, replay: replay.provider });
+    await assert.rejects(relay.send({}, {
+      signal: controller.signal,
+      get context() {
+        if (destroy) relay.destroy(); else controller.abort();
+        return { oldUser: true };
+      },
+    }), code('cancelled'));
+    assert.equal(replay.frozen.length, 1);
+    assert.ok(replay.cancelled.includes(replay.frozen[0].submissionId));
+    assert.equal(m.calls.some(call => call.method === 'collect'), false);
+  }
+  assert.equal(calls.length, 0);
 });
 
 test('factory rejects malformed local upload limits without collection or network', async t => {
@@ -368,7 +443,7 @@ test('reentrant destruction during context copying cannot restore retired identi
 
 test('invalid send options retain a usable generated submission ID', async t => {
   const calls = network(t); const relay = createClient(mock().native, configuration);
-  for (const options of [{ submissionId: 'bad' }, { screenshot: 'yes' }, { context: [] }, { signal: {} }, { onCollected: true }]) {
+  for (const options of [{ submissionId: 'bad' }, { screenshot: 'yes' }, { signal: {} }, { onCollected: true }]) {
     await assert.rejects(relay.send({}, options as never), code('invalid-options'));
   }
   assert.equal(calls.length, 0);
@@ -661,7 +736,8 @@ test('replay freezes before caller inspection and rejected data releases its his
   const calls = network(t); const replay = replayMock(); const m = mock();
   const relay = createClient(m.native, { ...configuration, replay: replay.provider });
   const input = new Proxy({}, { ownKeys() { assert.equal(replay.frozen.length, 1); return []; } });
-  await relay.send(input);
+  const context = new Proxy({ user: 'before' }, { ownKeys(value) { assert.equal(replay.frozen.length, 1); return Reflect.ownKeys(value); } });
+  await relay.send(input, { get context() { assert.equal(replay.frozen.length, 1); return context; } });
   await assert.rejects(relay.send({ text: 'x'.repeat(65 * 1024) }), code('invalid-data'));
   assert.equal(calls.length, 1);
   assert.deepEqual(replay.cancelled, [replay.frozen.at(-1)!.submissionId]);

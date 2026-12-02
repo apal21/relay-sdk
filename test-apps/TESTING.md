@@ -4,9 +4,9 @@ This lists expected behavior; it does not mean every case has passed. See the [c
 
 Keep the [local endpoint](server/README.md) running for delivery checks; the offline-preview case deliberately stops it. Test web, Kotlin Android, Swift iOS, Expo Android, Expo iOS and Expo Web **one at a time**. Use synthetic data. App controls vary; API-only cases belong in SDK tests rather than adding SDK UI to expose them.
 
-Web and Expo target the published npm release `0.1.1`. Run `npm run setup` in the app folder to select that version or `npm ci` to restore its locked dependencies. The SDK lockfile entries must resolve to `https://registry.npmjs.org/`. Contributors can use `npm run setup:local` for unpublished edits without changing registry manifest/lockfile pins. Native iOS uses the public GitHub Swift package at exactly `0.1.1`, with its release commit pinned in `Package.resolved`. Local edits under `sdk/ios` do not affect that app. Native Kotlin uses Maven Central `0.1.1` by default; contributors can select SDK source with `-PrelaySdkSource=local`.
+The web/Expo manifests target unpublished npm `0.1.2`. Run `npm run setup:local` in the app folder before testing; `npm ci` or registry setup cannot install this unreleased version. Local setup installs prepared archives without changing manifest/lockfile versions. React Native Web uses the same core/replay imports as native, without a host web adapter or separate web SDK dependency. Native iOS uses the public GitHub Swift package at exactly `0.1.1`, with its release commit pinned in `Package.resolved`. Local edits under `sdk/ios` do not affect that app. Native Kotlin uses Maven Central `0.1.1` by default; contributors can select SDK source with `-PrelaySdkSource=local`.
 
-The Android connection-reuse fix is included in published `0.1.1`. Registry checks passed in Chromium/WebKit, all seven Android UI groups and all eleven iOS scenarios across full/focused runs. Earlier local-patch measurements remain separate in the verification record.
+The Android connection-reuse fix is included in published `0.1.1`. Its historical registry checks passed in Chromium/WebKit, all seven Android UI groups and all eleven iOS scenarios across full/focused runs. These do not verify the unreleased `0.1.2` React Native Web implementation. Earlier local-patch measurements remain separate in the verification record.
 
 ## Core send cases
 
@@ -45,16 +45,19 @@ Every SDK sender path, including errors, files, independent clients and retries,
 | Bounded app history | Complete more than five collected attempts | Only the latest five local records remain |
 | Observer fault | SDK tests throw/reject from onCollected | Delivery still proceeds unless canceled; no observer rejection escapes |
 | Native PNG ownership | Retain/change a Kotlin detached PNG copy or retain Swift Data | Host preview remains usable; SDK delivery bytes are unchanged |
-| RN PNG borrow | Copy the callback URI synchronously into host cache | Owned image remains visible after callback/failure; no async copy, retained SDK URI or SDK-file deletion |
+| Native RN PNG borrow | Copy the callback URI synchronously into host cache | Owned image remains visible after callback/failure; no async copy, retained SDK URI or SDK-file deletion |
+| RN Web PNG | Read the callback's Blob and create a host object URL | Image displays without native/file APIs; the host revokes its URL on replacement/clear, and the SDK creates no display URL |
 | Replay | Enable replay, build history and Send | JSON has no PNG/video; a separate local player shows existing history independently of acceptance, while upload status remains separate |
 
-The callback runs before HTTP delivery. Its JSON is binary/URI-free; the optional second argument carries actual PNG media using platform ownership rules. Native RN copies its borrowed URI synchronously before return. No read-server action or server echo supplies local records/images/video. Use synthetic data. A receipt alone confirms acceptance.
+The callback runs before HTTP delivery. Its JSON is binary/URI-free; the optional second argument carries actual PNG media using platform ownership rules. Native RN copies its borrowed URI synchronously before return; RN Web receives a Blob. No read-server action or server echo supplies local records/images/video. Use synthetic data. A receipt alone confirms acceptance.
 
 ## Configuration and destinations
 
 | Case | Action | Expected result |
 | --- | --- | --- |
 | Local options | Connect/Apply with valid URL, team, relay and capture options | Client is local; sends use POST and never fetch settings |
+| Inferred app identity | Web/RN SDK test: omit appId, then supply an override | Defaults to the browser origin, iOS bundle ID or Android package name; explicit override wins |
+| Shared React Native imports | Build the Expo app for native and web | Same core/replay imports select the platform implementation; no host web adapter or standalone web SDK installation |
 | Server rejection | Use relay `disabled` with capture off | Delivery failure; no false receipt |
 | Invalid local options | Bad URL/relay or invalid replay FPS in app controls | Visible validation failure; no silent destination change |
 | Missing relay/wrong URL | Mistype input | Visible failure, never false success |
@@ -146,10 +149,10 @@ Replay is off by default. Enable its app switch, select auto (1–5 FPS) or fixe
 | Background/protection | Background app, or Android Secure window | No protected/background capture; event sending remains usable |
 | Async failure | `replay-upload-fail` or `replay-complete-fail` | Event remains accepted; media can stay pending or unknown if a best-effort request fails |
 | Replay retry | SDK/API check: retry the same accepted submission ID after media/completion failure | Reuse the original frozen clip within its 60-second lease; no newer history or automatic retry. After expiry, omit video |
-| Reused upload connection | With npm `0.1.1`, run the focused replay UI checks against `upload-disconnect-once` | Each video sees one disconnect before `100 Continue`, one complete binary POST and matching MP4 bytes/hash; both attachments reach ready |
+| Reused upload connection | On Android, run the focused replay UI checks against `upload-disconnect-once` | Each video sees one disconnect before `100 Continue`, one complete binary POST and matching MP4 bytes/hash; both attachments reach ready |
 | Plain HTML | Submit without SDK enhancement | No recorder, diagnostics, screenshot or replay |
 
-Local video playback uses the recorder's preview API, not a server download or receipt. `onCollected` separately supplies JSON and an optional actual PNG; it never supplies video. A preview does not send or reserve a submission ID. Native players use host-owned cached copies; browser players use one revocable object URL.
+Local video playback uses the recorder's preview API, not a server download or receipt. `onCollected` separately supplies JSON and an optional actual PNG; it never supplies video. A preview does not send or reserve a submission ID. React Native previews expose `uri` on native or `video: Blob` on web and must be released with `release()`. Native players use host-owned cached copies; browser players use one host-created, revocable object URL.
 
 Replay protocol states are `pending`, `ready`, `omitted`, `failed` and `expired`. Ready means the service completed the media association; a local file or successful binary upload alone is not enough. A completion request can fail after the service committed it, so a failed response is not proof that replay failed.
 

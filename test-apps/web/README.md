@@ -8,11 +8,13 @@ Install Node.js 26/npm. Browser core API floors are Chrome/Edge 93+, Firefox 92+
 
 ```sh
 cd "/path/to/relay-sdk/test-apps/web"
-npm ci
+npm run setup:local
 npm run dev
 ```
 
-The app uses published `@feedbackrelay/web@0.1.1` from npm. `npm run setup` selects that version and `npm ci` restores the locked app dependencies. Open [http://127.0.0.1:4174/](http://127.0.0.1:4174/). Leave Vite running and stop it with Control+C when done. Port 4174 is fixed because the endpoint allows that browser address.
+This checkout targets unpublished `0.1.2`. Local setup prepares/installs the SDK archive and app dependencies; use it rather than `npm ci` or registry setup until that version is released. For your own app, `npm install @feedbackrelay/web` installs the current published release.
+
+Open [http://127.0.0.1:4174/](http://127.0.0.1:4174/). Leave Vite running and stop it with Control+C when done. Port 4174 is fixed because the endpoint allows that browser address. In the `0.1.2` source, only `teamId`, `relayId` and `publishableKey` are required; optional `appId` overrides the inferred browser origin.
 
 ## 2. Try the paths
 
@@ -37,7 +39,7 @@ Public/private/password regions test DOM capture exclusions. The results area is
 
 ## 3. Rebuild and check
 
-Local SDK edits do not change the installed npm package. Contributors can stop Vite, run `npm run setup:local`, then restart to test unpublished edits. This temporarily installs local packages while preserving registry manifest/lockfile pins. Run `npm ci` or `npm run setup` to restore the installed npm release. Do not edit node_modules.
+Local SDK edits do not change the installed archive. Stop Vite, rerun `npm run setup:local`, then restart. This preserves manifest/lockfile versions. Do not edit node_modules.
 
 ```sh
 npm run typecheck
@@ -47,7 +49,7 @@ npm run preview
 
 Build writes `dist/`; preview serves that output on port 4174. Stop dev before preview. Run browser/native checks one at a time.
 
-With npm `0.1.1`, this app's TypeScript/Vite build passed. The separate Expo Web consumer passed eleven scenario groups each in Chromium/WebKit, checking that accepted submissions report SDK version `0.1.1`. This does not imply a full standalone-app UI run in those engines.
+The following results used npm `0.1.1`, not the unreleased `0.1.2` source. This app's TypeScript/Vite build passed. The separate Expo Web consumer passed eleven scenario groups each in Chromium/WebKit, checking that accepted submissions report SDK version `0.1.1`. This does not imply a full standalone-app UI run in those engines.
 
 Firefox was not rerun after its earlier host launch failure. The [consumer matrix](../README.md#verification) and [verification record](../../sdk/VALIDATION.md) preserve the exact scope and earlier `0.1.0` UI results.
 
@@ -55,11 +57,11 @@ Firefox was not rerun after its earlier host launch failure. The [consumer matri
 
 | Problem | Action |
 | --- | --- |
-| Missing SDK package | Run setup from this folder before starting Vite. |
+| Missing SDK package | Run setup:local from this folder before starting Vite. |
 | Port 4174 busy | Reuse the existing app or stop its Terminal before starting another. |
 | Service unavailable | Start the fixture on 8787 and check its health page/app URL. The separate port-8000 backend uses a different contract; a collected preview is not acceptance. |
 | Capture incomplete | Check private markings, local capture controls, replay state and DOM-rendering limitations. |
 | HTML page shows JSON | Expected: the plain HTML contract has no success redirect/UI. |
-| SDK behavior stale | Setup uses the pinned npm release; use setup:local for unpublished SDK edits, then reload. |
+| SDK behavior stale | Rerun setup:local for SDK edits, then restart Vite. |
 
 Use the [standalone web SDK guide](../../sdk/web/README.md) for your own integration.

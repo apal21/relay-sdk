@@ -23,7 +23,7 @@ class ContentUriTests : Instrumentation() {
         try {
             val module = RelaySDKModule(BridgeReactContext(targetContext.applicationContext))
             val base = "content://app.feedbackrelay.reactnative.inspection-tests/"
-            val cases = listOf("known-pipe", "regular", "empty-pipe", "throwing-resolve", "throwing-inspection-reject", "throwing-collect")
+            val cases = listOf("app-id", "known-pipe", "regular", "empty-pipe", "throwing-resolve", "throwing-inspection-reject", "throwing-collect")
             try {
                 cases.forEachIndexed { index, path ->
                     val status = Bundle().apply {
@@ -33,6 +33,10 @@ class ContentUriTests : Instrumentation() {
                     sendStatus(1, status)
                     val id = UUID.randomUUID().toString()
                     try {
+                        if (path == "app-id") {
+                            check(module.getAppId() == targetContext.applicationContext.packageName)
+                            sendStatus(0, status); return@forEachIndexed
+                        }
                         if (path == "throwing-collect") check(request(true) { module.collect("invalid-json", it) }.error == "E_RELAY")
                         check(request { module.collect(JSONObject().put("operationId", id).put("appId", "app.feedbackrelay.inspection.test").toString(), it) }.error == null)
                         val source = when (path) { "throwing-inspection-reject" -> "known-pipe"; "throwing-resolve", "throwing-collect" -> "regular"; else -> path }
