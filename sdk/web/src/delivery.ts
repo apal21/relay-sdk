@@ -138,18 +138,20 @@ function waitForRetry(delayMs: number, signal: AbortSignal): Promise<void> {
   });
 }
 
-async function requestWithRetry(url: string, init: RequestInit, signal: AbortSignal, deadline: number, json = true): Promise<unknown> {
+export async function requestWithRetry(url: string, init: RequestInit, signal: AbortSignal, deadline: number, {
+  json = true, now = () => performance.now(), maxAttempts = MAX_ATTEMPTS,
+}: { json?: boolean; now?: () => number; maxAttempts?: number } = {}): Promise<unknown> {
   let lastError: RelayTransportError | undefined;
   for (let attempt = 1; ; attempt++) {
-    const remaining = Math.ceil(deadline - performance.now());
+    const remaining = Math.ceil(deadline - now());
     if (remaining <= 0) throw lastError ?? new RelayTransportError("Relay delivery budget expired.", true);
     try {
       return await request(url, init, signal, json, Math.min(remaining, REQUEST_TIMEOUT_MS));
     } catch (error) {
-      if (signal.aborted || !(error instanceof RelayTransportError) || !error.retryable || attempt === MAX_ATTEMPTS) throw error;
+      if (signal.aborted || !(error instanceof RelayTransportError) || !error.retryable || attempt === maxAttempts) throw error;
       const jitter = Math.max(1, Math.ceil(Math.random() * INITIAL_BACKOFF_MS * 2 ** (attempt - 1)));
       const delay = (error.details?.retryAfterMs ?? 0) + jitter;
-      if (delay >= deadline - performance.now()) throw error;
+      if (delay >= deadline - now()) throw error;
       lastError = error;
       await waitForRetry(delay, signal);
     }
@@ -201,7 +203,7 @@ export function createTransport(options: Pick<RelayOptions, "baseUrl" | "teamId"
           multipart.append(name, value);
         }
         multipart.append("file", image.blob, `${report.submissionId}.png`);
-        await requestWithRetry(httpURL(ticket.url, false), { method: "POST", body: multipart }, signal, deadline, false);
+        await requestWithRetry(httpURL(ticket.url, false), { method: "POST", body: multipart }, signal, deadline, { json: false });
         uploadId = ticket.uploadId;
       }
       const receipt = accepted(await post(endpoint, { ...metadata, ...(screenshot ? { screenshot, uploadId } : {}) }, signal, deadline, multipart));

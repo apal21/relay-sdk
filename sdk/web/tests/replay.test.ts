@@ -249,11 +249,29 @@ describe("optional local video recorder", () => {
     expect(fetcher.mock.calls[2]![0]).toBe("https://api.example.test/v1/sdk/teams/team/relays/contact/replays/media/complete");
     expect(JSON.parse(fetcher.mock.calls[2]![1].body)).toEqual({});
   });
-  it("retains failed media without an automatic retry or an extra omission request", async () => {
+  it("retries transient replay completion without requesting a new ticket or uploading again", async () => {
+    vi.spyOn(Math, "random").mockReturnValue(0.9);
     const fetcher = vi.fn().mockResolvedValueOnce(response({ id: "media", status: "pending", upload: { url: "https://bucket.example.test", fields: {} } }))
-      .mockResolvedValueOnce(response({}, false)).mockResolvedValueOnce(response({ id: "media", status: "ready" })); vi.stubGlobal("fetch", fetcher);
+      .mockResolvedValueOnce(response(undefined))
+      .mockResolvedValueOnce(new Response(null, { status: 502 }))
+      .mockResolvedValueOnce(new Response(null, { status: 429, headers: { "Retry-After": "2" } }))
+      .mockResolvedValueOnce(response({ id: "media", status: "ready" }));
+    vi.stubGlobal("fetch", fetcher);
     const attachment = recorder().attach(scope); await vi.advanceTimersByTimeAsync(100);
-    const lease = attachment.freeze("event", false, true); expect(() => lease.accepted(receipt())).not.toThrow(); await vi.advanceTimersByTimeAsync(0);
+    attachment.freeze("event", false, true).accepted(receipt()); await vi.advanceTimersByTimeAsync(0);
+    expect(fetcher).toHaveBeenCalledTimes(3);
+    await vi.advanceTimersByTimeAsync(450); expect(fetcher).toHaveBeenCalledTimes(4);
+    await vi.advanceTimersByTimeAsync(2_899); expect(fetcher).toHaveBeenCalledTimes(4);
+    await vi.advanceTimersByTimeAsync(1); expect(fetcher).toHaveBeenCalledTimes(5);
+    expect(fetcher.mock.calls.slice(2).map(([url, init]) => [url, init.body])).toEqual(Array.from({ length: 3 }, () => [
+      "https://api.example.test/v1/sdk/teams/team/relays/contact/replays/media/complete", "{}",
+    ]));
+  });
+  it("retains terminal failures for explicit retry without an extra omission request", async () => {
+    const fetcher = vi.fn().mockResolvedValueOnce(response({ id: "media", status: "pending", upload: { url: "https://bucket.example.test", fields: {} } }))
+      .mockResolvedValueOnce(new Response(null, { status: 403 })).mockResolvedValueOnce(response({ id: "media", status: "ready" })); vi.stubGlobal("fetch", fetcher);
+    const attachment = recorder().attach(scope); await vi.advanceTimersByTimeAsync(100);
+    const lease = attachment.freeze("event", false, true); expect(() => lease.accepted(receipt())).not.toThrow(); await vi.advanceTimersByTimeAsync(2_000);
     expect(fetcher).toHaveBeenCalledTimes(2);
     attachment.freeze("event", true, true).accepted(receipt()); await vi.advanceTimersByTimeAsync(0);
     expect(fetcher).toHaveBeenCalledTimes(3); expect(mux).toHaveBeenCalledOnce();

@@ -1,5 +1,5 @@
 import { captureReplayFrame } from "./capture";
-import { httpURL, request } from "./delivery";
+import { httpURL, requestWithRetry } from "./delivery";
 import { muxMP4, validateAVC, type ReplaySample } from "./replay-mp4";
 import type { RelayReceipt, RelayReplayAttachment, RelayReplayLease, RelayReplayProvider } from "./types";
 
@@ -25,9 +25,10 @@ let activeRecorder: object | undefined;
 async function deliver(scope: Scope, id: string, snapshot: Movie | { omitted: string }, signal: AbortSignal, deadline: number): Promise<void> {
   const endpoint = `${scope.baseUrl}/v1/sdk/teams/${encodeURIComponent(scope.teamId)}/relays/${encodeURIComponent(scope.relayId)}/replays`;
   const check = () => { if (signal.aborted || Date.now() >= deadline) throw new Error("Replay expired."); };
+  const retry = { now: Date.now, maxAttempts: 6 };
   const post = async (url: string, body: unknown) => {
     check();
-    const result = await request(url, { method: "POST", headers: { "X-Relay-Key": scope.publishableKey, "Content-Type": "application/json" }, body: JSON.stringify(body) }, signal);
+    const result = await requestWithRetry(url, { method: "POST", headers: { "X-Relay-Key": scope.publishableKey, "Content-Type": "application/json" }, body: JSON.stringify(body) }, signal, deadline, retry);
     check(); return result;
   };
   const descriptor = "video" in snapshot ? {
@@ -48,7 +49,7 @@ async function deliver(scope: Scope, id: string, snapshot: Movie | { omitted: st
   }
   form.append("file", snapshot.video, `${id}.mp4`);
   check();
-  await request(httpURL(upload.url, false), { method: "POST", body: form }, signal, false);
+  await requestWithRetry(httpURL(upload.url, false), { method: "POST", body: form }, signal, deadline, { ...retry, json: false });
   const completed = await post(`${endpoint}/${encodeURIComponent(ticket.id)}/complete`, {});
   if (!completed || typeof completed !== "object" || !("id" in completed) || completed.id !== ticket.id || !("status" in completed) || completed.status !== "ready") throw new Error("Invalid replay completion.");
 }
