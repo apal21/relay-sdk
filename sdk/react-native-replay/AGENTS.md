@@ -1,5 +1,7 @@
 # React Native replay agent guide
 
+Use this addon only when the developer explicitly requests replay. Reading this guide does not request recording. Otherwise, integrate the basic SDK and skip this addon's installation, imports and configuration. Preserve existing replay that the developer has explicitly requested.
+
 Read [README.md](README.md) and the host instructions. This optional package extends @feedbackrelay/react-native without adding encoders to core.
 
 ## Public integration

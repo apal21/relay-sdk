@@ -1,5 +1,7 @@
 # Web agent guide
 
+Integrate the basic SDK by default. Add replay dependencies, imports, configuration or recording only when the developer explicitly requests replay. Otherwise, skip replay sections. Preserve existing replay that the developer has explicitly requested.
+
 Read the host instructions and [README.md](README.md). Keep the host's UI/framework.
 
 ## Integrate

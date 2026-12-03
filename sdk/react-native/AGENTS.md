@@ -1,12 +1,14 @@
 # React Native agent guide
 
+Integrate the basic SDK by default. Add replay dependencies, imports, configuration or recording only when the developer explicitly requests replay. Otherwise, skip replay sections. Preserve existing replay that the developer has explicitly requested.
+
 Read the host instructions and [README.md](README.md). Use the host's UI.
 
 ## Integrate
 
 Use Node.js 26/npm for this checkout's build and packaging commands; Node is a development tool, not a device/browser requirement.
 
-For unpublished source, run `node sdk/scripts/prepare-npm.mjs /absolute/empty/output` from the repository root. It prepares matching web/core/addon archives serially. Install the matching web and core archives together in a host, plus replay when needed; do not rely on npm to resolve an unpublished exact web dependency. Ordinary registry installs resolve it automatically.
+For unpublished source, run `node sdk/scripts/prepare-npm.mjs /absolute/empty/output` from the repository root. It prepares matching web/core/addon archives serially. Install the matching web and core archives together in a host, plus replay only when explicitly requested; do not rely on npm to resolve an unpublished exact web dependency. Ordinary registry installs resolve it automatically.
 
 Install @feedbackrelay/react-native@0.1.2 from npm. This version adds automatic browser support and inferred app identity. Use the README's local archives only for unpublished changes. Native targets use RN >=0.86.3 <0.87, New Architecture and compatible React ^19.2.3. Core minimums are iOS 15.1/API 24; replay recording needs Android API 26+. RN 0.86.3 iOS tooling needs Xcode 16.1+; hosts may require higher OS versions. Install pods and rebuild. The npm package includes native sources, so no standalone CocoaPods or Maven registry package is needed. Expo native targets need a native build; Expo Go and Legacy Architecture are unsupported. React Native Windows/macOS are unsupported.
 

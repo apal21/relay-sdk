@@ -1,5 +1,7 @@
 # Flutter agent guide
 
+Integrate the basic SDK by default. Add replay dependencies, imports, configuration or recording only when the developer explicitly requests replay. Otherwise, skip replay sections. Preserve existing replay that the developer has explicitly requested.
+
 Read the host's instructions and [README.md](README.md). Use the app's existing UI, lifecycle and error handling. Install `feedbackrelay` `^0.1.0` with `flutter pub add feedbackrelay:^0.1.0`. Normal integration needs no source checkout or Node/npm preparation. Source preparation belongs to the README's contributor section; do not publish a new version without authorization.
 
 ## Public integration
