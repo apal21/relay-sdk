@@ -1,6 +1,6 @@
 # Expo Relay test app
 
-One app tests the React Native SDK on Android, iOS and Expo Web. Version `0.1.2` uses the same core/replay imports on every platform, without a host web adapter. The host owns all form/status controls. No production backend, AWS account, EAS service or Expo account is needed. Expo Go is unsupported for native targets because Relay includes native code. Use synthetic data only.
+One app tests the React Native SDK on Android, iOS and Expo Web. It uses the same core/replay imports on every platform, without a host web adapter. The host owns all form/status controls. No production backend, AWS account, EAS service or Expo account is needed. Expo Go is unsupported for native targets because Relay includes native code. Use synthetic data only.
 
 ## 1. Prepare
 
@@ -19,9 +19,9 @@ cd "/path/to/relay-sdk/test-apps/expo"
 npm ci
 ```
 
-The app targets npm `0.1.2`. `npm ci` installs its locked dependencies; `npm run setup` downloads the SDK versions selected in its manifest. Neither includes local SDK edits.
+The app targets npm `0.1.3`. `npm ci` installs its locked dependencies; `npm run setup` downloads the SDK versions selected in its manifest. Neither includes local SDK edits.
 
-For your own app, use `npm install @feedbackrelay/react-native @feedbackrelay/react-native-replay`. The `0.1.2` integration needs no separate `@feedbackrelay/web` dependency or standalone Swift/Kotlin installation. Only `teamId`, `relayId` and `publishableKey` are required. Optional `appId` overrides the inferred iOS bundle ID, Android package name or browser origin.
+For your own app, use `npm install @feedbackrelay/react-native @feedbackrelay/react-native-replay`. The current integration needs no separate `@feedbackrelay/web` dependency or standalone Swift/Kotlin installation. Only `teamId`, `relayId` and `publishableKey` are required. Optional `appId` overrides the inferred iOS bundle ID, Android package name or browser origin.
 
 ## 3. Android
 
@@ -89,9 +89,11 @@ npm run prebuild
 
 This disposable test host's script uses `--clean --no-install`, recreating its ignored native folders. Do not use clean prebuild indiscriminately in a real app with hand-edited native projects. Then repeat the appropriate native run command. Do not edit node_modules or generated native files as a permanent fix. JavaScript-only SDK edits still require setup:local and a Metro restart.
 
-With registry-installed npm `0.1.2`, the five player-lifecycle scenarios, Web export and twelve browser scenario groups each in Chromium/WebKit passed. WebKit also decoded/played a local MP4 offline without Relay requests. Android passed all seven groups in one completed Pixel 10/Android 17/API 37 emulator run, checking inferred identity, PNG, exact file hashes, two ready MP4 uploads and recovery from three intentional connection drops. The Android harness checked preview creation, not playback-clock advancement.
+Registry-installed npm `0.1.3` passed the five player-lifecycle regressions, production Web export and all twelve browser scenario groups in each of Chromium and WebKit.
 
-On iPhone 18 Pro Simulator/iOS 27, all eleven `0.1.2` cases passed: nine in the initial run and the remaining two in a focused rerun. The initial failures were a Simulator app-launch timeout and a test leaving replay off; both passed on rerun. Native preview preparation and a ready MP4 upload were verified, without a playback-clock assertion. This was not one clean eleven-case run. No physical phones were tested, and Firefox could not launch on this host. Earlier `0.1.1` registry runs and prepublication `0.1.2` source checks remain separate in the [verification record](../../sdk/VALIDATION.md).
+Android passed all seven UI groups in one clean Pixel 10/Android 17/API 37 emulator run: thirteen submissions, seven PNGs, two ready MP4s and recovery from three intentional connection drops. iOS passed all eleven cases in one clean iPhone 18 Pro/iOS 27 Simulator run: fourteen submissions, eight PNGs and one ready MP4.
+
+These video checks confirm preview preparation and accepted uploads, not playback-clock advancement. Targets ran one at a time. No physical phones, performance or broad OS-lifecycle checks were run; Firefox remains unverified. The [verification record](../../sdk/VALIDATION.md) preserves media evidence and earlier releases separately.
 
 ## 8. Repeat automated checks
 
@@ -139,7 +141,7 @@ npm run test:web
 
 The browser suite serves `dist/` itself on port 8081 and uses the web SDK's installed Playwright tools/browser runtimes. Install those browsers through the web SDK's development commands first. It attempts Chromium, Firefox and WebKit serially by default; select engines with `npm run test:web -- chromium webkit`. An engine that cannot launch is reported as UNAVAILABLE and returns a nonzero result, not a pass. Expo's React page needs JavaScript; this suite tests its normal HTML action and SDK enhancement after rendering, not initial JavaScript-disabled rendering.
 
-The `0.1.2` Chromium/WebKit runs covered inferred/overridden identity, HTML action, enhanced FormData/PNG, JSON, errors/cycles, multipart file bytes, URI-shaped JSON, capture restrictions, validation, retry/upload failure, replay lifecycle and cancellation/destruction, including two-relay sends without media after recorder destruction. Replay cases permit an omission when encoding is unavailable; the separate WebKit playback check required a real MP4. Firefox could not launch because of host renderer/framebuffer errors before SDK assertions ran.
+The npm `0.1.3` Chromium/WebKit runs passed all twelve scenario groups per engine. Replay cases permit an omission when encoding is unavailable, so a passed suite does not guarantee video support in every browser. Playback-clock advancement was not asserted; Firefox remains unverified.
 
 See the [consumer results](../README.md#verification) and [SDK record](../../sdk/VALIDATION.md) for executed checks and browser limitations.
 
@@ -148,7 +150,7 @@ See the [consumer results](../README.md#verification) and [SDK record](../../sdk
 | Problem | Action |
 | --- | --- |
 | Native module missing | Use an installed development/production native build, not Expo Go; setup and rebuild. |
-| Built-in web support missing | Check that npm `0.1.2` is installed, then restart Metro. The integration needs only the React Native core/replay packages. |
+| Built-in web support missing | Check that npm `0.1.3` is installed, then restart Metro. The integration needs only the React Native core/replay packages. |
 | Metro busy/bundle unavailable | Keep one instance/port for this project, or use no-bundler. |
 | Player reports a released shared object | After updating the test app's JavaScript, stop Metro, restart it with npm run start, then reopen the app. The host's player lifecycle fix needs no SDK patch. |
 | Delivery failed / local endpoint unreachable | Start the fixture on 8787 and check its health page/app URL; Android also needs adb reverse. The separate port-8000 backend uses a different contract. Local collection is not acceptance. |

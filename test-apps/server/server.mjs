@@ -248,6 +248,7 @@ export function createTestServer({ loadFixtures = async () => JSON.parse(await r
           replay.sha256 = sha256;
         } else if (media.length !== ticket.screenshot.byteSize || media.length < 33 || !pngSignature.equals(media.subarray(0, 8)) || media.readUInt32BE(8) !== 13 || media.toString('ascii', 12, 16) !== 'IHDR' ||
             media.readUInt32BE(16) !== ticket.screenshot.width || media.readUInt32BE(20) !== ticket.screenshot.height) throw failure(400, 'PNG length or dimensions do not match the ticket.');
+        entry.sha256 = ticket.replay?.sha256 ?? createHash('sha256').update(media).digest('hex');
         ticket.uploaded = true; send(204); return;
       }
       const route = /^\/v1\/sdk\/teams\/([^/]+)\/relays\/([^/]+)(.*)$/.exec(path);

@@ -4,9 +4,9 @@ These small apps exercise the SDKs against a separate local endpoint. Their scre
 
 Use **web** or **Expo** for the JavaScript SDKs. The **native iOS** app uses the public Swift Package Manager release `0.1.1` from GitHub; **native Android** uses Maven Central release `0.1.1`. See the [distribution guide](../sdk/DISTRIBUTION.md) for release status.
 
-The web/Expo apps target npm release `0.1.2`. React Native Web uses the same core/replay imports as native, without a host web adapter or separate web SDK dependency. Installation uses npm; local-source setup is optional.
+The web/Expo apps target npm release `0.1.3`. React Native Web uses the same core/replay imports as native, without a host web adapter or separate web SDK dependency. Installation uses npm; local-source setup is optional.
 
-The **Flutter** app uses the published `feedbackrelay` and `feedbackrelay_replay` packages at `0.1.0`. All seven integration groups passed with hosted packages on Android emulator, iOS Simulator and Chrome; see its [guide](flutter/README.md).
+The **Flutter** app uses published core `feedbackrelay` `0.1.1` and optional `feedbackrelay_replay` `0.1.0`; see its [guide](flutter/README.md).
 
 | Folder | Target | Guide |
 | --- | --- | --- |
@@ -15,7 +15,7 @@ The **Flutter** app uses the published `feedbackrelay` and `feedbackrelay_replay
 | `android/` | Native Kotlin | [Android](android/README.md) |
 | `ios/` | Native Swift | [iOS](ios/README.md) |
 | `expo/` | React Native Android/iOS and Expo Web | [Expo](expo/README.md) |
-| `flutter/` | Flutter Android/iOS/web using hosted `0.1.0` packages | [Flutter](flutter/README.md) |
+| `flutter/` | Flutter Android/iOS/web using hosted core `0.1.1` and replay `0.1.0` | [Flutter](flutter/README.md) |
 
 ## 1. Prepare only the tools you need
 
@@ -44,7 +44,7 @@ SDK sends post directly to the relay URL. They do not fetch settings. Connect bi
 
 ## 3. Run one target at a time
 
-Run JavaScript consumers in this order: **web → Expo Android → Expo iOS → Expo Web**. Run native iOS/Android release checks separately. Keep the small endpoint running, but stop the previous app/dev server/emulator before starting the next target. Do not build Gradle and Xcode together. Use at most two build workers where supported.
+Run JavaScript consumers in this order: **web → Expo Android → Expo iOS → Expo Web**. Test Flutter web, Android and iOS one at a time afterward. Run native iOS/Android release checks separately. Keep the small endpoint running, but stop the previous app/dev server/emulator before starting the next target. Do not build Gradle and Xcode together. Use at most two build workers where supported.
 
 Run Flutter Android, iOS and web separately too. Run `flutter pub get` in `test-apps/flutter`, then follow its [platform guide](flutter/README.md). Hosted SDK installation needs no source preparation; that guide also explains optional local overrides for contributors.
 
@@ -67,7 +67,7 @@ Local `sdk/ios` edits do not affect the pinned native iOS app. Use the SDK's own
 
 Every SDK uses one `send` method. It detects JSON, errors/circular objects and multipart data automatically. Valid JSON stays exact; files stay binary and oversized JSON fails.
 
-In web/React Native `0.1.2`, only `teamId`, `relayId` and `publishableKey` are required. Optional `appId` overrides the default iOS bundle ID, Android package name or browser origin.
+In web/React Native `0.1.3`, only `teamId`, `relayId` and `publishableKey` are required. Optional `appId` overrides the default iOS bundle ID, Android package name or browser origin.
 
 Follow the [complete checklist](TESTING.md) for ordinary JSON, errors/circular objects, capture restrictions, context, local capture controls, retry, cancellation, independent clients, replay and cleanup. Some extra controls exist only on web/Expo; the checklist distinguishes them from native basic checks.
 
@@ -101,19 +101,19 @@ For optional service debugging, open [accepted submissions and request history](
 
 ## Verification
 
-The following web/Expo checks used registry-installed npm `0.1.2`, one target at a time. These are separate from the earlier local-archive checks.
+The current checks used npm `0.1.3`, Flutter core `0.1.1` and Flutter replay `0.1.0` from their public registries. Targets ran one at a time.
 
-| Consumer | Verified result |
+| Consumer | Completed checks |
 | --- | --- |
-| Browser app (`0.1.2`) | TypeScript/Vite build passed. Plain HTML worked with JavaScript disabled for Unicode text and binary multipart files; enhanced FormData preserved repeated fields and showed local JSON/PNG |
-| Expo host (`0.1.2`) | Five player-lifecycle scenarios passed |
-| Expo Web (`0.1.2`) | Production export and twelve scenario groups each in Chromium/WebKit passed through the shared React Native imports. WebKit decoded/played a local MP4 offline with no Relay requests |
-| Expo Android (`0.1.2`) | All seven UI groups passed in one completed Pixel 10/Android 17/API 37 emulator run. SDK version/inferred identity, PNG, exact file bytes, two ready MP4s and deliberate connection-fault recovery were verified |
-| Expo iOS (`0.1.2`) | All eleven cases passed: nine in the initial run and the remaining two in a focused rerun on iPhone 18 Pro Simulator/iOS 27. Native preview preparation and a ready MP4 upload were verified; this was not one clean eleven-case run |
-| Native iOS (Swift Package Manager) | Fresh package resolution and app/test build passed. All sixteen UI cases passed on iPhone 17 Pro Simulator, iOS 26.5, including offline PNG/video playback, multipart files, retry and cancellation. A completed MP4 upload was verified |
-| Native Android (Maven Central) | Debug/Release builds, Debug lint and dependency checks passed. All seven UI groups passed in one completed Pixel 10/Android 17/API 37 emulator run, including offline MP4 playback and a ready uploaded replay. An independent core-only Release consumer also compiled |
-| Flutter (pub.dev `0.1.0`) | Hosted package resolution and all seven integration groups passed on Pixel 10/Android 17/API 37, iPhone 17 Pro Simulator/iOS 26.5 and Chrome 158, one target at a time. Actual PNG/files, offline MP4 playback and ready replay uploads were verified |
+| Browser app | Production build and six scenario groups each in Chromium and WebKit |
+| Expo host | Five player-lifecycle regressions |
+| Expo Web | Production export and twelve scenario groups each in Chromium and WebKit |
+| Expo Android | All seven UI groups in one clean Pixel 10/Android 17/API 37 emulator run; thirteen submissions, seven PNGs, two ready MP4s and recovery from three intentional connection drops |
+| Expo iOS | All eleven cases in one clean iPhone 18 Pro/iOS 27 Simulator run; fourteen submissions, eight PNGs and one ready MP4 |
+| Flutter | All seven integration groups on each of Pixel 10/Android 17/API 37, iPhone 18 Pro/iOS 27 and Chrome 158; actual offline MP4 playback was asserted on all three |
 
-Native Swift/Kotlin results use `0.1.1`; Flutter uses `0.1.0`. No physical phones were tested. These checks do not establish performance or every device/lifecycle combination. Firefox could not launch on this host; no Firefox pass is claimed. The npm `0.1.2` Expo native replay checks verified local preview creation and accepted uploads, not playback-clock advancement.
+Flutter Android's initial runs failed on zero-size player metadata. The host now rejects and releases invalid previews; the completed run used one bounded retry of local-preview preparation. The final Flutter web rerun after this host guard passed all seven groups. Four Flutter host-cleanup tests, 49 core VM tests and 64 fixture regressions also passed.
 
-The [verification record](../sdk/VALIDATION.md) preserves the earlier `0.1.1` release and `0.1.2` source results, exact media evidence and remaining coverage limits.
+Expo's video checks establish preview preparation and accepted uploads, not playback-clock advancement. Firefox remains unverified. No physical phones, performance or broad OS-lifecycle checks were run. Standalone Swift/Kotlin code did not change in this release.
+
+The [verification record](../sdk/VALIDATION.md) contains media evidence, coverage limits and earlier npm `0.1.2`, Flutter `0.1.0` and standalone native results.

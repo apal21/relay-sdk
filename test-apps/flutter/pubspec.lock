@@ -69,10 +69,10 @@ packages:
     dependency: "direct main"
     description:
       name: feedbackrelay
-      sha256: "5488a778b68b1453bc142003e39dbfd494ba4fa4856118963627e213452528fb"
+      sha256: "75d5f81aed516b322d3e11eee24c7ee7891fc12910cd648e223e6c843b76192f"
       url: "https://pub.dev"
     source: hosted
-    version: "0.1.0"
+    version: "0.1.1"
   feedbackrelay_replay:
     dependency: "direct main"
     description:

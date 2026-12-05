@@ -522,6 +522,8 @@ test('binary upload validates metadata before acceptance and never retains image
   const ticket = await (await post(route('contact') + '/uploads', { submissionId: value.submissionId, screenshot })).json();
   assert.equal((await post(route('contact'), { ...value, screenshot, uploadId: ticket.uploadId })).status, 400);
   assert.equal((await upload(ticket)).status, 204);
+  const uploadRequest = (await state()).requests.find(request => request.path === new URL(ticket.url).pathname && request.status === 204);
+  assert.equal(uploadRequest.sha256, digest(png()));
   for (const extra of [{ uri: 'file:///private/image.png' }, { data: 'base64 bytes' }]) {
     assert.equal((await post(route('contact'), { ...value, screenshot: { ...screenshot, ...extra }, uploadId: ticket.uploadId })).status, 400);
   }

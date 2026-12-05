@@ -58,7 +58,7 @@ try {
         await status('Accepted:');
         const id = (await page.getByTestId('test.status').innerText()).split('Accepted: ')[1];
         const body = (await rows()).find(row => row.submission.submissionId === id).submission;
-        assert.equal(body.sdk.version, '0.1.2');
+        assert.equal(body.sdk.version, '0.1.3');
         assert.equal(body.app.id, appId);
         return body;
       };
@@ -90,7 +90,7 @@ try {
       const enhancedId = (await page.locator('form [role="status"]').innerText()).split('Accepted: ')[1];
       const enhanced = (await rows()).find(row => row.submission.submissionId === enhancedId).submission;
       assert.deepEqual(enhanced.data.tags, ['mobile', 'web']); assert.equal(enhanced.data._relay_key, undefined);
-      assert.equal(enhanced.sdk.platform, 'web'); assert.equal(enhanced.sdk.version, '0.1.2'); assert.equal(enhanced.app.id, base);
+      assert.equal(enhanced.sdk.platform, 'web'); assert.equal(enhanced.sdk.version, '0.1.3'); assert.equal(enhanced.app.id, base);
       assert.ok(enhanced.screenshot.byteSize > 0); assert.ok(page.url().startsWith(base));
       assert.deepEqual(enhanced.attachments.map(file => file.sha256), [textFile, binaryFile].map(file => createHash('sha256').update(file.buffer).digest('hex')));
       console.log(`${name}: enhanced FormData and binary screenshot passed`);

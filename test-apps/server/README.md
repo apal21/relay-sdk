@@ -56,6 +56,8 @@ Responses keep the existing `{ "receipt": { "id", "submissionId", "receivedAt" }
 
 The existing PNG flow remains available for non-replay clients: request a JSON ticket at the relay's `/uploads` route, POST its exact fields plus an `image/png` file to the returned URL without the relay key, then finalize the event using its descriptor/upload ID. The fixture checks PNG length, signature, IHDR length and dimensions. It does not decode the whole PNG. An SDK's optional-media failure policy is separate from these HTTP failure fixtures.
 
+Successful media uploads add a `sha256` hash to their inspection request record. Tests can compare the received bytes with a local PNG without retaining image bytes on the server. This inspection data is separate from the SDK receipt.
+
 The server rechecks actual caller file count/size and the raw request cap. `_relay_metadata` is separate JSON of at most 128 KiB; caller fields starting `_relay_` fail on SDK multipart. Plain HTML uses `_relay_key`; other reserved fields are ignored or strictly parsed. Repeated fields remain strings/arrays in the inspection preview. Files are hashed from their actual binary bytes, not embedded in JSON.
 
 ## Post-receipt replay protocol

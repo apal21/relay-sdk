@@ -1,14 +1,45 @@
 # Verification and size record
 
-Updated 5 December 2026. The npm SDKs are published at `0.1.2`; standalone native releases remain `0.1.1`, and Flutter core/replay are published at `0.1.0`. Source versions npm `0.1.3` and Flutter core `0.1.1` are prepared but unpublished. SDK configuration remains local. The version-2 event envelope and receipt stay unchanged; replay uses a separate version-1 media protocol.
+Updated 5 December 2026. The npm SDKs are published at `0.1.3`, Flutter core at `0.1.1`, and Flutter replay remains `0.1.0`. Standalone Swift/Maven releases remain `0.1.1`. SDK configuration remains local. The version-2 event envelope and receipt stay unchanged; replay uses a separate version-1 media protocol.
 
-## Flutter web capture update (unpublished 0.1.1)
+## npm 0.1.3 and Flutter core 0.1.1 publication
+
+Published from clean source commit `8ab7755a62d7c592e2123a033c19eed0381f7a3c`, tagged `v0.1.3` for npm. Preparation passed 278 web, 89 React Native, 29 replay-addon and 49 Flutter core regressions, plus builds, Codegen and isolated npm consumer checks. Flutter core passed publication validation with zero warnings. Flutter replay and standalone Swift/Maven packages were not republished.
+
+Registry downloads matched the tested npm archives byte for byte. Every installed npm SDK file matched its archive; the 37 published Flutter core files matched the clean source. Test apps use registry versions and committed lockfiles, without SDK source links or local overrides.
+
+| Package | Archive bytes | Files | SHA-256 |
+| --- | ---: | ---: | --- |
+| `@feedbackrelay/web@0.1.3` | 81,312 | 12 | `24f7366d89af6b73165ace034b01c03d5db8fa0e4c1b1d686155661edf341088` |
+| `@feedbackrelay/react-native@0.1.3` | 44,536 | 35 | `eb2bd96464ddb2fee5050169e009cd00fcb9e87290655d77e3d6c0d862dd785f` |
+| `@feedbackrelay/react-native-replay@0.1.3` | 46,176 | 28 | `63ec877a2b2b310bb1c047c79cbe4e35cc34f5a7b9f47cae3350f9e562657a6c` |
+| `feedbackrelay 0.1.1` | 47,930 | 37 | `75d5f81aed516b322d3e11eee24c7ee7891fc12910cd648e223e6c843b76192f` |
+
+App builds, UI suites and browser engines ran one at a time against the loopback test endpoint. Frontend servers and the emulator/simulator were stopped when switching platforms. Android used Pixel 10 ARM64, Android 17/API 37, software graphics, two virtual CPUs and 4 GiB guest RAM. iOS used iPhone 18 Pro Simulator/iOS 27 and Xcode 27.2. Flutter used 3.50.1/Dart 3.14 and Chrome 158; npm browser checks used Playwright Chromium and WebKit.
+
+| Registry consumer | Completed checks |
+| --- | --- |
+| Standalone web | Production build; six groups each in Chromium/WebKit: JavaScript-disabled HTML, Unicode, binary multipart, repeated fields, exact JSON/errors/cycles, capture restrictions, runtime/deleted CSS rules at narrow/wide sizes, and local PNG hashes matching received bytes |
+| Expo Web | Typecheck, production export, five player-lifecycle scenarios and twelve groups each in Chromium/WebKit; 36 accepted submissions, 20 PNGs and a verified WebKit MP4; Chromium omitted unsupported replay |
+| Expo Android | Debug app/test builds and all seven UI groups in one run; 13 accepted submissions, seven PNGs, two ready MP4s and recovery from three deliberate connection drops |
+| Expo iOS | Fresh pod/app/test builds and all eleven UI cases in one run; 14 accepted submissions, eight PNGs and one ready MP4 |
+| Flutter Android | All seven groups in the final full run; 19 submissions, 13 PNGs, offline playback, accepted replay and cleanup |
+| Flutter iOS | All seven groups in one run; 18 submissions, 13 PNGs, offline playback, accepted replay and cleanup |
+| Flutter web | All seven Chrome groups passed again after the final demo-player change; 18 submissions, 13 PNGs, offline playback and accepted replay |
+
+Flutter Android initially encountered a player initialized with `0×0` dimensions. The isolated replay case passed, and a copied H.264 clip decoded independently with FFmpeg. The demo now rejects missing player size/duration and disposes the player before releasing its borrowed clip; four cleanup tests pass. Its existing bounded, explicit preview retry logs the unavailable reason and still requires valid dimensions plus advancing playback. The final Android run used one such retry. No SDK encoding or dependency change was made.
+
+Ready replay examples were 113,744/182,170 B on Expo Android, 249,545 B on Expo iOS, and 119,133 B/81,095 B/38,161 B on Flutter Android/iOS/web. All were silent H.264 MP4 within the ten-second and 720-pixel limits. Expo native checks verified preview preparation and accepted uploads, without a playback-clock assertion; Flutter asserted actual playback progress. These clip/archive sizes are not final app-size or performance measurements.
+
+The local fixture passed all 64 regressions. Its accepted-media request hashes allow exact PNG comparisons without retaining image bytes. Browser network inspection and Safari stack formatting required test-harness corrections; SDK code was unchanged. No physical phones, Firefox, broad OS lifecycle/performance matrix or production/AWS services were tested in this release pass.
+
+## Flutter web capture source checks before publication
 
 Flutter web reads painted widget pixels rather than reconstructing the DOM. PNG now uses the selected view's pixel ratio, capped at 2 and a 1600-pixel longer edge. Raw replay retains its existing scaling and 720-pixel limit. No dependency, permission or asset was added.
 
 Checked serially with Flutter 3.50.1/Dart 3.14: both packages passed analysis; core passed 49 VM tests and 19 Chrome capture/diagnostic/multipart tests; replay passed 19 VM tests and its Chrome initialization-recovery test. Capture regressions check densities 1/2/3, size limits, fractional-size rounding in both orientations, unchanged replay dimensions, light/dark themes, RTL, narrow/wide layouts, painted text/panel pixels and unchanged live layout. The shared-source preparation regression also passed.
 
-A separately prepared core package passed the publication dry run with zero warnings and a compressed archive of about 46 KB, excluding tests/tools. A minimal consumer built its release web app using that package outside the repository; the compiler's Wasm compatibility check also passed. Nothing was published. This pass did not retest native devices, other browsers, Wasm runtime behavior, video playback or performance.
+A separately prepared core package passed the publication dry run with zero warnings and a compressed archive of about 46 KB, excluding tests/tools. A minimal consumer built its release web app using that package outside the repository; the compiler's Wasm compatibility check also passed. This preparatory pass did not publish packages or retest native devices, other browsers, Wasm runtime behavior, video playback or performance.
 
 ## npm 0.1.2 publication and registry-consumer checks
 

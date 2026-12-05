@@ -7,10 +7,16 @@ import 'package:relay_flutter_test/main.dart';
 import 'package:video_player_platform_interface/video_player_platform_interface.dart';
 
 class _Player extends VideoPlayerPlatform {
-  _Player(this.calls, {required this.autoInitialize, this.failDispose = false});
+  _Player(
+    this.calls, {
+    required this.autoInitialize,
+    this.failDispose = false,
+    this.size = const Size(320, 180),
+  });
   final List<String> calls;
   final bool autoInitialize;
   final bool failDispose;
+  final Size size;
   final events = StreamController<VideoEvent>();
   final listening = Completer<void>(),
       configuring = Completer<void>(),
@@ -29,7 +35,7 @@ class _Player extends VideoPlayerPlatform {
           VideoEvent(
             eventType: VideoEventType.initialized,
             duration: const Duration(seconds: 1),
-            size: const Size(320, 180),
+            size: size,
           ),
         );
       });
@@ -76,6 +82,63 @@ void main() {
     VideoPlayerPlatform.instance = originalPlayer;
     messenger.setMockMethodCallHandler(replay, null);
     messenger.setMockMethodCallHandler(core, null);
+  });
+
+  test('missing player metadata releases the player and clip instead of showing a blank preview', () async {
+    final calls = <String>[];
+    var attached = false;
+    messenger.setMockMethodCallHandler(
+      core,
+      (call) async => call.method == 'collect'
+          ? {
+              'app': {'id': 'test.host'},
+              'device': {},
+            }
+          : null,
+    );
+    messenger.setMockMethodCallHandler(replay, (call) async {
+      switch (call.method) {
+        case 'create':
+          return 'recorder';
+        case 'attach':
+          attached = true;
+          return 'attachment';
+        case 'preview':
+          return 'lease';
+        case 'materialize':
+          return {
+            'uri': 'file:///tmp/relay-preview.mp4',
+            'byteSize': 1000,
+            'width': 320,
+            'height': 180,
+            'durationMs': 1000,
+            'startedBeforeEventMs': 1000,
+            'endedBeforeEventMs': 0,
+          };
+        case 'release':
+          calls.add('release-clip');
+          return null;
+        default:
+          return null;
+      }
+    });
+    final platform = _Player(calls, autoInitialize: true, size: Size.zero);
+    platform.finishDispose.complete();
+    VideoPlayerPlatform.instance = platform;
+    final demo = RelayDemoController();
+    addTearDown(demo.shutdown);
+    await demo.connect(record: true).timeout(const Duration(seconds: 2));
+    await _until(() => attached);
+    await demo.previewRecording().timeout(const Duration(seconds: 2));
+    expect(
+      demo.previewStatus,
+      startsWith('Video unavailable: player metadata'),
+    );
+    expect(demo.player, isNull);
+    expect(demo.preview, isNull);
+    expect(demo.previewBusy, false);
+    expect(platform.configuring.isCompleted, false);
+    expect(calls, ['dispose-player', 'release-clip']);
   });
 
   for (final (duringInitialization, failDisposal) in [

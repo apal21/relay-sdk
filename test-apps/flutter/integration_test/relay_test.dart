@@ -24,7 +24,7 @@ void main() {
     return 'status=${demo.status}; result=${demo.result}; pending=${demo.pending}; '
         'previewStatus=${demo.previewStatus}; previewBusy=${demo.previewBusy}; '
         'omitted=${demo.preview?.omitted}; currentFps=${demo.currentFps}; '
-        'playerError=${demo.player?.value.errorDescription}; '
+        'playerValue=${demo.player?.value}; '
         'lastRecord=${record.length > 2048 ? record.substring(0, 2048) : record}';
   }
 
@@ -82,7 +82,7 @@ void main() {
           (await accepted(tester))['submission'] as Map<String, dynamic>;
       expect(body['kind'], 'data');
       expect(body['sdk'], containsPair('name', 'feedbackrelay'));
-      expect(body['sdk'], containsPair('version', '0.1.0'));
+      expect(body['sdk'], containsPair('version', '0.1.1'));
       expect(body['sdk'], containsPair('platform', 'flutter'));
       final data = body['data'] as Map<String, dynamic>;
       expect(data['count'], 0);
@@ -331,7 +331,8 @@ void main() {
           startsWith('Video unavailable:'),
           reason: diagnostics(),
         );
-        // Retry the host's explicit preview action after releasing an empty clip.
+        debugPrint('Retrying local preview: $lastOmission');
+        // Retry the host action after releasing unavailable media or its player.
         await tap(tester, 'test.clearPreview');
         await pumpFor(tester, const Duration(milliseconds: 400));
       }
@@ -350,18 +351,20 @@ void main() {
       expect(clip.width, inInclusiveRange(1, 720));
       expect(clip.height, inInclusiveRange(1, 720));
       final player = demo.player!, initialPosition = player.value.position;
-      expect(player.value.size.width, greaterThan(0));
-      expect(player.value.size.height, greaterThan(0));
-      expect(player.value.duration.inMilliseconds, inInclusiveRange(1, 10000));
       await waitFor(
         tester,
         () =>
             player.value.isPlaying &&
+            player.value.size.width > 0 &&
+            player.value.size.height > 0 &&
             (player.value.position - initialPosition).inMilliseconds.abs() >=
                 100,
         'decoded video playback',
         diagnostics: diagnostics,
       );
+      expect(player.value.size.width, greaterThan(0));
+      expect(player.value.size.height, greaterThan(0));
+      expect(player.value.duration.inMilliseconds, inInclusiveRange(1, 10000));
       expect(
         ((await readFixture())['requests'] as List).length,
         requestCount,

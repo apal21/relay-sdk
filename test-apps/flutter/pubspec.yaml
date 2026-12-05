@@ -8,7 +8,7 @@ dependencies:
   flutter:
     sdk: flutter
   material_ui: ^1.1.0
-  feedbackrelay: 0.1.0
+  feedbackrelay: 0.1.1
   feedbackrelay_replay: 0.1.0
   video_player: ^2.14.1
 dev_dependencies:

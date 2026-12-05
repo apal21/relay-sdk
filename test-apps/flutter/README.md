@@ -1,6 +1,6 @@
 # Flutter test app
 
-A developer-owned Flutter screen for Android, iOS and the web. It uses the published `feedbackrelay` and `feedbackrelay_replay` version `0.1.0` from pub.dev. All seven integration groups passed on Android emulator, iOS Simulator and Chrome using these hosted packages.
+A developer-owned Flutter screen for Android, iOS and the web. It uses published core `feedbackrelay` `0.1.1` and optional `feedbackrelay_replay` `0.1.0` from pub.dev.
 
 The app shows the collected JSON, actual PNG and a playable local MP4. These previews come from the device before delivery; the server never sends them back. The current Flutter template's `material_ui` controls and `video_player` belong to this test app only. Neither is an SDK dependency.
 
@@ -60,6 +60,8 @@ Preview does not send a submission. To check offline behavior, change the URL to
 
 The player borrows the SDK's temporary file or browser blob. The host stops/disposes its player before releasing that media, on replacement, clear, background or shutdown. The preview also closes after 45 seconds. Replay is fixed at ten seconds and replaces PNG capture. Clear replay history and Destroy replay recorder are separate actions; Apply connection creates a new recorder.
 
+If the player reports missing video details, the app releases that preview and asks you to try again. It does not show an unusable player as a ready recording.
+
 Core submissions require Android API 24+ or iOS 15+. Android replay needs API 26+. Browser replay needs a secure context and a usable WebCodecs H.264 encoder; an unsupported encoder is not a passed video test. See the [core](../../sdk/flutter/README.md) and [replay](../../sdk/flutter-replay/README.md) guides for final supported versions and limitations. Desktop Flutter targets are outside this app's scope.
 
 ## 4. Run integration tests
@@ -98,7 +100,11 @@ Seven groups cover:
 
 A replay omission fails the recording group. Browser battery and protected-window checks are not applicable. Actual OS backgrounding, rotation, process termination and physical-device performance need separate device checks; framework lifecycle simulation does not prove native cleanup.
 
-The [verification record](../../sdk/VALIDATION.md#flutter-010-publication) records the pub.dev archive checks and completed hosted-package Android, iOS and Chrome runs separately from earlier source checks. Physical-device performance, other browsers and actual OS lifecycle changes remain separate checks. A successful local preview alone does not prove server acceptance.
+With pub.dev core `0.1.1` and replay `0.1.0`, all seven integration groups passed on Pixel 10/Android 17/API 37, iPhone 18 Pro/iOS 27 Simulator and Chrome 158, one target at a time. Actual offline MP4 playback was asserted on all three. The final web rerun after the host guard also passed all seven groups.
+
+Initial Android runs failed because the player reported `0×0` video dimensions. The host now rejects that preview and releases its player/media; the completed Android run used one bounded retry of local-preview preparation. This is test-app preview handling, not an SDK delivery retry. Four host-cleanup unit tests and 49 core VM regressions also passed; no new library was added.
+
+The [verification record](../../sdk/VALIDATION.md) keeps media evidence and the earlier core/replay `0.1.0` checks separate. No physical phones, performance, other browsers or broad OS-lifecycle checks were run. A local playable clip alone is not proof of server acceptance.
 
 ## 5. Optional: test unpublished SDK changes
 

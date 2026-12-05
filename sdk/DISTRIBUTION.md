@@ -1,6 +1,6 @@
 # Distributing Relay SDKs
 
-This guide is for maintainers. Web and React Native are published on npm at `0.1.2`. Native iOS uses Swift Package Manager `0.1.1`, and native Android uses Maven Central `0.1.1`. Flutter core/replay `0.1.0` are published on pub.dev. Package preparation builds files locally; it does not publish them.
+This guide is for maintainers. Web and React Native are published on npm at `0.1.3`. Native iOS uses Swift Package Manager `0.1.1`, and native Android uses Maven Central `0.1.1`. Flutter core `0.1.1` and replay `0.1.0` are published on pub.dev. Package preparation builds files locally; it does not publish them.
 
 Keep `relay-sdk` as the source of truth. Edit Swift/Kotlin there, including the sources staged into the React Native packages. Publishing tools add no SDK runtime dependencies.
 
@@ -8,16 +8,18 @@ Keep `relay-sdk` as the source of truth. Edit Swift/Kotlin there, including the 
 
 | Platform | Distribution | Name | Status |
 | --- | --- | --- | --- |
-| Web | npm | `@feedbackrelay/web` | Published `0.1.2` |
-| React Native | npm | `@feedbackrelay/react-native` | Published `0.1.2` |
-| React Native replay | npm | `@feedbackrelay/react-native-replay` | Published `0.1.2` |
+| Web | npm | `@feedbackrelay/web` | Published `0.1.3` |
+| React Native | npm | `@feedbackrelay/react-native` | Published `0.1.3` |
+| React Native replay | npm | `@feedbackrelay/react-native-replay` | Published `0.1.3` |
 | Native Android | Maven Central | `app.feedbackrelay:relay-sdk` | Published `0.1.1` |
 | Native Android replay | Maven Central | `app.feedbackrelay:relay-replay` | Published `0.1.1` |
 | Native iOS | Swift Package Manager | `RelaySDK` and `RelayReplay` from `apal21/relay-sdk-swift` | Published `0.1.1` |
-| Flutter | pub.dev | [`feedbackrelay`](https://pub.dev/packages/feedbackrelay) | Published `0.1.0` |
+| Flutter | pub.dev | [`feedbackrelay`](https://pub.dev/packages/feedbackrelay) | Published `0.1.1` |
 | Flutter replay | pub.dev | [`feedbackrelay_replay`](https://pub.dev/packages/feedbackrelay_replay) | Published `0.1.0` |
 
-The npm `0.1.2` release comes from source commit `f100483`, tagged `v0.1.2`, and adds automatic browser support and app identity. Public tarball integrity values match the clean release archives. Earlier releases remain unchanged. Published versions are immutable: fixes use a new version. Keep package versions and the SDK-reported version aligned.
+The npm `0.1.3` and Flutter core `0.1.1` releases come from source commit `8ab7755`, tagged `v0.1.3` for npm. Clean archive preparation passed 278 web, 89 React Native and 29 replay-addon regressions, plus package/build checks; Flutter core passed 49 VM regressions. These source checks do not replace platform consumer tests; see the [verification record](VALIDATION.md).
+
+The previous npm `0.1.2` release came from `f100483`, tagged `v0.1.2`, and added automatic browser support and app identity. Its public archive integrity values matched the clean release archives. Earlier releases remain unchanged. Published versions are immutable: fixes use a new version. Keep package versions and the SDK-reported version aligned.
 
 React Native needs only its core and optional replay npm packages. Native hosts install pods/rebuild; browser hosts use the same imports without a separate web SDK dependency or host adapter. Native sources, resources and Codegen configuration are included; do not also install the standalone native SDKs.
 
@@ -106,7 +108,7 @@ The addon declares `feedbackrelay: ^0.1.0`. Preparation creates an ignored local
 
 Run `dart pub publish --dry-run` from each package folder and review every included file. Check that the native sources/privacy resources, SwiftPM manifests and replay helper are present, and that tests, tools, local overrides, caches and generated Flutter engine packages are absent. Use an independently extracted package for consumer compilation; a dry run alone does not prove integration.
 
-After a clean reviewed commit and explicit publication approval, run `dart pub publish` in `sdk/flutter`. Wait until that version is available on pub.dev, then run it in `sdk/flutter-replay`. Pub authenticates the account and asks for confirmation before uploading. Published versions are immutable; fixes require a new version. This publication is separate from the npm/Swift/Android workflow below.
+After a clean reviewed commit and explicit publication approval, run `dart pub publish` only in packages whose version changed. If both change, publish core first and wait until it is available on pub.dev before publishing replay. Core `0.1.1` does not require republishing the unchanged replay `0.1.0`. Pub authenticates the account and asks for confirmation before uploading. Published versions are immutable; fixes require a new version. This publication is separate from the npm/Swift/Android workflow below.
 
 ### Android files
 
@@ -143,19 +145,19 @@ Review the ZIP before uploading. Both artifact paths must use `app/feedbackrelay
 
 ## 3. Prepare a tagged release in GitHub Actions
 
-Commit the reviewed source and publishing files, then push its npm version tag, such as `v0.1.2`. The three npm versions must match the tag; Swift and Android keep their own declared versions. Flutter packages have separate versions and preparation steps. Tags and ordinary pushes do not publish automatically.
+Commit the reviewed source and publishing files, then push its npm version tag, such as `v0.1.3`. The three npm versions must match the tag; Swift and Android keep their own declared versions. Flutter packages have separate versions and preparation steps. Tags and ordinary pushes do not publish automatically.
 
-After the intended commit is pushed and `git status --short` shows no pending changes, create its new source tag. The example below uses `v0.1.2`, which already exists; replace it with the next reviewed release version, and never move an existing tag:
+After the intended commit is pushed and `git status --short` shows no pending changes, create its new source tag. The example below uses `v0.1.3`, which already exists; replace it with the next reviewed release version, and never move an existing tag:
 
 ```sh
-git tag v0.1.2
-git push origin v0.1.2
+git tag v0.1.3
+git push origin v0.1.3
 ```
 
 1. Open the repository's **Actions** tab and select the workflow in `.github/workflows/distribution.yml`.
-2. Choose **Run workflow**. In **Use workflow from**, select the tag `v0.1.2`, then set the `tag` input to the same value. Leave `publish_npm` unchecked. Do not select `main`.
+2. Choose **Run workflow**. In **Use workflow from**, select the tag `v0.1.3`, then set the `tag` input to the same value. Leave `publish_npm` unchecked. Do not select `main`.
 3. Wait for the serial package/native checks to finish.
-4. Download the `relay-distribution-v0.1.2` artifact.
+4. Download the `relay-distribution-v0.1.3` artifact.
 
 The artifact contains `npm/` with the three archives, hashes and release metadata; `swift/` with the exported package; and `android/` with an unsigned local Maven repository. The workflow requires the selected tag and its input to match, keeping the files and npm's build record tied to the same commit. Preparing that artifact does not create the Swift repository, publish to npm or upload to Central.
 
@@ -169,15 +171,15 @@ Publish from these reviewed files. Signed Android Central bundles still require 
 
 ## 4. Publish npm packages
 
-Only run these commands when you have scope access, the intended release is reviewed, and its version is not already published. `npm publish` uploads immediately. Update all three npm versions together and use matching archive filenames. The example shows `0.1.2`; use the next version for a later release. Native versions change only when preparing their own releases.
+Only run these commands when you have scope access, the intended release is reviewed, and its version is not already published. `npm publish` uploads immediately. Update all three npm versions together and use matching archive filenames. The example shows the published `0.1.3` release; use a new version for a later release. Native versions change only when preparing their own releases.
 
 Use the exact prepared archives. Set `relayReleaseDir` to their parent folder if you downloaded them from the workflow rather than preparing locally:
 
 ```sh
 npm whoami
-npm publish "$relayReleaseDir/npm/feedbackrelay-web-0.1.2.tgz" --access public --ignore-scripts
-npm publish "$relayReleaseDir/npm/feedbackrelay-react-native-0.1.2.tgz" --access public --ignore-scripts
-npm publish "$relayReleaseDir/npm/feedbackrelay-react-native-replay-0.1.2.tgz" --access public --ignore-scripts
+npm publish "$relayReleaseDir/npm/feedbackrelay-web-0.1.3.tgz" --access public --ignore-scripts
+npm publish "$relayReleaseDir/npm/feedbackrelay-react-native-0.1.3.tgz" --access public --ignore-scripts
+npm publish "$relayReleaseDir/npm/feedbackrelay-react-native-replay-0.1.3.tgz" --access public --ignore-scripts
 ```
 
 Approve the requested npm two-factor challenges. Publish the React Native core before its addon, because the addon requires the core package.
@@ -231,10 +233,10 @@ The manual browser upload uses your signed-in Portal session; it needs no API to
 
 ## Browser CDN use
 
-[jsDelivr](https://www.jsdelivr.com/documentation) can serve the web package's existing ES modules directly from npm. For npm release `0.1.2`, the module URL is:
+[jsDelivr](https://www.jsdelivr.com/documentation) can serve the web package's existing ES modules directly from npm. For npm release `0.1.3`, the module URL is:
 
 ```text
-https://cdn.jsdelivr.net/npm/@feedbackrelay/web@0.1.2/dist/index.js
+https://cdn.jsdelivr.net/npm/@feedbackrelay/web@0.1.3/dist/index.js
 ```
 
 Use it from a module script and pin the full version. Relative chunks remain in the same npm package. No extra global script bundle or hosting service is needed. Plain HTML form actions remain independent and require no JavaScript.

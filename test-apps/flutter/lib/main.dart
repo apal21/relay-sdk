@@ -439,8 +439,15 @@ class RelayDemoController extends ChangeNotifier with WidgetsBindingObserver {
       _localPreview = candidate;
       final video = openLocalVideo(uri);
       candidate.video = video;
-      if (!await candidate.setup(video.initialize) ||
-          !await candidate.setup(() => video.setLooping(true)) ||
+      if (!await candidate.setup(video.initialize)) return;
+      final value = video.value;
+      if (!value.size.isFinite ||
+          value.size.isEmpty ||
+          value.duration <= Duration.zero) {
+        previewStatus = 'Video unavailable: player metadata is not ready. Try preview again.';
+        return;
+      }
+      if (!await candidate.setup(() => video.setLooping(true)) ||
           !await candidate.setup(() => video.setVolume(0)) ||
           !await candidate.setup(video.play) ||
           _closed ||

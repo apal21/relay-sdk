@@ -1,12 +1,14 @@
 # Relay test checklist
 
-This lists expected behavior; it does not mean every case has passed. See the [consumer results](README.md#verification) for the current release and the [verification record](../sdk/VALIDATION.md) for detailed coverage.
+This lists expected behavior; it does not mean every case has passed. See the [consumer results](README.md#verification) and [verification record](../sdk/VALIDATION.md) for completed checks and their release versions.
 
-Keep the [local endpoint](server/README.md) running for delivery checks; the offline-preview case deliberately stops it. Test web, Kotlin Android, Swift iOS, Expo Android, Expo iOS and Expo Web **one at a time**. Use synthetic data. App controls vary; API-only cases belong in SDK tests rather than adding SDK UI to expose them.
+Keep the [local endpoint](server/README.md) running for delivery checks; the offline-preview case deliberately stops it. Test web, Kotlin Android, Swift iOS, Expo Android/iOS/web and Flutter Android/iOS/web **one at a time**. Use synthetic data. App controls vary; API-only cases belong in SDK tests rather than adding SDK UI to expose them.
 
-The web/Expo manifests target npm `0.1.2`. Run `npm ci` in the app folder to restore locked dependencies; `npm run setup` downloads the selected SDK versions from npm. Contributors can use `npm run setup:local` for local SDK edits without changing manifest/lockfile versions. Record whether checks used registry packages or local archives. React Native Web uses the same core/replay imports as native, without a host web adapter or separate web SDK dependency. Native iOS uses the public GitHub Swift package at exactly `0.1.1`, with its release commit pinned in `Package.resolved`. Local edits under `sdk/ios` do not affect that app. Native Kotlin uses Maven Central `0.1.1` by default; contributors can select SDK source with `-PrelaySdkSource=local`.
+The web/Expo manifests target npm `0.1.3`. Run `npm ci` in the app folder to restore locked dependencies; `npm run setup` downloads the selected SDK versions from npm. Contributors can use `npm run setup:local` for local SDK edits without changing manifest/lockfile versions. Record whether checks used registry packages or local archives. React Native Web uses the same core/replay imports as native, without a host web adapter or separate web SDK dependency. Native iOS uses the public GitHub Swift package at exactly `0.1.1`, with its release commit pinned in `Package.resolved`. Local edits under `sdk/ios` do not affect that app. Native Kotlin uses Maven Central `0.1.1` by default; contributors can select SDK source with `-PrelaySdkSource=local`.
 
-Registry-installed `0.1.2` passed standalone browser checks, twelve Expo Web groups each in Chromium/WebKit and all seven Expo Android groups. All eleven Expo iOS cases passed: nine in the initial run and the remaining two in a focused rerun. WebKit also proved offline local MP4 playback; native Expo checks prepared previews and verified uploads without asserting playback advancement. See the linked results for exact coverage. Earlier `0.1.1` and prepublication `0.1.2` checks remain separate in the verification record.
+For Flutter, run `flutter pub get` in its app folder. It targets hosted core `0.1.1` and replay `0.1.0`.
+
+The current registry-consumer checks passed on the targets listed under [Recorded results](#recorded-results). Earlier releases remain separate in the [verification record](../sdk/VALIDATION.md).
 
 ## Core send cases
 
@@ -179,12 +181,10 @@ Use each SDK guide for unit/package/native/browser checks and the platform consu
 
 ## Recorded results
 
-The native Swift app resolved the public GitHub `0.1.1` tag and passed its app/test build plus all sixteen UI cases in one clean iPhone 17 Pro/iOS 26.5 Simulator run. The tests assert the SDK identity in local and accepted data. PNG, multipart files, a completed MP4 upload, offline playback, retry, cancellation and destroyed-recorder behavior passed. This is separate from Expo's npm-package checks below.
+Using registry-installed npm `0.1.3`, the standalone web build and six scenario groups each in Chromium/WebKit passed. Expo passed its export, twelve browser groups each in Chromium/WebKit, five player-lifecycle regressions, all seven Android UI groups and all eleven iOS cases. The Android and iOS UI suites each completed in one clean run.
 
-The native Kotlin app used Maven Central `0.1.1` and passed Debug/Release builds, lint and all seven UI groups in one completed Pixel 10/Android 17/API 37 emulator run. Checks included SDK identity, diagnostics/battery, PNG, exact multipart bytes, errors/cycles, capture protection, retry/cancellation, context, offline MP4 playback, a ready replay upload and lifecycle cleanup. These native Kotlin results are separate from Expo Android.
+With Flutter core `0.1.1` and replay `0.1.0`, all seven integration groups passed on Android 17/API 37, iOS 27 Simulator and Chrome 158. Flutter asserted actual offline MP4 playback on all three. Initial Android runs failed on zero-size player metadata; after the host cleanup guard, the completed run used one bounded local-preview retry. The final web rerun also passed. Four Flutter host-cleanup tests, 49 core VM tests and 64 fixture regressions passed.
 
-With registry-installed npm `0.1.2`, the standalone TypeScript/Vite build, JavaScript-disabled HTML forms, binary multipart delivery, enhanced FormData/local PNG, five host player-lifecycle scenarios, Expo Web export and twelve groups each in Chromium/WebKit passed. WebKit decoded/played a local MP4 offline with no Relay requests.
+Expo video checks confirm local preview preparation and accepted uploads; they do not assert playback-clock advancement. No physical phones, performance or broad OS-lifecycle testing was included. Firefox remains unverified. Standalone Swift/Kotlin SDK code did not change.
 
-Expo Android passed all seven groups in one completed Pixel 10/Android 17/API 37 emulator run. The endpoint accepted thirteen SDK `0.1.2` submissions, seven with PNG, and verified exact files, two ready MP4s and three intentional connection-drop recoveries. Expo iOS passed all eleven cases on iPhone 18 Pro Simulator/iOS 27: nine in the initial run and the remaining two in a focused rerun. Native preview preparation and ready uploads passed; playback-clock advancement was not asserted.
-
-The [consumer matrix](README.md#verification) summarizes current results; the [SDK record](../sdk/VALIDATION.md) keeps earlier `0.1.1` registry and `0.1.2` source results separate. Firefox could not launch on this host. Unavailable engines are reported as nonzero results, not passes. No physical phones were tested.
+See the [consumer matrix](README.md#verification) and [verification record](../sdk/VALIDATION.md) for exact targets, media evidence, limitations and historical release checks.
