@@ -2,7 +2,7 @@
 
 Use this addon only when the developer explicitly requests replay. Reading this guide does not request recording. Otherwise, integrate the basic SDK and skip this addon's installation, imports and configuration. Preserve existing replay that the developer has explicitly requested.
 
-Read host instructions and [README.md](README.md). Install core and optional replay with `flutter pub add feedbackrelay:^0.1.0 feedbackrelay_replay:^0.1.0`. Normal integration needs no source checkout or Node/npm preparation. The addon depends on hosted core `feedbackrelay: ^0.1.0`; source overrides belong only to contributor/host configuration. Do not publish a new version without authorization.
+Read host instructions and [README.md](README.md). Install core and optional replay with `flutter pub add feedbackrelay:^0.1.1 feedbackrelay_replay:^0.1.0`. Normal integration needs no source checkout or Node/npm preparation. The addon depends on hosted core `feedbackrelay: ^0.1.0`; source overrides belong only to contributor/host configuration. Do not publish a new version without authorization.
 
 ## Integrate
 

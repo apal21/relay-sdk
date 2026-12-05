@@ -1,7 +1,5 @@
 # Relay replay for React Native
 
-Source version `0.1.3` fixes browser capture styles and is not published yet. The npm install command below uses the published `0.1.2` release.
-
 Optional video history for `@feedbackrelay/react-native` on iOS, Android and web. The addon records up to the previous ten seconds, freezes that history when you call `send`, and uploads an MP4 after the event is accepted. Startup, keyframe eviction and resource limits can make a clip shorter. It adds no UI, audio, gestures or automatic error handlers.
 
 The core SDK works without this package. It does not include the recorder or video encoder.
@@ -17,7 +15,7 @@ Expo Web and React Native Web use these same package imports automatically. No s
 From your app folder, install the core SDK and optional replay addon:
 
 ```sh
-npm install @feedbackrelay/react-native@0.1.2 @feedbackrelay/react-native-replay@0.1.2
+npm install @feedbackrelay/react-native@0.1.3 @feedbackrelay/react-native-replay@0.1.3
 ```
 
 Install pods/rebuild using your host's normal native workflow. Expo can use `npx expo run:ios` or `npx expo run:android`. JavaScript reload alone cannot install the module. The package includes its canonical recorder sources and privacy resources; do not install separate Swift/Kotlin replay packages in the same app.

@@ -1,7 +1,5 @@
 # Relay for React Native
 
-Source version `0.1.3` fixes browser capture styles and is not published yet. The npm install command below uses the published `0.1.2` release.
-
 Send JSON or diagnostics on iOS, Android and React Native Web using the same imports. Native targets reuse Swift/Kotlin capture and device collectors; browsers use the included web implementation. The SDK adds no UI components. Your app owns its interface.
 
 Version `0.1.2` adds automatic web support and inferred app identity.
@@ -19,7 +17,7 @@ Native targets use React Native `>=0.86.3 <0.87`, New Architecture and compatibl
 From your app folder, install the SDK:
 
 ```sh
-npm install @feedbackrelay/react-native@0.1.2
+npm install @feedbackrelay/react-native@0.1.3
 ```
 
 For bare iOS, install pods using your app's normal CocoaPods command, then rebuild its native target. For Expo, run your normal prebuild/native build flow, such as `npx expo run:ios` or `npx expo run:android`. Reloading JavaScript alone cannot add a native module.

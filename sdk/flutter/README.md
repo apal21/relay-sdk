@@ -10,12 +10,10 @@ The package requires Flutter 3.44+ and Dart 3.12+, including Flutter's built-in 
 
 ## 1. Install
 
-This checkout prepares core version `0.1.1`, which is not published yet. The command below uses the current pub.dev release.
-
 From your app folder, add the package:
 
 ```sh
-flutter pub add feedbackrelay:^0.1.0
+flutter pub add feedbackrelay:^0.1.1
 ```
 
 This updates `pubspec.yaml` and downloads the dependency from pub.dev. Rebuild native targets after adding the plugin. The package includes its native sources and resources; no source checkout, Node.js or npm setup is needed. Do not also install the standalone Swift/Kotlin SDKs or copy native files into your app.

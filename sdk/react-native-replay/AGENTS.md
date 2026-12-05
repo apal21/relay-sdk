@@ -6,7 +6,7 @@ Read [README.md](README.md) and the host instructions. This optional package ext
 
 ## Public integration
 
-Install @feedbackrelay/react-native@0.1.2 and @feedbackrelay/react-native-replay@0.1.2 from npm. This version selects browser replay automatically through the same import. Contributors use the README's archives for unpublished changes. Native sources/resources and the browser entry are included; do not add standalone Swift/Kotlin packages or install a separate web SDK.
+Install @feedbackrelay/react-native@0.1.3 and @feedbackrelay/react-native-replay@0.1.3 from npm. Browser replay is selected automatically through the same import. Contributors use the README's archives for unpublished changes. Native sources/resources and the browser entry are included; do not add standalone Swift/Kotlin packages or install a separate web SDK.
 
 Version `0.1.1` includes the Android upload connection handling change for `Stream Closed` failures.
 

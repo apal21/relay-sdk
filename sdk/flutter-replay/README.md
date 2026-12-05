@@ -7,7 +7,7 @@ Optional silent H.264 MP4 replay for `feedbackrelay`. It retains up to ten secon
 From your app folder, add core and the optional replay package:
 
 ```sh
-flutter pub add feedbackrelay:^0.1.0 feedbackrelay_replay:^0.1.0
+flutter pub add feedbackrelay:^0.1.1 feedbackrelay_replay:^0.1.0
 ```
 
 This updates `pubspec.yaml` and downloads the packages from pub.dev. Rebuild native targets after adding the plugins. Native sources/resources and the web helper are included; no source checkout, Node.js or npm setup is needed. Do not also install standalone Swift/Kotlin SDKs. The package requires Flutter 3.44+/Dart 3.12+. Native recording needs iOS 15+ or Android API 26+; Android API 24–25 still sends data and omits replay. Your Flutter release can impose higher platform minimums. Desktop targets are unsupported.
