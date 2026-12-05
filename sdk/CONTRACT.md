@@ -465,7 +465,7 @@ Web adds only synchronous, browser-exposed readings. Each is optional and may be
 
 There is no battery request, storage estimate, high-entropy client-hint request or performance observer. Network estimates reuse exposed values; they do not run requests. Native and web `appearance`/`layoutDirection` have the platform-specific meanings above.
 
-Screenshot width and height are **PNG pixels**. They are not guaranteed to equal viewport size multiplied by scale: iOS limits the longest image edge to 1440 pixels and encoded output to 8 MiB; Android limits the longest edge to 1600 pixels; standalone web limits its rendering scale to 2. Flutter web caps its painted image's longest edge at 1600 pixels.
+Screenshot width and height are **PNG pixels**. They are not guaranteed to equal viewport size multiplied by scale: iOS limits the longest image edge to 1440 pixels and encoded output to 8 MiB; Android limits the longest edge to 1600 pixels; standalone web limits its rendering scale to 2. Flutter web reads its painted subtree directly after a frame, using the selected Flutter view's pixel ratio capped at 2 and a 1600-pixel maximum longer edge. Flutter web raw replay remains at most one pixel per logical pixel and 720 pixels on the longer edge.
 
 The SDK omits disk space, device uptime/boot time, keyboard inventories, permission inventories, assistive-technology inventories, user-assigned device names, persistent identifiers, location, timezone, Wi-Fi names, IP addresses, clipboard, intercepted requests and logs. Web also omits battery, physical network type, full page URL and site-storage usage. No combined device fingerprint is created. A host may add identifying values through context, but must decide how to handle and disclose that data.
 

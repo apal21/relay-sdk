@@ -68,7 +68,7 @@ void main() {
 }
 ```
 
-Replace the first example's main with this version; keep its imports/retained client fields. The boundary changes no layout and adds no controls. Web captures its painted Flutter subtree, not separate HTML/platform views. Browser replay API floors are Chrome/Edge 94+, Safari/iOS Safari 16.4+ and desktop Firefox 130+; Flutter may require newer browsers. Firefox Android replay is unavailable. HTTPS/localhost, WebCodecs and a runtime-validated H.264 encoder are required. Missing history, unsupported/protected capture, suspension or resource pressure can produce a shorter clip or omission. Replay never falls back to PNG.
+Replace the first example's main with this version; keep its imports/retained client fields. The boundary changes no layout and adds no controls. After a completed frame, web reads the painted Flutter subtree directly, without reconstructing HTML or encoding each frame as PNG. Separate HTML/platform views can be absent; DOM private selectors do not mask Flutter canvas content. Browser replay API floors are Chrome/Edge 94+, Safari/iOS Safari 16.4+ and desktop Firefox 130+; Flutter may require newer browsers. Firefox Android replay is unavailable. HTTPS/localhost, WebCodecs and a runtime-validated H.264 encoder are required. Missing history, unsupported/protected capture, suspension or resource pressure can produce a shorter clip or omission. Replay never falls back to PNG.
 
 Allow the packaged `packages/feedbackrelay_replay/assets/relay_replay.js` asset in your page's CSP `script-src`. Flutter resolves its URL using the configured `assetBase`, which can change its host/path. No external codec/CDN script is required.
 
@@ -114,7 +114,7 @@ Client-wide `screenshot: false` prohibits replay too. A send cannot override it.
 
 ## Capture limits and privacy
 
-Frames are at most 720 pixels on the longer edge, targeting 500 kbit/s. The encoded ring is limited to 2 MiB; total SDK-retained encoded/media work to 8 MiB, with four media leases and one upload worker. Encoder/GPU allocations and host-owned copies are additional. Only one capture runs at a time; missed opportunities are skipped. Byte budgets can shorten clips, which start at a real keyframe and never include frames older than ten seconds.
+Frames are at most 720 pixels on the longer edge, targeting 500 kbit/s. Flutter web raw frames also stay at or below one output pixel per logical pixel, independently of the sharper PNG capture. Each capture has a five-second waiting budget. The encoded ring is limited to 2 MiB; total SDK-retained encoded/media work to 8 MiB, with four media leases and one upload worker. Encoder/GPU allocations and host-owned copies are additional. Only one capture runs at a time; missed opportunities are skipped. Byte budgets can shorten clips, which start at a real keyframe and never include frames older than ten seconds.
 
 No codec library, audio permission or screen-sharing prompt is added. Android honors `FLAG_SECURE`; video/graphics/platform surfaces can remain absent. Native images and Flutter canvas content are not automatically masked. DOM private selectors do not mask Flutter-rendered text. Keep the bundled privacy manifest, including elapsed in-app timing reason `35F9.1`; device boot time is not uploaded. Your app must decide what to record and provide required notice, consent and a recording indication. Apple requires these under [guideline 2.5.14](https://developer.apple.com/app-store/review/guidelines/#software-requirements).
 

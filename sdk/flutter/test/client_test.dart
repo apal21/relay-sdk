@@ -186,7 +186,7 @@ void main() {
       final receipt = await sending;
       expect(events.single['data'], {'message': 'original'});
       expect(events.single['context'], {'userId': 'first'});
-      expect((events.single['sdk'] as Map)['version'], '0.1.0');
+      expect((events.single['sdk'] as Map)['version'], '0.1.1');
       expect((events.single['sdk'] as Map)['platform'], 'flutter');
       expect(receipt.submissionId, events.single['submissionId']);
       expect(observed, isNot(contains('pk_test')));

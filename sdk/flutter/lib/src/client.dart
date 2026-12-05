@@ -333,7 +333,7 @@ final class RelayClient {
         ...metadata,
         'sdk': {
           'name': 'feedbackrelay',
-          'version': '0.1.0',
+          'version': '0.1.1',
           'platform': 'flutter',
         },
         'context': copiedContext,

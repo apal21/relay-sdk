@@ -1,6 +1,14 @@
 # Verification and size record
 
-Updated 3 December 2026. The npm SDKs are published at `0.1.2`; standalone native releases remain `0.1.1`, and Flutter core/replay remain `0.1.0`. SDK configuration remains local. The version-2 event envelope and receipt stay unchanged; replay uses a separate version-1 media protocol.
+Updated 5 December 2026. The npm SDKs are published at `0.1.2`; standalone native releases remain `0.1.1`, and Flutter core/replay are published at `0.1.0`. Source versions npm `0.1.3` and Flutter core `0.1.1` are prepared but unpublished. SDK configuration remains local. The version-2 event envelope and receipt stay unchanged; replay uses a separate version-1 media protocol.
+
+## Flutter web capture update (unpublished 0.1.1)
+
+Flutter web reads painted widget pixels rather than reconstructing the DOM. PNG now uses the selected view's pixel ratio, capped at 2 and a 1600-pixel longer edge. Raw replay retains its existing scaling and 720-pixel limit. No dependency, permission or asset was added.
+
+Checked serially with Flutter 3.50.1/Dart 3.14: both packages passed analysis; core passed 49 VM tests and 19 Chrome capture/diagnostic/multipart tests; replay passed 19 VM tests and its Chrome initialization-recovery test. Capture regressions check densities 1/2/3, size limits, fractional-size rounding in both orientations, unchanged replay dimensions, light/dark themes, RTL, narrow/wide layouts, painted text/panel pixels and unchanged live layout. The shared-source preparation regression also passed.
+
+A separately prepared core package passed the publication dry run with zero warnings and a compressed archive of about 46 KB, excluding tests/tools. A minimal consumer built its release web app using that package outside the repository; the compiler's Wasm compatibility check also passed. Nothing was published. This pass did not retest native devices, other browsers, Wasm runtime behavior, video playback or performance.
 
 ## npm 0.1.2 publication and registry-consumer checks
 

@@ -1,6 +1,6 @@
 name: feedbackrelay
 description: Headless Relay submissions, diagnostics and optional screenshots for Flutter.
-version: 0.1.0
+version: 0.1.1
 homepage: https://feedbackrelay.app
 repository: https://github.com/apal21/relay-sdk/tree/main/sdk/flutter
 issue_tracker: https://github.com/apal21/relay-sdk/issues

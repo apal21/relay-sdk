@@ -4,6 +4,8 @@ Integrate the basic SDK by default. Add replay dependencies, imports, configurat
 
 Read the host's instructions and [README.md](README.md). Use the app's existing UI, lifecycle and error handling. Install `feedbackrelay` `^0.1.0` with `flutter pub add feedbackrelay:^0.1.0`. Normal integration needs no source checkout or Node/npm preparation. Source preparation belongs to the README's contributor section; do not publish a new version without authorization.
 
+Core source version `0.1.1` is prepared but unpublished; installation examples use the current pub.dev release.
+
 ## Public integration
 
 Support Android, iOS and Flutter web. The declared baseline is Flutter 3.44/Dart 3.12, native iOS 15/Android API 24. The selected Flutter release may raise OS/browser requirements. No desktop support is promised. Keep package docs independent of repository test apps.
@@ -30,7 +32,7 @@ Normalize errors, cycles and non-JSON input automatically with the shared bounde
 
 Use canonical native capture/diagnostics through the thin plugin. Select only the current engine's host, honor Android FLAG_SECURE before/after capture and retain five-second/late-result/resource guards. Do not request screen sharing or add media permissions/libraries. Optional failures omit unavailable diagnostics/capture.
 
-Flutter web uses an explicit `RelayCaptureSource` and nonvisual `RelayCaptureBoundary`. Capture its painted subtree; do not claim DOM private-selector masking or platform-view coverage. Keep one renderer operation in flight until it actually settles, including after timeout/cancellation. A boundary is capture infrastructure, not SDK form UI.
+Flutter web uses an explicit `RelayCaptureSource` and nonvisual `RelayCaptureBoundary`. Read the painted subtree after a completed frame, without DOM reconstruction. PNG uses the selected Flutter view's pixel ratio capped at 2 and a 1600-pixel maximum longer edge. Raw replay stays at most one pixel per logical pixel and 720 pixels on the longer edge. Do not claim DOM private-selector masking or platform-view coverage. Keep the five-second waiting budget and one renderer operation in flight until it actually settles, including after timeout/cancellation. A boundary is capture infrastructure, not SDK form UI.
 
 Browser replay API floors are Chrome/Edge 94, Safari/iOS Safari 16.4 and desktop Firefox 130; Flutter can raise these. Firefox Android replay is unavailable. Require a secure context and runtime-validated H.264 encoder. CSP must permit the packaged helper at Flutter's resolved asset URL, including a configured assetBase.
 

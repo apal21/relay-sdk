@@ -18,7 +18,7 @@ Add no form/player UI, gestures, audio, codec library, global error hooks, runti
 
 ## Recording and delivery
 
-Reuse canonical VideoToolbox/AVAssetWriter and PixelCopy/GLES/MediaCodec/MediaMuxer capture sources. Stage the replay privacy manifest from RelayReplay/Resources, including timing reason 35F9.1, and the narrowly scoped WebCodecs/MP4 helper into the prepared package. Never depend on sibling source paths at runtime or hand-edit generated copies. Flutter web captures raw pixels from its repaint source rather than PNG-encoding/decoding every frame.
+Reuse canonical VideoToolbox/AVAssetWriter and PixelCopy/GLES/MediaCodec/MediaMuxer capture sources. Stage the replay privacy manifest from RelayReplay/Resources, including timing reason 35F9.1, and the narrowly scoped WebCodecs/MP4 helper into the prepared package. Never depend on sibling source paths at runtime or hand-edit generated copies. Flutter web reads painted raw RGBA after a completed frame, without DOM reconstruction or a PNG encode/decode. Keep raw capture at most one pixel per logical pixel and 720 pixels on the longer edge, with a five-second waiting budget. The core PNG pixel-ratio improvement does not increase replay resolution.
 
 Load the packaged web helper through Flutter's asset URL resolution so assetBase is respected. The host CSP must permit that script URL. Add no external CDN/codec dependency or runtime engine package.
 

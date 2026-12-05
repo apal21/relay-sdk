@@ -10,6 +10,8 @@ The package requires Flutter 3.44+ and Dart 3.12+, including Flutter's built-in 
 
 ## 1. Install
 
+This checkout prepares core version `0.1.1`, which is not published yet. The command below uses the current pub.dev release.
+
 From your app folder, add the package:
 
 ```sh
@@ -169,7 +171,7 @@ void main() {
 }
 ```
 
-Use the imports from the first example and replace its startup with this version. The boundary adds no controls or layout. Web captures only its painted Flutter subtree; separate HTML/platform views can be absent. This is not the standalone web SDK's DOM renderer: DOM private selectors do not mask Flutter canvas content. Without a capture source, web still sends ordinary data without an image. Your app decides what it is safe to capture.
+Use the imports from the first example and replace its startup with this version. The boundary adds no controls or layout. After Flutter paints a frame, Relay reads that subtree's pixels directly; it does not reconstruct HTML. PNG uses the selected Flutter view's pixel ratio, capped at 2, and a maximum 1600-pixel longer edge. Separate HTML/platform views can be absent. DOM private selectors do not mask Flutter canvas content. Without a capture source, or if capture fails or exceeds five seconds, ordinary delivery continues without an image. Your app decides what it is safe to capture.
 
 Set client-wide `screenshot: false` to prohibit PNG and replay. A per-send `screenshot: false` also disables them for that occurrence. A send cannot override a client-wide prohibition. No remote SDK settings are fetched. Native privacy manifests/network declarations must be preserved; no extra runtime permission prompt is added.
 

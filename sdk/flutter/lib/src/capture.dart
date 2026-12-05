@@ -62,10 +62,18 @@ final class RelayCaptureSource {
             size.width <= 0 ||
             size.height <= 0)
           return null;
-        final ratio = math.min(
-          1.0,
-          maxEdge / math.max(size.width, size.height),
-        );
+        final scale = raw
+            ? 1.0
+            : math.min(
+                2.0,
+                View.maybeOf(key.currentContext!)?.devicePixelRatio ?? 1.0,
+              );
+        final longest = math.max(size.width, size.height);
+        var ratio = math.min(scale, maxEdge / longest);
+        // Flutter rounds image dimensions up; avoid a floating-point overrun.
+        if ((longest * ratio).ceil() > maxEdge) {
+          ratio = (maxEdge - 1e-6) / longest;
+        }
         final captured = await boundary.toImage(pixelRatio: ratio);
         image = captured;
         if (!current()) return null;
