@@ -11,8 +11,12 @@ let relayRequests: string[];
 let serviceURL: string;
 let videos: Buffer[];
 let replayDescriptors: Record<string, unknown>[];
+let requests: { path: string; method: string; origin: string | undefined; cookie: string | undefined; authorization: string | undefined; requestedHeaders: string | undefined }[];
+let missingCorsPath: string | undefined;
 const service = createServer((request, response) => {
-  response.setHeader("Access-Control-Allow-Origin", "*");
+  requests.push({ path: request.url!, method: request.method!, origin: request.headers.origin, cookie: request.headers.cookie,
+    authorization: request.headers.authorization, requestedHeaders: request.headers["access-control-request-headers"] as string | undefined });
+  if (request.url !== missingCorsPath) response.setHeader("Access-Control-Allow-Origin", "*");
   response.setHeader("Access-Control-Allow-Headers", "Content-Type,X-Relay-Key");
   response.setHeader("Access-Control-Allow-Methods", "GET,POST,OPTIONS");
   if (request.method === "OPTIONS") { response.writeHead(204).end(); return; }
@@ -62,8 +66,41 @@ test.beforeAll(async () => {
 test.afterAll(async () => { service.closeAllConnections(); await new Promise<void>(resolve => service.close(() => resolve())); });
 
 test.beforeEach(async ({ page }) => {
+  requests = []; missingCorsPath = undefined;
   images = []; videos = []; replayDescriptors = []; submissions = []; parts = []; settingsRequests = 0; relayRequests = []; failUpload = false;
   await page.goto(`/tests/fixture.html?baseUrl=${encodeURIComponent(serviceURL)}`); await page.waitForFunction(() => Boolean(window.fixture));
+});
+
+for (const host of ["localhost", "127.0.0.1"]) for (const entry of ["web", "react-native-web"] as const) for (const multipart of [false, true]) {
+  test(`cross-origin ${multipart ? "multipart" : "JSON"} and PNG from ${host} using ${entry}`, async ({ page, baseURL }) => {
+    const address = new URL("/tests/fixture.html", baseURL); address.hostname = host;
+    address.searchParams.set("baseUrl", serviceURL);
+    await page.context().addCookies([{ name: "relay_cors_fixture", value: "must-not-be-sent", url: serviceURL, httpOnly: true, sameSite: "Lax" }]);
+    expect((await page.context().cookies(serviceURL)).some(cookie => cookie.name === "relay_cors_fixture")).toBe(true);
+    await page.goto(address.href); await page.waitForFunction(() => Boolean(window.fixture));
+    await page.evaluate(async ({ entry, multipart }) => {
+      const client = entry === "web" ? window.fixture.createClient("cors") : window.fixture.createReactNativeClient("cors");
+      const values = new FormData(); values.append("message", "Cross-origin"); values.append("file", new File(["hello"], "note.txt", { type: "text/plain" }));
+      try { await client.send(multipart ? values : { message: "Cross-origin" }); }
+      finally { client.destroy(); }
+    }, { entry, multipart });
+    expect(submissions).toHaveLength(1); expect(images).toHaveLength(1);
+    expect(requests.every(request => request.origin === address.origin && !request.cookie && !request.authorization)).toBe(true);
+    expect(requests.some(request => request.method === "OPTIONS" && request.requestedHeaders?.includes("x-relay-key"))).toBe(true);
+    if (multipart) expect(parts).toEqual([["message", "Cross-origin"], ["file", { name: "note.txt", type: "text/plain", bytes: [104, 101, 108, 108, 111] }]]);
+    else expect(submissions[0]!.data).toEqual({ message: "Cross-origin" });
+  });
+}
+
+test("a server missing upload CORS rejects cleanly without finalizing or retrying", async ({ page }) => {
+  missingCorsPath = "/object";
+  const error = await page.evaluate(async () => {
+    try { await window.fixture.client.send("Selected screenshot"); return undefined; }
+    catch (error) { return { code: (error as { code: string }).code, submissionId: (error as { submissionId: string }).submissionId }; }
+  });
+  expect(error).toMatchObject({ code: "delivery", submissionId: expect.stringMatching(/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i) });
+  expect(images).toHaveLength(1); expect(submissions).toHaveLength(0);
+  expect(requests.filter(request => request.path === "/object" && request.method === "POST")).toHaveLength(1);
 });
 
 test("sends custom forms and multiple relays without UI or automatic event listeners", async ({ page }) => {

@@ -37,7 +37,7 @@ Let the SDK/transport generate the matching multipart boundary; do not set that 
 
 This handshake checks the connection before consuming native file streams. The system HTTP client may reconnect before sending the body; the SDK adds no retry loop. API/upload servers and proxies must handle HTTP `100 Continue`; [S3 POST supports it](https://docs.aws.amazon.com/AmazonS3/latest/developerguide/RESTObjectPOST.html). JSON, iOS and web requests are unchanged.
 
-For browser use, allow the intended origins through CORS with POST/OPTIONS and the Content-Type/X-Relay-Key headers. Browser requests omit cookies and reject redirects.
+For browser use, allow the intended origins through CORS with POST/OPTIONS and the Content-Type/X-Relay-Key headers. Browser requests omit cookies and reject redirects. Apply CORS headers to error responses too, so browsers can read their status. Binary upload endpoints need their own CORS responses; capability downloads need GET/HEAD/OPTIONS and Range support. API CORS does not grant access to third-party image/font assets used during DOM capture. The host's Content Security Policy must permit the API connection.
 
 ## SDK envelope
 
