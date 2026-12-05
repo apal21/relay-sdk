@@ -132,7 +132,7 @@ export function createRelayClient(options: RelayOptions): RelayClient {
       const report: RelaySubmission = {
         schemaVersion: 2, submissionId, invokedAt, kind: prepared.kind,
         ...(!(data instanceof FormData) ? { data } : {}),
-        app: { ...app }, sdk: { name: "@feedbackrelay/web", version: "0.1.2", platform: "web" },
+        app: { ...app }, sdk: { name: "@feedbackrelay/web", version: "0.1.3", platform: "web" },
         device, context: sendContext,
       };
       if (utf8ByteSize(JSON.stringify(report)) > 128 * 1024) throw new TypeError("Relay submission exceeds 128 KiB. Reduce data or context.");

@@ -12,6 +12,94 @@ beforeEach(() => { render.mockReset(); document.body.innerHTML = ""; });
 afterEach(() => { controllers.splice(0).forEach(controller => controller.abort()); vi.useRealTimers(); });
 
 describe("bounded private DOM capture", () => {
+  it("omits empty CSSOM sheets without omitting non-CSS or unreadable styles", async () => {
+    render.mockImplementation(async (_element, options) => {
+      const style = document.createElement("style"); style.textContent = ".label{color:red}"; document.body.append(style);
+      expect(options!.ignoreElements!(style)).toBe(false);
+      style.sheet!.deleteRule(0);
+      expect(options!.ignoreElements!(style)).toBe(true);
+      expect(style.textContent).toBe(".label{color:red}"); expect(style.sheet!.cssRules).toHaveLength(0);
+      style.remove();
+      const nonCSS = document.createElement("style"); nonCSS.type = "text/plain"; document.body.append(nonCSS);
+      expect(options!.ignoreElements!(nonCSS)).toBe(false); nonCSS.remove();
+      Object.defineProperty(style, "sheet", { get() { throw new DOMException("Restricted", "SecurityError"); } });
+      expect(options!.ignoreElements!(style)).toBe(false);
+      const canvas = document.createElement("canvas");
+      canvas.toBlob = callback => callback(new Blob(["png"], { type: "image/png" })); return canvas;
+    });
+    await expect(captureViewport({ signal: signal() })).resolves.toMatchObject({ mimeType: "image/png" });
+  });
+
+  it("keeps the CSSOM snapshot without stale source text and preserves non-CSS styles", async () => {
+    render.mockImplementation(async (_element, options) => {
+      const frame = document.createElement("iframe"); frame.className = "html2canvas-container"; document.body.append(frame);
+      const cloned = frame.contentDocument!;
+      const style = cloned.createElement("style");
+      const snapshot = cloned.createTextNode(".label{color:white}");
+      style.append(snapshot, ".label{color:black}", ".label{font-size:14px}"); cloned.head.append(style);
+      const nonCSS = cloned.createElement("style"); nonCSS.type = "text/plain";
+      nonCSS.append("first", "second"); cloned.head.append(nonCSS);
+      const svg = cloned.createElementNS("http://www.w3.org/2000/svg", "style");
+      svg.append(".one{}", ".two{}"); cloned.body.append(svg);
+      await options!.onclone!(cloned, cloned.documentElement);
+      expect(style.childNodes).toHaveLength(1); expect(style.firstChild).toBe(snapshot);
+      expect(style.textContent).toBe(".label{color:white}");
+      expect(nonCSS.textContent).toBe("firstsecond"); expect(nonCSS.childNodes).toHaveLength(2);
+      expect(svg.textContent).toBe(".one{}.two{}"); expect(svg.childNodes).toHaveLength(2);
+      const canvas = document.createElement("canvas");
+      canvas.toBlob = callback => callback(new Blob(["png"], { type: "image/png" })); return canvas;
+    });
+    await expect(captureViewport({ signal: signal() })).resolves.toMatchObject({ mimeType: "image/png" });
+  });
+
+  it("waits for clone fonts after restoring stylesheet order", async () => {
+    let finishFonts!: () => void;
+    const ready = new Promise<void>(resolve => { finishFonts = resolve; });
+    let restored = false;
+    render.mockImplementation(async (_element, options) => {
+      const frame = document.createElement("iframe"); frame.className = "html2canvas-container"; document.body.append(frame);
+      const cloned = frame.contentDocument!;
+      Object.defineProperty(cloned, "fonts", { value: { ready } });
+      await options!.onclone!(cloned, cloned.documentElement); restored = true;
+      const canvas = document.createElement("canvas");
+      canvas.toBlob = callback => callback(new Blob(["png"], { type: "image/png" })); return canvas;
+    });
+    const pending = captureViewport({ signal: signal() });
+    try {
+      await vi.waitFor(() => expect(render).toHaveBeenCalled());
+      expect(restored).toBe(false);
+    } finally { finishFonts(); }
+    await expect(pending).resolves.toMatchObject({ mimeType: "image/png" });
+    expect(restored).toBe(true);
+  });
+
+  it.each(["abort", "timeout"] as const)("releases a cancelled clone font wait after %s", async action => {
+    vi.useFakeTimers();
+    let finishFonts!: () => void;
+    const ready = new Promise<void>(resolve => { finishFonts = resolve; });
+    const canvas = document.createElement("canvas");
+    canvas.toBlob = callback => callback(new Blob(["png"], { type: "image/png" }));
+    render.mockImplementation(async (_element, options) => {
+      const frame = document.createElement("iframe"); frame.className = "html2canvas-container"; document.body.append(frame);
+      const cloned = frame.contentDocument!;
+      Object.defineProperty(cloned, "fonts", { value: { ready } });
+      await options!.onclone!(cloned, cloned.documentElement);
+      return canvas;
+    });
+    const controller = new AbortController(); controllers.push(controller);
+    const pending = captureViewport({ signal: controller.signal });
+    try {
+      await vi.waitFor(() => expect(render).toHaveBeenCalled());
+      if (action === "abort") controller.abort();
+      else await vi.advanceTimersByTimeAsync(5_100);
+      await expect(pending).resolves.toBeUndefined();
+      await vi.dynamicImportSettled();
+      expect(document.querySelector("iframe.html2canvas-container")).toBeNull();
+      render.mockResolvedValue(canvas);
+      await expect(captureViewport({ signal: signal() })).resolves.toMatchObject({ mimeType: "image/png" });
+    } finally { finishFonts(); await vi.dynamicImportSettled(); }
+  });
+
   it("allows a later capture after an early viewport getter fails", async () => {
     const previous = Object.getOwnPropertyDescriptor(window, "innerWidth")!;
     Object.defineProperty(window, "innerWidth", { configurable: true, get() { throw new Error("Viewport unavailable"); } });

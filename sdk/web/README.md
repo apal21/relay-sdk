@@ -1,5 +1,7 @@
 # Relay for web
 
+Source version `0.1.3` fixes browser capture styles and is not published yet. The npm install command below uses the published `0.1.2` release.
+
 Send your own form values, JSON or diagnostics from a browser. The SDK is framework-neutral and displays no UI. Imports and factory construction are safe during server rendering; sending and recording require a browser document.
 
 For a plain HTML form, skip package installation and use [the HTML example](#plain-html-without-javascript). It needs no script. Use the JavaScript SDK below when you need app metadata, diagnostics or optional screenshots.
@@ -313,7 +315,7 @@ Install the generated archive in a separate app:
 
 ```sh
 cd "/path/to/your-web-app"
-npm install "/path/to/relay-sdk/sdk/web/feedbackrelay-web-0.1.2.tgz"
+npm install "/path/to/relay-sdk/sdk/web/feedbackrelay-web-0.1.3.tgz"
 ```
 
 Replace the paths and archive filename with your folders and `npm pack` output. Repack and reinstall after source changes. `npm pack` does not publish anything.

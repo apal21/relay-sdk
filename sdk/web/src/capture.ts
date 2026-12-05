@@ -60,13 +60,30 @@ async function renderViewport<T>({ signal, privateSelectors = [], maxEdge }: Cap
       removeContainer: true,
       // Filter originals: custom-element cloning drops attributes and nested
       // iframe documents bypass clone callbacks. Omit frames rather than leak them.
-      ignoreElements: (element) => element.localName === "iframe" || excluded.has(element),
-      onclone: (clonedDocument) => {
+      ignoreElements: (element) => {
+        if (element.localName === "iframe" || excluded.has(element)) return true;
+        // Empty CSSOM sheets have no snapshot; omit their stale source text too.
+        if (element.tagName === "STYLE") {
+          try { if ((element as HTMLStyleElement).sheet?.cssRules.length === 0) return true; } catch {}
+        }
+        return false;
+      },
+      onclone: async (clonedDocument) => {
         frame = clonedDocument.defaultView?.frameElement ?? frame;
         if (finished || signal.aborted) {
           removeFrame();
           throw new Error("Relay capture cancelled.");
         }
+        // html2canvas 1.4.1 appends stale source text after its CSSOM snapshot.
+        // Keep the snapshot so runtime styles retain their original cascade order.
+        for (const style of clonedDocument.querySelectorAll("style")) {
+          const snapshot = style.firstChild;
+          if (style.tagName === "STYLE" && style.sheet && snapshot?.nodeType === Node.TEXT_NODE) {
+            while (snapshot.nextSibling) style.removeChild(snapshot.nextSibling);
+          }
+        }
+        await Promise.race([clonedDocument.fonts?.ready, cancelled]);
+        if (finished || signal.aborted) throw new Error("Relay capture cancelled.");
       },
     });
     // html2canvas inserts its one iframe synchronously before returning its Promise.

@@ -180,7 +180,7 @@ export function createClient(native: NativeBridge | null, configuration: RelayCo
       check();
       const envelope: Envelope = {
         schemaVersion: 2, submissionId, invokedAt, kind: prepared.kind, ...(prepared.parts ? {} : { data: prepared.data! }),
-        app: snapshot.app, sdk: { name: 'relay-react-native', version: '0.1.2', platform: 'react-native' },
+        app: snapshot.app, sdk: { name: 'relay-react-native', version: '0.1.3', platform: 'react-native' },
         device: snapshot.device, context: localContext,
       };
       if (utf8ByteSize(JSON.stringify(envelope)) > 128 * 1024) return fail('invalid-data', 'Combined Relay data, context and diagnostics exceed 128 KiB.');

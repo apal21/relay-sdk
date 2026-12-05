@@ -1,5 +1,7 @@
 # Relay for React Native
 
+Source version `0.1.3` fixes browser capture styles and is not published yet. The npm install command below uses the published `0.1.2` release.
+
 Send JSON or diagnostics on iOS, Android and React Native Web using the same imports. Native targets reuse Swift/Kotlin capture and device collectors; browsers use the included web implementation. The SDK adds no UI components. Your app owns its interface.
 
 Version `0.1.2` adds automatic web support and inferred app identity.
@@ -247,7 +249,7 @@ The output folder must be empty or nonexistent and outside the checkout. Prepara
 
 ```sh
 cd "/path/to/your-react-native-app"
-npm install "/absolute/path/to/relay-artifacts/feedbackrelay-web-0.1.2.tgz" "/absolute/path/to/relay-artifacts/feedbackrelay-react-native-0.1.2.tgz"
+npm install "/absolute/path/to/relay-artifacts/feedbackrelay-web-0.1.3.tgz" "/absolute/path/to/relay-artifacts/feedbackrelay-react-native-0.1.3.tgz"
 ```
 
 Install the matching web archive alongside core so unpublished dependency versions resolve locally. Normal registry installation resolves the web dependency automatically. Add the matching replay archive only when needed. Rerun preparation/reinstall after source changes and restart the bundler; rebuild when native code changes.

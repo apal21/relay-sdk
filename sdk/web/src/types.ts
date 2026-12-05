@@ -28,7 +28,7 @@ export interface RelaySubmission {
   kind: "data" | "diagnostic";
   data?: JSONValue | DiagnosticData;
   app: { id: string; version?: string; build?: string };
-  sdk: { name: "@feedbackrelay/web"; version: "0.1.2"; platform: "web" };
+  sdk: { name: "@feedbackrelay/web"; version: "0.1.3"; platform: "web" };
   device: DeviceDiagnostics;
   context: RelayContext;
   screenshot?: Screenshot;

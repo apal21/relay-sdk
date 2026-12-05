@@ -243,6 +243,115 @@ test("captures the current scroll position and fixed content without a full-page
   expect(result.dimensions).toEqual(result.viewport); expect(result.scroll).toBe(950); expect(result.public).toEqual([0, 180, 0]); expect(result.fixed).toEqual([0, 0, 180]);
 });
 
+test.describe("CSSOM screenshot styles", () => {
+  test.use({ viewport: { width: 384, height: 751 }, deviceScaleFactor: 2 });
+  for (const entry of ["web", "react-native-web"] as const) for (const theme of ["dark", "light"] as const) for (const stylesheet of ["static", "external", "runtime", "updated", "deleted"] as const) {
+    test(`preserves ${stylesheet} styles and local/uploaded pixels for ${entry} in ${theme} mode`, async ({ page }) => {
+      await page.emulateMedia({ colorScheme: theme });
+      await page.route("**/fixture-external.css", route => route.fulfill({ contentType: "text/css", body:
+        ":root{--fixture-panel:rgb(35,80,150);--fixture-text:white}@media(min-width:300px){.fixture-cssom-panel{background-color:var(--fixture-panel)}}.fixture-cssom-white{color:var(--fixture-text)}" }));
+      const collected = await page.evaluate(async ({ entry, theme, stylesheet }) => {
+        document.body.style.backgroundColor = theme === "dark" ? "black" : "white";
+        const style = document.createElement("style");
+        const defaults = [".fixture-cssom-view{background-color:transparent}", ".fixture-cssom-text{color:black}"];
+        const original = defaults.join("");
+        const rules = [".fixture-cssom-panel{background-color:rgb(35,80,150)}", ".fixture-cssom-white{color:white}"];
+        style.textContent = stylesheet === "static" ? original + rules.join("") : stylesheet === "runtime" ? "" : original;
+        document.head.append(style);
+        if (stylesheet === "external") {
+          const link = document.createElement("link"); link.rel = "stylesheet"; link.href = "/fixture-external.css";
+          const loaded = new Promise<void>((resolve, reject) => { link.onload = () => resolve(); link.onerror = () => reject(new Error("Stylesheet failed to load.")); });
+          document.head.append(link); await loaded;
+        } else if (stylesheet !== "static") {
+          if (stylesheet === "runtime") for (const rule of defaults) style.sheet!.insertRule(rule, style.sheet!.cssRules.length);
+          for (const rule of rules) style.sheet!.insertRule(rule, style.sheet!.cssRules.length);
+        }
+        let removed: HTMLStyleElement | undefined;
+        if (stylesheet === "deleted") {
+          removed = document.createElement("style");
+          removed.textContent = ".fixture-cssom-panel{background-color:red}.fixture-cssom-white{color:black}";
+          document.head.append(removed);
+          while (removed.sheet!.cssRules.length) removed.sheet!.deleteRule(0);
+        }
+        const state = () => ({ text: style.textContent, rules: Array.from(style.sheet!.cssRules, rule => rule.cssText),
+          removed: removed && { text: removed.textContent, rules: removed.sheet!.cssRules.length } });
+        const before = state();
+        const panel = document.createElement("div"); panel.className = "fixture-cssom-view fixture-cssom-panel";
+        panel.style.cssText = "position:fixed;left:20px;top:240px;width:300px;height:100px;padding:20px;box-sizing:border-box";
+        const label = document.createElement("span"); label.className = "fixture-cssom-text fixture-cssom-white";
+        label.style.cssText = "display:block;font:24px Arial"; label.textContent = "Continue with Apple";
+        panel.append(label); document.body.append(panel);
+        const client = entry === "web" ? window.fixture.createClient("cssom") : window.fixture.createReactNativeClient("cssom");
+        let local: Blob | undefined;
+        try {
+          await client.send({ message: "Styled capture" }, { onCollected: (_json, image) => { if (image instanceof Blob) local = image; } });
+          if (!local) throw new Error("No local screenshot collected.");
+          return { bytes: Array.from(new Uint8Array(await local.arrayBuffer())), before,
+            after: state(),
+            color: getComputedStyle(label).color, background: getComputedStyle(panel).backgroundColor };
+        } finally { client.destroy(); }
+      }, { entry, theme, stylesheet });
+      expect(images).toHaveLength(1);
+      expect(images[0]!.equals(Buffer.from(collected.bytes))).toBe(true);
+      expect(collected.after).toEqual(collected.before);
+      expect(collected).toMatchObject({ color: "rgb(255, 255, 255)", background: "rgb(35, 80, 150)" });
+      const pixels = await page.evaluate(async bytes => {
+        const bitmap = await createImageBitmap(new Blob([new Uint8Array(bytes)], { type: "image/png" }));
+        const canvas = document.createElement("canvas"); canvas.width = bitmap.width; canvas.height = bitmap.height;
+        const context = canvas.getContext("2d")!; context.drawImage(bitmap, 0, 0); bitmap.close();
+        const background = Array.from(context.getImageData(50, 490, 1, 1).data).slice(0, 3);
+        const text = context.getImageData(80, 520, 520, 60).data;
+        let white = 0;
+        for (let i = 0; i < text.length; i += 4) if (text[i]! > 220 && text[i + 1]! > 220 && text[i + 2]! > 220) white++;
+        return { background, white, width: canvas.width, height: canvas.height };
+      }, Array.from(images[0]!));
+      expect(pixels).toMatchObject({ background: [35, 80, 150], width: 768, height: 1502 });
+      expect(pixels.white).toBeGreaterThan(100);
+    });
+  }
+});
+
+const layouts = [
+  { name: "responsive landing page", direction: "ltr", css:
+    ".layout{display:flex;gap:16px}.surface{background:rgb(35,80,150);padding:24px;flex:1}@media(max-width:600px){.layout{flex-direction:column}}",
+    html: '<main class="layout"><section class="surface"><h1>Build your first project</h1><p>A responsive landing page.</p><button>Get started</button></section><article class="surface"><h2>Simple setup</h2><p>Works on phones and desktops.</p></article></main>' },
+  { name: "grid dashboard and form", direction: "ltr", css:
+    ".layout{display:grid;grid-template-columns:160px 1fr;gap:16px}.surface{background:rgb(35,80,150);padding:24px}@media(max-width:600px){.layout{grid-template-columns:1fr}}",
+    html: '<main class="layout"><nav class="surface">Overview<br>Activity</nav><section class="surface"><h1>Account settings</h1><form><label>Display name <input value="Example"></label><button>Save</button></form></section></main>' },
+  { name: "RTL article with sidebar", direction: "rtl", css:
+    ".layout{display:flex;gap:16px;align-items:flex-start}.surface{background:rgb(35,80,150);padding:24px;flex:1}article{font-family:serif;line-height:1.6}aside{font-family:monospace}@media(max-width:600px){.layout{display:block}.surface{margin-bottom:16px}}",
+    html: '<main class="layout"><article class="surface"><h1>دليل البدء</h1><p>محتوى الصفحة مع اتجاه النص من اليمين إلى اليسار.</p></article><aside class="surface"><h2>Contents</h2><a href="#intro">Introduction</a></aside></main>' },
+];
+for (const layout of layouts) for (const width of [384, 1000]) {
+  test(`captures a ${layout.name} at ${width}px without changing its layout`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 800 });
+    const points = await page.evaluate(layout => {
+      document.documentElement.dir = layout.direction;
+      document.body.innerHTML = layout.html;
+      const style = document.createElement("style");
+      style.textContent = `html,body{min-height:100%;margin:0}body{padding:20px;background:white}.surface{color:white;border-radius:12px}a{color:white}${layout.css}`;
+      document.head.append(style);
+      return Array.from(document.querySelectorAll(".surface"), element => {
+        const { x, y, width, height } = element.getBoundingClientRect(); return { x, y, width, height };
+      });
+    }, layout);
+    await page.evaluate(() => window.fixture.client.send("Layout capture"));
+    expect(images).toHaveLength(1);
+    const result = await page.evaluate(async ({ bytes, points }) => {
+      const bitmap = await createImageBitmap(new Blob([new Uint8Array(bytes)], { type: "image/png" }));
+      const canvas = document.createElement("canvas"); canvas.width = bitmap.width; canvas.height = bitmap.height;
+      const context = canvas.getContext("2d")!; context.drawImage(bitmap, 0, 0); bitmap.close();
+      const colors = points.map(({ x, y }) => Array.from(context.getImageData(Math.floor(x + 16), Math.floor(y + 16), 1, 1).data).slice(0, 3));
+      const bounds = Array.from(document.querySelectorAll(".surface"), element => {
+        const { x, y, width, height } = element.getBoundingClientRect(); return { x, y, width, height };
+      });
+      return { colors, bounds, width: canvas.width, height: canvas.height };
+    }, { bytes: Array.from(images[0]!), points });
+    expect(result.colors).toEqual(points.map(() => [35, 80, 150]));
+    expect(result.bounds).toEqual(points); expect([result.width, result.height]).toEqual([width, 800]);
+  });
+}
+
 test("excludes private custom elements, slots and iframe content", async ({ page }) => {
   await page.evaluate(async () => {
     customElements.define("fixture-secret", class extends HTMLElement { constructor() { super(); this.attachShadow({ mode: "open" }).innerHTML = '<div style="height:40px;background:rgb(240,0,0)">Private</div>'; } });
@@ -291,6 +400,9 @@ test("uploads a real, privacy-filtered MP4 after the event and keeps the receipt
   });
   try {
     if (supported) await page.waitForTimeout(3_000);
+    else await expect.poll(() => page.evaluate(() => (window as unknown as {
+      replayCheck: { replay: { currentFPS: number | undefined } };
+    }).replayCheck.replay.currentFPS)).toBeUndefined();
     const receipt = await page.evaluate(() => (window as unknown as { replayCheck: { client: BrowserFixture["client"] } }).replayCheck.client.send({ message: "video" }));
     expect(Object.keys(receipt).sort()).toEqual(["id", "receivedAt", "submissionId"]);
     expect(submissions).toHaveLength(1); expect(submissions[0]).not.toHaveProperty("screenshot"); expect(images).toHaveLength(0); expect(settingsRequests).toBe(0);

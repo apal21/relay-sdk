@@ -1,5 +1,7 @@
 # Relay replay for React Native
 
+Source version `0.1.3` fixes browser capture styles and is not published yet. The npm install command below uses the published `0.1.2` release.
+
 Optional video history for `@feedbackrelay/react-native` on iOS, Android and web. The addon records up to the previous ten seconds, freezes that history when you call `send`, and uploads an MP4 after the event is accepted. Startup, keyframe eviction and resource limits can make a clip shorter. It adds no UI, audio, gestures or automatic error handlers.
 
 The core SDK works without this package. It does not include the recorder or video encoder.
@@ -118,7 +120,7 @@ The output folder must be empty or nonexistent and outside the checkout. Prepara
 
 ```sh
 cd "/path/to/your-react-native-app"
-npm install "/absolute/path/to/relay-artifacts/feedbackrelay-web-0.1.2.tgz" "/absolute/path/to/relay-artifacts/feedbackrelay-react-native-0.1.2.tgz" "/absolute/path/to/relay-artifacts/feedbackrelay-react-native-replay-0.1.2.tgz"
+npm install "/absolute/path/to/relay-artifacts/feedbackrelay-web-0.1.3.tgz" "/absolute/path/to/relay-artifacts/feedbackrelay-react-native-0.1.3.tgz" "/absolute/path/to/relay-artifacts/feedbackrelay-react-native-replay-0.1.3.tgz"
 ```
 
 Install the matching web archive alongside core/replay so unpublished dependency versions resolve locally. Normal registry installation resolves the web dependency automatically. Rerun preparation/reinstall after source changes and restart the bundler; rebuild when native code changes.
