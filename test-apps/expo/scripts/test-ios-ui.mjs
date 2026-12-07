@@ -5,6 +5,11 @@ import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const { version: expectedSDKVersion } = JSON.parse(await readFile(resolve(root, 'node_modules/@feedbackrelay/react-native/package.json'), 'utf8'));
+if (typeof expectedSDKVersion !== 'string' || !/^\d+\.\d+\.\d+$/.test(expectedSDKVersion)) throw new Error('Invalid installed Relay SDK version. Reinstall the SDK package.');
+const suite = await readFile(resolve(root, 'tests/RelayExpoUITests.swift'), 'utf8');
+const versionMarker = '__RELAY_SDK_VERSION__';
+if (suite.split(versionMarker).length !== 2) throw new Error('Expected one installed SDK version marker in the iOS test suite.');
 let destination = process.env.RELAY_IOS_DESTINATION;
 if (!destination) {
   const result = spawnSync('xcrun', ['simctl', 'list', 'devices', 'available', '--json'], { encoding: 'utf8' });
@@ -18,7 +23,7 @@ const fixture = await mkdtemp(resolve(tmpdir(), 'relay-expo-ui-'));
 for (const path of ['RelaySwiftTest.xcodeproj', 'App.swift', 'Info.plist', 'Tests']) {
   await cp(resolve(root, '../ios', path), resolve(fixture, path), { recursive: true });
 }
-await writeFile(resolve(fixture, 'Tests/RelayTestAppUITests.swift'), await readFile(resolve(root, 'tests/RelayExpoUITests.swift')));
+await writeFile(resolve(fixture, 'Tests/RelayTestAppUITests.swift'), suite.replace(versionMarker, expectedSDKVersion));
 const result = spawnSync('xcodebuild', ['test', '-project', resolve(fixture, 'RelaySwiftTest.xcodeproj'), '-scheme', 'RelaySwiftTest',
   '-destination', destination,
   '-derivedDataPath', resolve(fixture, 'build'), '-resultBundlePath', resolve(fixture, 'result.xcresult'),

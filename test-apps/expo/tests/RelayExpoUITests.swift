@@ -1,6 +1,7 @@
 import XCTest
 
 final class RelayExpoUITests: XCTestCase {
+    private let expectedSDKVersion = "__RELAY_SDK_VERSION__" // Filled by the test runner.
     private var app: XCUIApplication!
     private var status: XCUIElement { app.staticTexts["test.status"] }
     override func setUpWithError() throws {
@@ -49,7 +50,7 @@ final class RelayExpoUITests: XCTestCase {
             payload = submissions.compactMap { $0["submission"] as? [String: Any] }.last { $0["submissionId"] as? String == id }
         }.resume()
         wait(for: [done], timeout: 5); XCTAssertNil(failure)
-        XCTAssertEqual((payload?["sdk"] as? [String: Any])?["version"] as? String, "0.1.3")
+        XCTAssertEqual((payload?["sdk"] as? [String: Any])?["version"] as? String, expectedSDKVersion)
         XCTAssertEqual((payload?["app"] as? [String: Any])?["id"] as? String, "app.feedbackrelay.test.expo")
         return try XCTUnwrap(payload)
     }

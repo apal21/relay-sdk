@@ -7,7 +7,7 @@ const configuration = { baseUrl: "https://api.example.test/", teamId: "team", re
 const endpoint = "https://api.example.test/v1/sdk/teams/team/relays/contact";
 const report = (): RelaySubmission => ({
   schemaVersion: 2, submissionId: "c546c5e0-8145-44a9-80e6-cd3c25aebbe3", invokedAt: "2026-11-28T00:00:00Z", kind: "data", data: { message: "Broken button" },
-  app: { id: "example.app" }, sdk: { name: "@feedbackrelay/web", version: "0.1.3", platform: "web" },
+  app: { id: "example.app" }, sdk: { name: "@feedbackrelay/web", version: "0.1.4", platform: "web" },
   device: { viewport: { width: 200, height: 100, scale: 1, orientation: "landscape" } }, context: { userId: "synthetic" },
 });
 const receipt = (submissionId = report().submissionId) => ({ receipt: { id: "accepted-1", submissionId, receivedAt: "2026-11-28T00:01:00Z" } });

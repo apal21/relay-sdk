@@ -1,6 +1,33 @@
 # Verification and size record
 
-Updated 5 December 2026. The npm SDKs are published at `0.1.3`, Flutter core at `0.1.1`, and Flutter replay remains `0.1.0`. Standalone Swift/Maven releases remain `0.1.1`. SDK configuration remains local. The version-2 event envelope and receipt stay unchanged; replay uses a separate version-1 media protocol.
+Updated 7 December 2026. The npm SDKs are published at `0.1.3`, Flutter core at `0.1.1`, and Flutter replay remains `0.1.0`. Standalone Swift/Maven releases remain `0.1.1`. SDK configuration remains local. The version-2 event envelope and receipt stay unchanged; replay uses a separate version-1 media protocol.
+
+## npm 0.1.4 preparation — not published
+
+All three npm versions, runtime version fields, SDK lockfiles and matching dependency ranges are now `0.1.4`. Replay requires core `^0.1.4`; both React Native packages require web `0.1.4`. Preparation passed 278 web, 97 core, 36 replay and seven release-tooling tests, plus builds, Codegen and isolated archive-consumer checks. Nothing was published.
+
+The native runtime results below used local archives before this version-only bump. They are not new device runs of `0.1.4`. Test-app registry manifests and lockfiles still use published `0.1.3`; contributor archives use the source version.
+
+## Unpublished Android multipart fix
+
+Checked on 7 December 2026 using matching local npm archives, installed without source links. Published `0.1.3` still contains the earlier `Expect: 100-continue` workaround. The new core/addon sources require a native rebuild and were not published, pushed or deployed. The production backend and AWS were not accessed.
+
+Android forms, PNG and MP4 now share one native multipart transport using React Native's existing OkHttp dependency. It reopens each URI for every body write and checks its length; normal upload cleanup waits for readers to settle. It adds no library, `Expect`/`Connection` header, SDK retry loop or global networking patch. iOS and browser transports remain unchanged.
+
+Final package preparation passed 278 web, 97 React Native core and 36 replay-addon tests, strict builds, Codegen and isolated package-consumer checks. The local endpoint passed all 68 tests; Expo type checks and all five player-lifecycle scenarios passed. Tests, temporary certificates and HTTP harness code are excluded from the SDK archives.
+
+| Packaged consumer | Completed checks |
+| --- | --- |
+| Expo Android: Pixel 10 ARM64, Android 17/API 37 | Debug app/test builds; all seven existing UI groups; all three focused transport groups; all 32 native checks, including HTTP/1.1, negotiated TLS HTTP/2, refused streams, GOAWAY, repeatable URI bodies, size checks, response limits, cancellation, invalidation, host-queue saturation and authenticated proxies |
+| Expo iOS: iPhone 18 Pro Simulator, iOS 27 | Fresh pods, Codegen and app/test builds; all eleven UI cases passed in one run, including binary PNG, repeated FormData/files, replay, cancellation and same-ID retry |
+
+Android ran first and was stopped before iOS. Its UI runs accepted 22 synthetic submissions and four ready MP4s, with no `Expect` headers. Faults covered servers withholding `100 Continue`, separate-origin storage, dropped reused connections before/after body consumption and replay-upload failure after event acceptance. File hashes and caller-file preservation were checked. Native tests also verified that an unrecoverable fresh-connection failure rejects without an SDK retry loop, then permits explicit retry.
+
+iOS accepted 14 submissions, eight with PNG and one with a ready 330 × 720 MP4: 290,997 bytes over 9,141 ms, SHA-256 `950d8f7c842d7cc0e81b3c10ba58e88068671eb43e0905297b7d7b97d51d5af7`. These checks establish local preview preparation and accepted media bytes, not playback-clock advancement or performance. No physical device or production proxy was tested.
+
+Follow-up review isolated the Android upload dispatcher from host queue limits while sharing the existing executor/pool, and preserved host proxy authentication. New native tests verify both fixes and assert that body writing has stopped at callback time. Replay tests now model native lease revocation during clear/detach/destroy rather than assuming URI persistence. Archive comparison confirmed that only the Android transport changed at runtime after the iOS pass; iOS was not rerun for these Android-only changes.
+
+One follow-up Android UI run timed out with an instrumentation/UiAutomation disconnect and did not pass. A direct rerun passed all three groups. The harness now reports the original failure without another accessibility dump and shares deadlines across nested searches; all three focused groups and all seven existing groups passed through that bounded harness. No SDK failure was established from the timeout.
 
 ## npm 0.1.3 and Flutter core 0.1.1 publication
 

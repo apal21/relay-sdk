@@ -7,6 +7,8 @@ export interface Spec extends TurboModule {
   collect(optionsJson: string): Promise<string>;
   inspectFiles(optionsJson: string): Promise<string>;
   capture(optionsJson: string): Promise<string>;
+  uploadMultipart(optionsJson: string): Promise<string>;
+  cancelMultipart(requestId: string): void;
   release(operationId: string): Promise<void>;
 }
 

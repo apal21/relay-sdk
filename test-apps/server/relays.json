@@ -9,6 +9,8 @@
   "wait": { "outcome": "wait" },
   "upload-fail": { "outcome": "upload-fail" },
   "upload-disconnect-once": { "outcome": "upload-disconnect-once" },
+  "upload-no-continue": { "outcome": "upload-no-continue" },
+  "upload-disconnect-after-body-once": { "outcome": "upload-disconnect-after-body-once" },
   "replay-upload-fail": { "outcome": "replay-upload-fail" },
   "replay-complete-fail": { "outcome": "replay-complete-fail" }
 }

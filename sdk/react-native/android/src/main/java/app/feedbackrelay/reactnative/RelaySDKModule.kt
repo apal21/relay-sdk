@@ -38,6 +38,7 @@ class RelaySDKModule(private val context: ReactApplicationContext) : NativeRelay
     }
     private val main = Handler(Looper.getMainLooper())
     private val support = RelayNativeSupport()
+    private val multipart = RelayMultipartTransport(context)
     private val files = ThreadPoolExecutor(1, 1, 0, TimeUnit.MILLISECONDS, ArrayBlockingQueue(4)) { task ->
         Thread(task, "RelayFiles").apply { isDaemon = true }
     }
@@ -47,6 +48,11 @@ class RelaySDKModule(private val context: ReactApplicationContext) : NativeRelay
 
     override fun createId(): String = UUID.randomUUID().toString()
     override fun getAppId(): String = runCatching { context.applicationContext.packageName }.getOrNull() ?: "unknown"
+    override fun uploadMultipart(optionsJson: String, promise: Promise) = onMain(promise) { multipart.start(optionsJson, promise) }
+    override fun cancelMultipart(requestId: String) {
+        val action = Runnable { multipart.cancel(requestId) }
+        if (Looper.myLooper() == Looper.getMainLooper()) action.run() else main.post(action)
+    }
 
     override fun collect(optionsJson: String, promise: Promise) = onMain(promise) {
         val options = JSONObject(optionsJson)
@@ -120,8 +126,6 @@ class RelaySDKModule(private val context: ReactApplicationContext) : NativeRelay
                                 if (cursor.moveToFirst() && column >= 0 && !cursor.isNull(column)) cursor.getLong(column) else -1
                             } ?: -1
                         }
-                        // RN's URI transport uses available() as Content-Length.
-                        descriptor.createInputStream().use { require(it.available().toLong() == length) }
                         length
                     } ?: -1
                 }
@@ -195,23 +199,26 @@ class RelaySDKModule(private val context: ReactApplicationContext) : NativeRelay
         quietly { promise.reject(code, message) }
     }
     override fun release(operationId: String, promise: Promise) = onMain(promise) { releaseOperation(operationId); quietly { promise.resolve(null) } }
-    private fun releaseOperation(id: String) {
+    private fun releaseOperation(id: String, keepFile: Boolean = false) {
         val operation = operations.remove(id) ?: return
         operation.cancelled = true
         quietly { operation.io?.cancel() }; operation.io = null
         quietly { operation.work?.cancel(true) }; operation.work = null; quietly { files.purge() }
         operation.bytes?.fill(0); operation.bytes = null
         quietly { operation.capture?.cancel() }; operation.capture = null
-        quietly { operation.file?.delete() }; operation.file = null; operation.host.clear()
+        if (!keepFile) quietly { operation.file?.delete() }; operation.file = null; operation.host.clear()
         reject(operation, "E_CANCELLED", "Relay operation was cancelled.")
         if (operations.isEmpty()) { quietly { directory?.delete() }; directory = null }
     }
     override fun invalidate() {
         main.post {
+            if (invalidated) return@post
             invalidated = true
-            operations.keys.toList().forEach(::releaseOperation)
+            val folder = directory
+            operations.keys.toList().forEach { releaseOperation(it, keepFile = true) }
+            multipart.invalidate { main.post { quietly { folder?.deleteRecursively() } } }
             quietly { support.destroy() }; quietly { files.shutdown() }
-            quietly { directory?.deleteRecursively() }; directory = null
+            directory = null
         }
         quietly { super.invalidate() }
     }

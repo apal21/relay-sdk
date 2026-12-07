@@ -1,3 +1,5 @@
+import type { AndroidMultipartPart } from '@feedbackrelay/react-native/internal/android-multipart';
+
 export interface ReplayVideo {
   uri?: string; omitted?: string; byteSize: number; width: number; height: number;
   durationMs: number; startedBeforeEventMs: number; endedBeforeEventMs: number;
@@ -18,10 +20,7 @@ async function request(url: string, init: RequestInit, signal: AbortSignal, json
   check(signal, deadline);
   const multipart = init.body instanceof FormData;
   const transport: typeof fetch = multipart ? require('react-native/Libraries/Network/fetch').fetch : fetch;
-  // Check stale Android connections before consuming a one-shot file stream.
-  const headers = multipart && require('react-native').Platform.OS === 'android'
-    ? { ...init.headers, Expect: '100-continue' } : init.headers;
-  const response = await transport(url, { ...init, headers, signal, credentials: 'omit', redirect: 'error' });
+  const response = await transport(url, { ...init, signal, credentials: 'omit', redirect: 'error' });
   check(signal, deadline);
   if (!response.ok) throw new Error('Replay request failed.');
   if (!json) return {};
@@ -47,10 +46,21 @@ export async function sendReplay(scope: Destination, submissionId: string, video
   if (result.status !== 'pending') return;
   const upload = result.upload as { url?: unknown; fields?: unknown } | null;
   if (!video.uri || video.omitted || !upload || typeof upload.url !== 'string' || !upload.fields || typeof upload.fields !== 'object' || Array.isArray(upload.fields)) throw new Error('Invalid replay ticket.');
-  const body = new FormData();
-  for (const [name, value] of Object.entries(upload.fields)) { if (typeof value !== 'string') throw new Error('Invalid replay field.'); body.append(name, value); }
-  body.append('file', { uri: video.uri, type: 'video/mp4', name: `${submissionId}.mp4` } as unknown as Blob);
-  await request(httpURL(upload.url), { method: 'POST', body }, signal, false, deadline);
+  const parts: AndroidMultipartPart[] = [];
+  for (const [name, value] of Object.entries(upload.fields)) { if (typeof value !== 'string') throw new Error('Invalid replay field.'); parts.push([name, value]); }
+  parts.push(['file', { uri: video.uri, type: 'video/mp4', name: `${submissionId}.mp4`, byteSize: video.byteSize }]);
+  const uploadURL = httpURL(upload.url);
+  check(signal, deadline);
+  if (require('react-native').Platform.OS === 'android') {
+    const { androidMultipart } = require('@feedbackrelay/react-native/internal/android-multipart') as typeof import('@feedbackrelay/react-native/internal/android-multipart');
+    const response = await androidMultipart(uploadURL, {}, parts, signal, Math.min(30_000, Math.max(1, Math.ceil(deadline - Date.now()))));
+    check(signal, deadline);
+    if (response.status < 200 || response.status >= 300) throw new Error('Replay request failed.');
+  } else {
+    const body = new FormData();
+    for (const [name, value] of parts) body.append(name, typeof value === 'string' ? value : { uri: value.uri, type: value.type, name: value.name } as unknown as Blob);
+    await request(uploadURL, { method: 'POST', body }, signal, false, deadline);
+  }
   const completed = await post(`${endpoint}/${encodeURIComponent(result.id)}/complete`, {});
   if (completed.id !== result.id || completed.status !== 'ready') throw new Error('Invalid replay completion.');
 }

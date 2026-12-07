@@ -1,6 +1,7 @@
 import { utf8ByteSize } from './payload';
 import type { JSONValue, RelayReceipt } from './types';
 import type { FormPart } from './data';
+import type { AndroidMultipartPart } from './android-multipart';
 
 export interface Screenshot {
   uri: string; mimeType: 'image/png'; width: number; height: number; byteSize: number;
@@ -35,26 +36,33 @@ export function httpURL(value: string, base = false): string {
 }
 
 function aborted(signal: AbortSignal) { if (signal.aborted) throw new Error('Relay submission cancelled.'); }
-async function request(url: string, init: RequestInit, signal: AbortSignal, json = true): Promise<Record<string, unknown>> {
+async function request(url: string, init: RequestInit, signal: AbortSignal, json = true, nativeParts?: () => AndroidMultipartPart[]): Promise<Record<string, unknown>> {
   const controller = new AbortController();
   const abort = () => { try { controller.abort(); } catch { /* Device cancellation must not escape a timer or listener. */ } };
   if (signal.aborted) abort(); else signal.addEventListener('abort', abort, { once: true });
   const timer = setTimeout(abort, 30_000);
   try {
     aborted(controller.signal);
-    // Expo's replacement fetch rejects native file-URI parts. RN's installed
-    // transport uploads them without reading PNG bytes into JavaScript.
     const multipart = init.body instanceof FormData;
-    const transport: typeof fetch = multipart
-      ? require('react-native/Libraries/Network/fetch').fetch : fetch;
-    // Check stale Android connections before consuming a one-shot file stream.
-    const headers = multipart && require('react-native').Platform.OS === 'android'
-      ? { ...init.headers, Expect: '100-continue' } : init.headers;
-    const response = await transport(url, { ...init, headers, signal: controller.signal, credentials: 'omit', redirect: 'error' });
+    let status: number;
+    let text: string;
+    if (multipart && require('react-native').Platform.OS === 'android') {
+      if (!nativeParts) throw new Error('Missing Relay upload parts.');
+      const { androidMultipart } = require('./android-multipart') as typeof import('./android-multipart');
+      const response = await androidMultipart(url, (init.headers ?? {}) as Record<string, string>, nativeParts(), controller.signal);
+      status = response.status; text = response.body;
+    } else {
+      // iOS keeps RN's installed URI transport rather than an Expo replacement.
+      const transport: typeof fetch = multipart ? require('react-native/Libraries/Network/fetch').fetch : fetch;
+      const response = await transport(url, { ...init, signal: controller.signal, credentials: 'omit', redirect: 'error' });
+      status = response.status;
+      aborted(controller.signal);
+      if (!response.ok) throw new Error('Relay request failed.');
+      text = json ? await response.text() : '';
+    }
     aborted(controller.signal);
-    if (!response.ok) throw new Error('Relay request failed.');
+    if (status < 200 || status >= 300) throw new Error('Relay request failed.');
     if (!json) return {};
-    const text = await response.text();
     aborted(controller.signal);
     if (utf8ByteSize(text) > 64 * 1024) throw new Error('Relay response is too large.');
     const result: unknown = JSON.parse(text);
@@ -63,7 +71,7 @@ async function request(url: string, init: RequestInit, signal: AbortSignal, json
   } finally { clearTimeout(timer); signal.removeEventListener('abort', abort); }
 }
 
-export async function deliver(endpoint: string, key: string, envelope: Envelope, image: Screenshot | undefined, signal: AbortSignal, parts?: FormPart[]): Promise<RelayReceipt> {
+export async function deliver(endpoint: string, key: string, envelope: Envelope, image: Screenshot | undefined, signal: AbortSignal, parts?: FormPart[], attachmentSizes?: number[]): Promise<RelayReceipt> {
   const json = async (route: string, body: unknown) => {
     const text = JSON.stringify(body);
     if (utf8ByteSize(text) > 128 * 1024) throw new TransportError('delivery', 'Relay submission exceeds 128 KiB.');
@@ -88,12 +96,15 @@ export async function deliver(endpoint: string, key: string, envelope: Envelope,
       if (existing) return existing;
       if (typeof ticket.uploadId !== 'string' || !ticket.uploadId || typeof ticket.url !== 'string' || typeof ticket.expiresAt !== 'string' || !Number.isFinite(Date.parse(ticket.expiresAt)) || !ticket.fields || typeof ticket.fields !== 'object' || Array.isArray(ticket.fields)) throw new Error('Invalid Relay upload ticket.');
       const multipart = new FormData();
+      const nativeParts: AndroidMultipartPart[] = [];
       for (const [name, value] of Object.entries(ticket.fields)) {
         if (typeof value !== 'string') throw new Error('Invalid Relay upload field.');
         multipart.append(name, value);
+        nativeParts.push([name, value]);
       }
       multipart.append('file', { uri: image.uri, type: image.mimeType, name: `${envelope.submissionId}.png` } as unknown as Blob);
-      await request(httpURL(ticket.url), { method: 'POST', body: multipart }, signal, false);
+      nativeParts.push(['file', { uri: image.uri, type: image.mimeType, name: `${envelope.submissionId}.png`, byteSize: image.byteSize }]);
+      await request(httpURL(ticket.url), { method: 'POST', body: multipart }, signal, false, () => nativeParts);
       uploadId = ticket.uploadId;
     }
     const metadata = { ...envelope, ...(screenshot ? { screenshot, uploadId } : {}) };
@@ -105,7 +116,12 @@ export async function deliver(endpoint: string, key: string, envelope: Envelope,
       const encoded = JSON.stringify(withoutData);
       if (utf8ByteSize(encoded) > 128 * 1024) throw new TransportError('delivery', 'Relay metadata exceeds 128 KiB.');
       multipart.append('_relay_metadata', encoded);
-      response = await request(endpoint, { method: 'POST', headers: { 'X-Relay-Key': key }, body: multipart }, signal);
+      response = await request(endpoint, { method: 'POST', headers: { 'X-Relay-Key': key }, body: multipart }, signal, true, () => {
+        let fileIndex = 0;
+        const nativeParts: AndroidMultipartPart[] = parts.map(([name, value]) => [name, typeof value === 'string' ? value : { ...value, byteSize: attachmentSizes?.[fileIndex++]! }]);
+        nativeParts.push(['_relay_metadata', encoded]);
+        return nativeParts;
+      });
     } else response = await json('', metadata);
     const accepted = receipt(response);
     if (!accepted) throw new Error('Missing Relay receipt.');

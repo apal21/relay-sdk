@@ -63,6 +63,7 @@ export function createClient(native: NativeBridge | null, configuration: RelayCo
   catch { /* Optional media must not prevent event delivery. */ }
   let destroyed = false;
   const active = new Map<string, AbortController>();
+  const delivering = new Set<string>();
   const release = (operationId: string) => {
     try { void native.release(operationId).catch(() => {}); } catch { /* Runtime invalidation owns native cleanup. */ }
   };
@@ -114,7 +115,7 @@ export function createClient(native: NativeBridge | null, configuration: RelayCo
     const controller = new AbortController();
     active.set(operationId, controller);
     let replayLease: RelayReplayLease | undefined;
-    const abort = () => { try { controller.abort(); } catch { /* Still release native resources. */ } try { replayLease?.cancel(); } catch {} release(operationId); };
+    const abort = () => { try { controller.abort(); } catch { /* Still release native resources. */ } try { replayLease?.cancel(); } catch {} if (!delivering.has(operationId)) release(operationId); };
     let nativeStarted = false;
     const check = () => {
       if (controller.signal.aborted) fail('cancelled', 'Relay submission was cancelled.');
@@ -180,7 +181,7 @@ export function createClient(native: NativeBridge | null, configuration: RelayCo
       check();
       const envelope: Envelope = {
         schemaVersion: 2, submissionId, invokedAt, kind: prepared.kind, ...(prepared.parts ? {} : { data: prepared.data! }),
-        app: snapshot.app, sdk: { name: 'relay-react-native', version: '0.1.3', platform: 'react-native' },
+        app: snapshot.app, sdk: { name: 'relay-react-native', version: '0.1.4', platform: 'react-native' },
         device: snapshot.device, context: localContext,
       };
       if (utf8ByteSize(JSON.stringify(envelope)) > 128 * 1024) return fail('invalid-data', 'Combined Relay data, context and diagnostics exceed 128 KiB.');
@@ -194,7 +195,8 @@ export function createClient(native: NativeBridge | null, configuration: RelayCo
         try { void Promise.resolve(onCollected(json, descriptor ? snapshot.screenshot?.uri : undefined)).catch(() => {}); } catch { /* Local inspection must not affect delivery. */ }
         check();
       }
-      const receipt = await deliver(endpoint, key, envelope, snapshot.screenshot, controller.signal, prepared.parts);
+      delivering.add(operationId);
+      const receipt = await deliver(endpoint, key, envelope, snapshot.screenshot, controller.signal, prepared.parts, attachmentSizes);
       check();
       try { replayLease?.accepted(receipt); } catch { /* The accepted event does not depend on replay delivery. */ }
       return receipt;
@@ -207,6 +209,7 @@ export function createClient(native: NativeBridge | null, configuration: RelayCo
     } finally {
       try { signal?.removeEventListener('abort', abort); } catch { /* A broken signal must not block native cleanup. */ }
       if (nativeStarted) release(operationId);
+      delivering.delete(operationId);
       active.delete(operationId);
     }
   }
@@ -227,7 +230,7 @@ export function createClient(native: NativeBridge | null, configuration: RelayCo
       if (destroyed) return;
       destroyed = true; context = {};
       try { replayAttachment?.detach(); } catch { /* Recorder cleanup cannot block client shutdown. */ }
-      for (const [id, controller] of active) { try { controller.abort(); } catch { /* Continue releasing other operations. */ } release(id); }
+      for (const [id, controller] of active) { try { controller.abort(); } catch { /* Continue releasing other operations. */ } if (!delivering.has(id)) release(id); }
     },
   };
 }

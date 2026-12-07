@@ -99,6 +99,8 @@ These video checks confirm preview preparation and accepted uploads, not playbac
 
 Use registry-installed packages for release checks, or `setup:local` for local SDK changes, and record which was used. Build the target first, then run its UI/browser checks without another runtime running.
 
+The runners check payload versions against the installed SDK manifests, so published packages and local archives use the same checks. Rebuild the app or web export after changing installed packages.
+
 For the test app's player lifecycle regressions, install the development tools in `sdk/web` with `npm ci` first, then run from this Expo folder:
 
 ```sh
@@ -106,6 +108,8 @@ npm run test:preview
 ```
 
 This Node test needs no device, Metro or endpoint. Five lifecycle scenarios passed using React StrictMode and a mocked player: remounting, replacement, release order, creation failure and stop failure. It does not verify native video decoding/playback.
+
+The current Android transport checks target the unpublished candidate, which removes the `Expect` handshake. First use `npm run setup:local`, restart Metro and rebuild the Android app. The registry `0.1.3` results above remain historical results for that package.
 
 For Android UI checks, first build/install this app and start Metro on port 8081 and the local endpoint on 8787. Connect one Android target, stop iOS, and run:
 
@@ -121,7 +125,21 @@ To repeat only the two replay/lifecycle groups:
 npm run test:android-ui -- --replay
 ```
 
-This focused run first warms the native upload connection with a PNG. It then uses `upload-disconnect-once` to require a disconnect before `100 Continue`, a complete replacement upload and verified MP4 bytes.
+This focused run first warms the native upload connection with a PNG. It then uses `upload-disconnect-once` to require a disconnect before body consumption, a complete replacement upload and verified MP4 bytes without an `Expect` header.
+
+For three additional transport groups, restart the separate fixture from the repository root with a second storage port:
+
+```sh
+RELAY_TEST_STORAGE_PORT=8788 node test-apps/server/server.mjs
+```
+
+Then, from this Expo folder, run:
+
+```sh
+npm run test:android-ui -- --transport
+```
+
+The runner resets synthetic fixture state and forwards API port 8787, storage port 8788 and Metro port 8081. It checks PNG and repeated native file-URI multipart uploads through a server that never sends `100 Continue`, drops before/after media bodies, explicit same-ID retry/cancellation, repeated MP4 delivery and main-receipt isolation from video-upload failure. It verifies received byte hashes, storage credential isolation, SDK temporary-file cleanup and preservation of caller-owned files. All three groups passed on Pixel 10/API 37 on 7 December 2026 using packed candidate SDKs. The existing seven Android groups and eleven iOS Simulator cases also passed, one platform at a time. These are unpublished-source checks, not new npm release results. Video checks permit explicit omission when the device has no usable encoder; the Android run produced actual MP4s. See the [verification record](../../sdk/VALIDATION.md) for limits and evidence.
 
 Use the native iOS UI runner only after the current Expo iOS app is built and installed with bundle ID `app.feedbackrelay.test.expo`. Keep its Metro server on port 8081 and the local endpoint on 8787 running. Stop Android and select one installed/booted iOS simulator. From this app folder:
 

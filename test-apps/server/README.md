@@ -23,6 +23,16 @@ To change the port, use `RELAY_TEST_PORT=8788 node test-apps/server/server.mjs` 
 
 Test apps allow local HTTP for development. Browser CORS permits local web port 4174 and Expo Web port 8081. Production services should use HTTPS.
 
+For native transport checks, start a separate storage origin too:
+
+```sh
+RELAY_TEST_STORAGE_PORT=8788 node test-apps/server/server.mjs
+```
+
+API requests still use port 8787. PNG/MP4 upload tickets point to port 8788, which shares the same bounded in-memory ticket state and accepts only uploads and health checks. Android also needs `adb reverse tcp:8788 tcp:8788`. The focused Expo runner sets both port forwards itself.
+
+The new Android transport checks target unpublished local SDK archives, not the installed npm `0.1.3` baseline. Install the candidate with the Expo app's `npm run setup:local`, restart Metro and rebuild the Android app before using `--transport`.
+
 ## Local options and fixture policies
 
 SDK sends do not fetch settings. There is no SDK configuration GET endpoint; `GET` on a relay submission URL returns 405. Screenshot permission, replay options and SDK file-limit overrides are local client options.
@@ -41,12 +51,16 @@ SDK sends do not fetch settings. There is no SDK configuration GET endpoint; `GE
 | `wait` | Delay event acceptance 30 seconds; Cancel can abort before acceptance |
 | `upload-fail` | Reject PNG storage upload with 503 |
 | `upload-disconnect-once` | Disconnect a reused storage connection once per ticket before reading its body; accept fresh connections normally |
+| `upload-no-continue` | Accept media bytes without ever sending an interim `100 Continue` response |
+| `upload-disconnect-after-body-once` | Consume and hash a complete media body, then disconnect once without accepting that upload |
 | `replay-upload-fail` | Accept the event, then reject replay storage upload with 503 |
 | `replay-complete-fail` | Accept the event/upload, then reject replay completion with 503 |
 
 Edit the file and save; the next request reads it. There is no refresh operation. Restore intentional changes after testing. Server enablement and limits do not authorize local recording.
 
-The disconnect relay tests file streaming over a reused connection. A previous request must have completed on that same socket; a fresh upload connection receives no injected fault. With `Expect: 100-continue`, the disconnect occurs before the server approves sending the body. The replacement connection can then deliver the unchanged binary data. Request history records the injected fault as `status: disconnected` with an `expectContinue` flag. The Expo Android replay runner warms the connection first and checks one fault plus one complete upload per video; see its [focused replay command](../expo/README.md#8-repeat-automated-checks).
+The reused-connection relay needs a previous request on the same socket; fresh connections receive no injected fault. It disconnects before reading the body, including before an interim response if an older client sends `Expect`. The replacement connection can deliver the unchanged bytes. The after-body relay instead reads valid PNG/MP4 bytes before dropping the response; completion remains unavailable until a later successful upload. Neither mode implements an SDK retry loop.
+
+Request history identifies these faults as `disconnected` or `disconnected-after-body`. It records `expectContinue`, host, credential presence, raw body bytes and, after media validation, file byte size/SHA-256. The unpublished Android transport under test omits `Expect`; the no-continue relay exercises proxies that never issue that handshake. Stored history contains no credential values or binary bodies.
 
 ## Event submission and PNG
 
@@ -138,6 +152,14 @@ Follow [TESTING.md](../TESTING.md) for app cases. When no other verification is 
 node --test --test-concurrency=1 test-apps/server/server.test.mjs
 ```
 
-All 64 HTTP cases passed, including reused-connection faults with and without `100 Continue`, byte-preserving recovery and the fresh-connection guard. The published npm `0.1.1` Android consumer also completed two real MP4 uploads through this fault path while passing all seven UI groups. Earlier local-patch results and exact media evidence remain in [the verification record](../../sdk/VALIDATION.md).
+The earlier 64-case HTTP suite passed, including reused-connection faults with and without `100 Continue`, byte-preserving recovery and the fresh-connection guard. The published npm `0.1.1` Android consumer also completed two real MP4 uploads through that fault path while passing all seven UI groups. The expanded 68-case fixture suite now passes, including distinct-origin, no-continue and after-body cases. This does not establish native-device transport results; see [the verification record](../../sdk/VALIDATION.md) for completed results.
+
+For the three focused Android transport groups, use an installed Expo development build, Metro on port 8081, one connected Android target and the two-port fixture above. From `test-apps/expo`:
+
+```sh
+node scripts/test-android-ui.mjs --transport
+```
+
+This resets only the synthetic fixture state. It checks repeated real file-URI uploads and PNG bytes without a handshake, connection loss and explicit retry/cancellation, then MP4 delivery and accepted-event isolation from media failure. It also checks that new SDK-owned PNG/MP4 temporary files disappear after clear/destroy and that caller-owned files remain unchanged. The normal seven-group runner and the two-group `--replay` option remain available.
 
 Tests start temporary loopback listeners and need no running endpoint, AWS credentials or database. A restricted tool environment may require permission to open a local listener.

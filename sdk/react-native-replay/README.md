@@ -15,12 +15,12 @@ Expo Web and React Native Web use these same package imports automatically. No s
 From your app folder, install the core SDK and optional replay addon:
 
 ```sh
-npm install @feedbackrelay/react-native@0.1.3 @feedbackrelay/react-native-replay@0.1.3
+npm install @feedbackrelay/react-native @feedbackrelay/react-native-replay
 ```
 
 Install pods/rebuild using your host's normal native workflow. Expo can use `npx expo run:ios` or `npx expo run:android`. JavaScript reload alone cannot install the module. The package includes its canonical recorder sources and privacy resources; do not install separate Swift/Kotlin replay packages in the same app.
 
-Released version `0.1.1` includes the Android upload connection handling change for `Stream Closed` failures.
+This checkout prepares npm `0.1.4`; it is not published yet. npm `0.1.3` still uses the earlier `100 Continue` workaround. To test the source fix, install matching core/addon archives and rebuild the native app; reloading JavaScript is not enough.
 
 ## 2. Attach a recorder
 
@@ -69,7 +69,7 @@ Only one preview can be pending/held at a time, sharing existing lease, worker a
 
 A frozen lease lasts at most 60 seconds. Ordinary event/upload failure retains its original history/artifact for an explicit same-client, same-ID retry within that window. The addon never retries automatically. A retry without surviving history reports an omission; it does not record a different moment. Turning capture off on a retry prevents use of an earlier retained clip.
 
-The addon runs one media job at a time, with a 30-second job budget and at most four leases. Cancellation holds media ownership until a running read/export settles. Native networking uploads a private file URI without reading video bytes into JavaScript; browsers upload the binary Blob. No base64 is used.
+The addon runs one media job at a time, with a 30-second job budget and at most four leases. Cancellation holds the worker until a running read/export settles; normal lease release waits for that settlement. Explicit clear, client/recorder destruction, expiry or runtime reload can revoke native URIs immediately. Native networking uploads a private file URI without reading video bytes into JavaScript; browsers upload the binary Blob. No base64 is used.
 
 ## 5. Stop or clear recording
 
@@ -99,7 +99,7 @@ Clips use H.264 in MP4, even dimensions up to 720 pixels per edge and at most 2 
 
 After the event receipt, the addon sends `POST /v1/sdk/teams/{teamId}/relays/{relayId}/replays` with `X-Relay-Key`, `protocolVersion:1`, the original `submissionId` and either video metadata or an omission reason. A pending response supplies a binary upload ticket. The addon uploads multipart `video/mp4` without the key on the storage request, then sends `{}` to `/replays/{id}/complete`.
 
-The current source uses `Expect: 100-continue` for Android multipart uploads, checking the connection before reading the MP4 stream. The system HTTP client may reconnect before sending the body; the addon adds no retry loop. Your upload server and proxies must handle this handshake; [S3 POST supports it](https://docs.aws.amazon.com/AmazonS3/latest/developerguide/RESTObjectPOST.html). JSON, iOS and web requests are unchanged.
+Android MP4 uploads reuse the core SDK's native multipart transport and React Native's existing OkHttp dependency. Each body write opens a fresh URI stream and checks its length, so normal HTTP connection recovery does not reuse a closed stream. The SDK adds no `Expect: 100-continue` header or retry loop, and the server needs no special handshake. JSON, iOS and web keep their existing transports.
 
 The backend validates file length, dimensions and timing. Video failures stay separate from event acceptance. See the shared [service contract](https://github.com/apal21/relay-sdk/blob/main/sdk/CONTRACT.md).
 
@@ -118,7 +118,7 @@ The output folder must be empty or nonexistent and outside the checkout. Prepara
 
 ```sh
 cd "/path/to/your-react-native-app"
-npm install "/absolute/path/to/relay-artifacts/feedbackrelay-web-0.1.3.tgz" "/absolute/path/to/relay-artifacts/feedbackrelay-react-native-0.1.3.tgz" "/absolute/path/to/relay-artifacts/feedbackrelay-react-native-replay-0.1.3.tgz"
+npm install "/absolute/path/to/relay-artifacts/feedbackrelay-web-0.1.4.tgz" "/absolute/path/to/relay-artifacts/feedbackrelay-react-native-0.1.4.tgz" "/absolute/path/to/relay-artifacts/feedbackrelay-react-native-replay-0.1.4.tgz"
 ```
 
 Install the matching web archive alongside core/replay so unpublished dependency versions resolve locally. Normal registry installation resolves the web dependency automatically. Rerun preparation/reinstall after source changes and restart the bundler; rebuild when native code changes.

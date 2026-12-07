@@ -3,7 +3,7 @@ import { test, type TestContext } from 'node:test';
 import { createClient, type NativeBridge } from '../src/client';
 import { RelaySendError } from '../src/errors';
 import type { RelayConfiguration, RelayReceipt, RelayReplayProvider, RelayReplayLease } from '../src/types';
-import { runtime, uriTransport, URIFormData } from './form-data';
+import { installAndroidTransport, runtime, uriTransport, URIFormData } from './form-data';
 
 const configuration: RelayConfiguration = { appId: 'app.example', teamId: 'team', relayId: 'contact', publishableKey: 'pk_example', screenshot: false };
 const defaultLimits = { maxFiles: 10, maxFileBytes: 3 * 1024 * 1024, maxTotalFileBytes: 3 * 1024 * 1024 };
@@ -30,6 +30,7 @@ function network(t: TestContext) {
     return Response.json({ receipt: { id: 'event-1', submissionId: submission.submissionId, receivedAt: '2026-11-30T00:00:00Z' } });
   });
   runtime[uriTransport] = globalThis.fetch;
+  installAndroidTransport(t, globalThis.fetch);
   t.after(() => { delete runtime[uriTransport]; });
   return calls;
 }
@@ -363,7 +364,7 @@ test('four active sends are bounded and cancellation releases each native operat
   await assert.rejects(relay.send({}), code('busy'));
   await tick(); controller.abort();
   for (const result of pending) await assert.rejects(result, code('cancelled'));
-  assert.equal(m.calls.filter(call => call.method === 'release').length, 8);
+  assert.equal(m.calls.filter(call => call.method === 'release').length, 4);
 });
 
 test('already aborted sends do no collection or network work', async t => {
@@ -486,7 +487,7 @@ test('destroying active sends aborts fetch and does not acknowledge a late succe
   const pending = relay.send({}); await tick(); relay.destroy();
   complete(Response.json({ receipt: { id: 'accepted-too-late', submissionId, receivedAt: '2026-11-30T00:00:00Z' } }));
   await assert.rejects(pending, code('cancelled'));
-  assert.equal(m.calls.filter(call => call.method === 'release').length, 2);
+  assert.equal(m.calls.filter(call => call.method === 'release').length, 1);
   assert.equal(m.calls.at(-1)?.method, 'release');
 });
 
@@ -501,7 +502,7 @@ test('cancellation failures cannot escape destroy or skip native cleanup', async
   t.after(() => { globalThis.AbortController = OriginalController; });
   const m = mock(); const relay = createClient(m.native, configuration); const pending = relay.send({}); await tick();
   assert.doesNotThrow(() => relay.destroy()); await assert.rejects(pending, code('cancelled'));
-  assert.equal(m.calls.filter(call => call.method === 'release').length, 2);
+  assert.equal(m.calls.filter(call => call.method === 'release').length, 1);
 });
 
 
@@ -555,11 +556,13 @@ test('native FormData validates URI sizes and preserves repeated fields/files in
   assert.deepEqual(JSON.parse(m.calls[1].value).attachmentURIs, ['file:///cache/local.txt', 'content://host.granted/photo']);
   assert.deepEqual(JSON.parse(m.calls[1].value).uploadLimits, defaultLimits);
   const body = calls[0].init.body as unknown as URIFormData;
-  assert.deepEqual(body.parts.slice(0, 4), form.parts);
+  assert.deepEqual(body.parts.slice(0, 4), form.parts.map(([name, value]) => [name, typeof value === 'string' ? value : {
+    ...(value as object), name: encodeURIComponent((value as { name: string }).name), byteSize: 12,
+  }]));
   const metadata = JSON.parse(body.parts.at(-1)![1] as string);
   assert.equal(body.parts.at(-1)![0], '_relay_metadata'); assert.equal(metadata.kind, 'data'); assert.equal(Object.hasOwn(metadata, 'data'), false);
   assert.equal(Object.hasOwn(metadata, 'attachments'), false); assert.equal(Object.hasOwn(metadata.device, 'attachments'), false);
-  assert.deepEqual(calls[0].init.headers, { 'X-Relay-Key': 'pk_example', Expect: '100-continue' });
+  assert.deepEqual(calls[0].init.headers, { 'X-Relay-Key': 'pk_example' });
   assert.equal(m.calls.at(-1)?.method, 'release');
 });
 
@@ -810,7 +813,7 @@ test('aborting replay work cancels its lease and never acknowledges a late event
   complete(Response.json({ receipt: { id: 'accepted-too-late', submissionId, receivedAt: '2026-11-30T00:00:00Z' } }));
   await assert.rejects(pending, code('cancelled'));
   assert.ok(replay.cancelled.includes(submissionId)); assert.equal(replay.accepted.length, 0);
-  assert.equal(m.calls.filter(call => call.method === 'release').length, 2);
+  assert.equal(m.calls.filter(call => call.method === 'release').length, 1);
 });
 
 test('destroy cancels its replay work, detaches once and leaves a shared recorder usable', async t => {

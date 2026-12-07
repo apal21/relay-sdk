@@ -19,6 +19,8 @@ RN packages declare `>=0.86.3 <0.87` and React `^19.2.3`. A host may require new
 
 Native SDKs use system frameworks; RN and Flutter reuse the Swift/Kotlin collectors. Browser capture loads its DOM renderer only when needed; Flutter web captures an explicitly selected Flutter subtree. Each guide covers installation, JSON/errors/files, retries, cancellation and checks. The npm packages are published at `0.1.3`, with automatic app identity and same-import RN web support. Normal installs use npm; source archives are for contributor changes. Native iOS remains Swift Package Manager `0.1.1` from [relay-sdk-swift](https://github.com/apal21/relay-sdk-swift). Native Android remains Maven Central `0.1.1`: `app.feedbackrelay:relay-sdk` and optional `app.feedbackrelay:relay-replay`. Flutter core `0.1.1` is published on pub.dev as [`feedbackrelay`](https://pub.dev/packages/feedbackrelay); optional [`feedbackrelay_replay`](https://pub.dev/packages/feedbackrelay_replay) remains `0.1.0`. Maintainers can follow the [distribution guide](DISTRIBUTION.md). The SDKs are licensed under the [Apache License 2.0](../LICENSE). Third-party components retain their own licenses.
 
+This checkout prepares npm `0.1.4`; it is not published yet. Its React Native Android multipart fix requires matching core/replay packages and a native rebuild. Normal npm installation still resolves the published `0.1.3` packages. Contributor archive instructions use the source version.
+
 ## One send method
 
 | Input | Handling |

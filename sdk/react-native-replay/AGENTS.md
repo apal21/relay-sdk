@@ -6,9 +6,9 @@ Read [README.md](README.md) and the host instructions. This optional package ext
 
 ## Public integration
 
-Install @feedbackrelay/react-native@0.1.3 and @feedbackrelay/react-native-replay@0.1.3 from npm. Browser replay is selected automatically through the same import. Contributors use the README's archives for unpublished changes. Native sources/resources and the browser entry are included; do not add standalone Swift/Kotlin packages or install a separate web SDK.
+Install @feedbackrelay/react-native and @feedbackrelay/react-native-replay from npm. Browser replay is selected automatically through the same import. Contributors use the README's archives for unpublished changes. Native sources/resources and the browser entry are included; do not add standalone Swift/Kotlin packages or install a separate web SDK.
 
-Version `0.1.1` includes the Android upload connection handling change for `Stream Closed` failures.
+This checkout prepares npm `0.1.4`; it is not published yet. npm `0.1.3` still uses the earlier `100 Continue` workaround. Validate matching local core/addon archives and rebuild native targets; do not claim the source fix is available from npm.
 
 Use Node.js 26/npm for this checkout's build and packaging commands; Node is a development tool, not a device/browser requirement.
 
@@ -26,11 +26,11 @@ Keep automatic-rate behavior and threshold changes aligned with the [automatic F
 
 Opaque core hooks attach/freeze/accepted/cancel/detach must stay synchronous and cheap. Freeze pins existing compressed history before the event network request. Event-associated export/upload starts only after the durable receipt; an explicit local preview can mux/export before any send and never uploads. Never await media from core or change a successful event receipt because replay failed. The core onCollected observer carries JSON and an optional PNG (absent for replay); never put video bytes, URIs or status into it.
 
-Keep one actual media worker, at most 4 leases, 60-second frozen lifetime and 30-second jobs. Ordinary main/sidechannel failure retains the original clip for explicit same-ID retry; never retry automatically or capture new history on an unknown retry. Capture-disabled retries discard prior image use without renewing lease lifetime. Cancellation aborts work but holds the worker/file until the actual read/export settles. No Promise.race that starts replacement work while an old file reader still owns resources.
+Keep one actual media worker, at most 4 leases, 60-second frozen lifetime and 30-second jobs. Ordinary main/sidechannel failure retains the original clip for explicit same-ID retry; never retry automatically or capture new history on an unknown retry. Capture-disabled retries discard prior image use without renewing lease lifetime. Cancellation holds the worker until the actual read/export settles, and normal lease release waits for that settlement. Explicit clear/detach/destroy, expiry or runtime reload can revoke native URIs immediately. Never finalize a canceled upload or start replacement work before its request settles; add no Promise.race that bypasses worker ownership.
 
 Sidechannel: POST same relay URL + /replays, body {protocolVersion:1,submissionId,video:{mimeType:'video/mp4',byteSize,width,height,durationMs,startedBeforeEventMs,endedBeforeEventMs}} or omitted reason. Only pending+upload response permits binary multipart fields+file; storage has no key. Complete with POST /replays/{id}/complete body{}. Handle pending and terminal ready/omitted/failed/expired responses. No GET configuration or PNG fallback.
 
-Android multipart uses `Expect: 100-continue` before consuming the native MP4 stream. The system HTTP client may reconnect before the body; add no SDK retry loop. Upload servers and proxies must handle this handshake. Keep JSON/iOS/web behavior, inferred boundaries and storage credential isolation unchanged.
+Android multipart reuses the core SDK's native transport backed by React Native's existing OkHttp dependency. Each body write opens a fresh URI stream and enforces the inspected length. Preserve normal HTTP connection recovery without an SDK retry loop. Do not add Expect/Connection headers, duplicate upload code, global fetch patches or URL-origin routing heuristics. Keep generated boundaries, binary URI uploads, JSON/iOS/web transports and storage credential isolation unchanged.
 
 Read-only currentFPS:number|undefined reads existing selected-rate state, not measured/encoded/delivered throughput. Inactive/backgrounded/unavailable/destroyed or failed native reads yield undefined. Do not add a sampling timer/upload or bridge calls after destroy.
 
@@ -40,7 +40,7 @@ The concrete recorder exposes `preview(): Promise<ReplayPreview>`, with native u
 
 ## Native and packaging
 
-NativeRelayReplay spec/RelayReplaySpec bind thin Swift/ObjC++ and Kotlin adapters. Capture/mux are canonical native sources: stage iOS VideoRecorder.swift/resources and Android capture/encoder/buffer/plain provider only. Do not include native SDK HTTP delivery, duplicate encoders, base64 or JS file reads. Native capture returns a temporary MP4 URI and byte size. Keep it valid until JS networking finishes, release on completion/expiry/cancel and invalidate all leases on runtime reload.
+NativeRelayReplay spec/RelayReplaySpec bind thin Swift/ObjC++ and Kotlin adapters. Capture/mux are canonical native sources: stage iOS VideoRecorder.swift/resources and Android capture/encoder/buffer/plain provider only. Do not include native SDK HTTP delivery, duplicate encoders, base64 or JS file reads. Native capture returns a temporary MP4 URI and byte size. Normal upload cleanup releases its lease after the request settles; explicit lifecycle cleanup may revoke it sooner. Invalidate all leases on runtime reload.
 
 Native targets use RN >=0.86.3 <0.87, React ^19.2.3 and New Architecture; Expo Go/Legacy Architecture are unsupported. Android minimum is API 24 with recording on API 26+; iOS minimum is 15.1, with Xcode 16.1+ for RN 0.86.3 tooling. Hosts may raise OS minimums. React Native Windows/macOS are unsupported. Browser replay API floors are Chrome/Edge 94, Safari/iOS Safari 16.4 and desktop Firefox 130; Firefox Android replay is unavailable. Require a secure context and runtime H.264 validation. Reuse canonical DOM exclusions/lazy rendering and browser replay without native imports or permission requests. Respect protected/background content and privacy generations. Local recorder failures are omissions; callbacks/cleanup must not throw through the app. Preserve required manifests/notices; no new codec dependencies or permissions.
 

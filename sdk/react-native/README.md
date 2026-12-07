@@ -17,14 +17,14 @@ Native targets use React Native `>=0.86.3 <0.87`, New Architecture and compatibl
 From your app folder, install the SDK:
 
 ```sh
-npm install @feedbackrelay/react-native@0.1.3
+npm install @feedbackrelay/react-native
 ```
 
 For bare iOS, install pods using your app's normal CocoaPods command, then rebuild its native target. For Expo, run your normal prebuild/native build flow, such as `npx expo run:ios` or `npx expo run:android`. Reloading JavaScript alone cannot add a native module.
 
 The package includes shared Swift/Kotlin sources, resources and manifests. Do not also install the standalone native SDKs or link sibling source folders. React/React Native peers are optional for browser-only installs, so npm does not add a native framework there; native hosts still need the versions and architecture listed above.
 
-Released version `0.1.1` includes the Android upload connection handling change for `Stream Closed` failures.
+This checkout prepares npm `0.1.4`; it is not published yet. npm `0.1.3` still uses the earlier `100 Continue` workaround. To test the source fix, install the matching local archives and rebuild the native app; reloading JavaScript is not enough.
 
 ### Expo Web
 
@@ -165,7 +165,7 @@ Use `relay.setContext({ screen: 'Checkout' })` to replace stored context, or `re
 
 Capture defaults to enabled. Client/per-send `screenshot: false` prohibits it. The SDK does not fetch capture settings from the backend. Native capture uses the active app window/Activity; no host means no image. Android protected windows are respected. Native screenshots are not automatically redacted.
 
-Native capture returns a private temporary PNG URI to the SDK. JavaScript uploads that URI through the installed React Native fetch transport and waits for final acceptance before native cleanup. Image bytes are not read into JavaScript or bridged as base64; no file-reading, image or HTTP library is added. The iOS privacy resource and Android normal networking permissions are staged with the package. No window or gesture setup is needed.
+Native capture returns a private temporary PNG URI to the SDK. Android uploads it through the SDK-local native multipart transport; iOS uses the installed React Native fetch transport. The SDK waits for final acceptance before native cleanup. Image bytes stay native and are never bridged as base64; no new runtime library is added. The iOS privacy resource and Android normal networking permissions are staged with the package. No window or gesture setup is needed.
 
 Browser capture lazy-loads the DOM renderer and excludes passwords, iframes and `data-relay-private` elements without changing the live page. Optional `privateSelectors: ['.payment-details']` adds browser-only CSS exclusions; native targets ignore this option. Browser submissions use the canonical `@feedbackrelay/web` SDK identity and `web` platform, with browser diagnostics. See the independent [web SDK guide](https://github.com/apal21/relay-sdk/blob/main/sdk/web/README.md) for rendering limitations.
 
@@ -192,7 +192,7 @@ Each event uses `POST /v1/sdk/teams/{teamId}/relays/{relayId}` with `X-Relay-Key
 
 Strings, JSON and automatic diagnostics use a JSON envelope with `Content-Type: application/json`. FormData uses multipart with a generated boundary, preserves file MIME types and adds `_relay_metadata`. Do not set the multipart header yourself. The result is `{ id, submissionId, receivedAt }`; see the [service contract](https://github.com/apal21/relay-sdk/blob/main/sdk/CONTRACT.md).
 
-The current source sends `Expect: 100-continue` for Android multipart uploads. This checks the connection before reading a native file stream. The system HTTP client may reconnect before sending the body; Relay adds no retry loop. Your API/upload server and proxies must handle this handshake; [S3 POST supports it](https://docs.aws.amazon.com/AmazonS3/latest/developerguide/RESTObjectPOST.html). JSON, iOS and web requests are unchanged.
+Android multipart uses a small native transport backed by React Native's existing OkHttp dependency. It generates the boundary, checks file lengths and opens a fresh URI stream for each body write, including normal HTTP connection recovery. Its bounded request queue is separate from other app requests; existing TLS and authenticated proxy settings are preserved. It does not add `Expect: 100-continue`, require that handshake or add an SDK retry loop. Form files, PNG and MP4 share this transport; JSON, iOS and web keep their existing transports.
 
 ## Optional video replay
 
@@ -247,7 +247,7 @@ The output folder must be empty or nonexistent and outside the checkout. Prepara
 
 ```sh
 cd "/path/to/your-react-native-app"
-npm install "/absolute/path/to/relay-artifacts/feedbackrelay-web-0.1.3.tgz" "/absolute/path/to/relay-artifacts/feedbackrelay-react-native-0.1.3.tgz"
+npm install "/absolute/path/to/relay-artifacts/feedbackrelay-web-0.1.4.tgz" "/absolute/path/to/relay-artifacts/feedbackrelay-react-native-0.1.4.tgz"
 ```
 
 Install the matching web archive alongside core so unpublished dependency versions resolve locally. Normal registry installation resolves the web dependency automatically. Add the matching replay archive only when needed. Rerun preparation/reinstall after source changes and restart the bundler; rebuild when native code changes.
@@ -270,6 +270,6 @@ RELAY_IOS_DESTINATION='platform=iOS Simulator,id=YOUR_SIMULATOR_UUID' npm run te
 npm run test:android -- "/absolute/path/to/your-native-host/android"
 ```
 
-Run these separately. Android needs Java/Android SDK paths and one connected device; its default module is `:feedbackrelay_react-native`. Pass another `:module` after the path if needed, followed by `--offline` only when dependencies are cached. The runner uses committed synthetic provider fixtures in the test APK and does not edit installed SDK sources.
+Run these separately. Android needs Java/Android SDK paths, `openssl` on PATH and one connected device; its default module is `:feedbackrelay_react-native`. Pass another `:module` after the path if needed, followed by `--offline` only when dependencies are cached. The runner uses synthetic provider fixtures and a temporary local HTTP/1.1/HTTP/2 server. Only the test client trusts its temporary certificate; SDK TLS verification is unchanged. The runner cleans up its server, certificate and forwarded ports without editing installed SDK sources.
 
 Also build from an installed archive without sibling source folders. See [AGENTS.md](AGENTS.md) and the [verification record](https://github.com/apal21/relay-sdk/blob/main/sdk/VALIDATION.md).

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import { deliver, type Envelope, type Screenshot } from '../src/delivery';
 import { createClient } from '../src/client';
-import { platform, runtime, uriTransport, URIFormData } from './form-data';
+import { androidBridge, installAndroidTransport, platform, runtime, uriTransport, URIFormData, type MultipartOptions } from './form-data';
 const endpoint = 'https://api.example.test/v1/sdk/teams/team/relays/contact';
 const envelope: Envelope = { schemaVersion: 2, submissionId: '00000000-0000-4000-8000-000000000001', invokedAt: '2026-11-30T00:00:00Z', kind: 'data', data: { count: 0, checked: false },
   app: { id: 'app.example' }, sdk: { name: 'relay-react-native', version: '0.1.0', platform: 'react-native' }, device: {}, context: {} };
@@ -20,6 +20,7 @@ function network(t: TestContext, responses: (unknown | (() => Promise<Response>)
     return Response.json(value ?? {});
   });
   runtime[uriTransport] = globalThis.fetch;
+  installAndroidTransport(t, globalThis.fetch);
   return calls;
 }
 const signal = () => new AbortController().signal;
@@ -35,8 +36,8 @@ test('PNG uses native URI multipart with no key on the storage request', async t
   await deliver(endpoint, 'pk_test', envelope, image, signal());
   assert.deepEqual(calls.map(call => call.url), [`${endpoint}/uploads`, ticket.url, endpoint]);
   const parts = calls[1].init.body as unknown as URIFormData;
-  assert.deepEqual(parts.parts.at(-1), ['file', { uri: image.uri, type: 'image/png', name: `${envelope.submissionId}.png` }]);
-  assert.deepEqual(calls[1].init.headers, { Expect: '100-continue' });
+  assert.deepEqual(parts.parts.at(-1), ['file', { uri: image.uri, type: 'image/png', name: `${envelope.submissionId}.png`, byteSize: image.byteSize }]);
+  assert.deepEqual(calls[1].init.headers, {});
   const finalized = JSON.parse(calls[2].init.body as string); assert.equal(finalized.uploadId, ticket.uploadId); assert.equal(finalized.screenshot.byteSize, image.byteSize);
   assert.deepEqual(calls[0].init.headers, { 'Content-Type': 'application/json', 'X-Relay-Key': 'pk_test' });
   assert.deepEqual(calls[2].init.headers, { 'Content-Type': 'application/json', 'X-Relay-Key': 'pk_test' });
@@ -51,14 +52,14 @@ test('caller multipart fields/files stay separate from SDK metadata and screensh
   const calls = network(t, [ticket, {}, accepted]);
   const file = { uri: 'file:///cache/user.txt', name: 'user.txt', type: 'text/plain' };
   const parts: [string, string | typeof file][] = [['tag', 'one'], ['tag', 'two'], ['attachment', file]];
-  await deliver(endpoint, 'pk_test', envelope, image, signal(), parts);
+  await deliver(endpoint, 'pk_test', envelope, image, signal(), parts, [12]);
   assert.deepEqual(calls.map(call => call.url), [`${endpoint}/uploads`, ticket.url, endpoint]);
   const body = calls[2].init.body as unknown as URIFormData;
-  assert.deepEqual(body.parts.slice(0, 3), parts); assert.equal(body.parts.length, 4);
+  assert.deepEqual(body.parts.slice(0, 3), [...parts.slice(0, 2), ['attachment', { ...file, byteSize: 12 }]]); assert.equal(body.parts.length, 4);
   const metadata = JSON.parse(body.parts.at(-1)![1] as string);
   assert.equal(body.parts.at(-1)![0], '_relay_metadata'); assert.equal(Object.hasOwn(metadata, 'data'), false);
   assert.equal(metadata.uploadId, ticket.uploadId); assert.equal(metadata.screenshot.byteSize, image.byteSize);
-  assert.deepEqual(calls[2].init.headers, { 'X-Relay-Key': 'pk_test', Expect: '100-continue' });
+  assert.deepEqual(calls[2].init.headers, { 'X-Relay-Key': 'pk_test' });
   assert.equal(Object.hasOwn(calls[2].init.headers!, 'Content-Type'), false);
   assert.equal(parts.length, 3); assert.equal(file.uri, 'file:///cache/user.txt');
 });
@@ -128,4 +129,30 @@ test('client keeps the native file alive through upload and durable finalization
   const id = JSON.parse(calls[2].init.body as string).submissionId;
   finalize(Response.json({ receipt: { ...accepted.receipt, submissionId: id } }));
   await pending; assert.equal(releases, 1);
+});
+
+for (const reason of ['abort', 'destroy', 'timeout'] as const) test(`client ${reason} retains its PNG until the Android multipart promise settles`, async t => {
+  if (reason === 'timeout') t.mock.timers.enable({ apis: ['setTimeout'] });
+  const calls = network(t, [ticket]);
+  let finish!: (value: string) => void; let uploaded = false; let cancelled = 0; let releases = 0; let ids = 0;
+  runtime[androidBridge] = {
+    uploadMultipart(value) { const options = JSON.parse(value) as MultipartOptions; uploaded = true; assert.equal(options.parts.at(-1)![0], 'file'); return new Promise(resolve => { finish = resolve; }); },
+    cancelMultipart() { cancelled++; },
+  };
+  const client = createClient({
+    getAppId: () => 'app.example', createId: () => `00000000-0000-4000-8000-${String(++ids).padStart(12, '0')}`,
+    collect: async () => JSON.stringify({ app: envelope.app, device: {} }), inspectFiles: async () => JSON.stringify({ attachments: [] }),
+    capture: async () => JSON.stringify(image), release: async () => { releases++; },
+  }, { appId: 'app.example', teamId: 'team', relayId: 'contact', publishableKey: 'pk_test', baseUrl: 'https://api.example.test' });
+  const controller = new AbortController(); let settled = false;
+  const pending = client.send({}, { signal: controller.signal });
+  void pending.then(() => { settled = true; }, () => { settled = true; });
+  const rejected = assert.rejects(pending, error => { assert.equal((error as { code: string }).code, reason === 'timeout' ? 'delivery' : 'cancelled'); return true; });
+  for (let index = 0; index < 20 && !uploaded; index++) await new Promise(resolve => setImmediate(resolve));
+  assert.equal(uploaded, true);
+  if (reason === 'abort') controller.abort(); else if (reason === 'destroy') client.destroy(); else t.mock.timers.tick(30_000);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(cancelled, 1); assert.equal(releases, 0); assert.equal(settled, false); assert.equal(calls.length, 1);
+  finish(JSON.stringify({ status: 204, body: '' })); await rejected;
+  assert.equal(releases, 1); assert.equal(calls.length, 1); client.destroy();
 });

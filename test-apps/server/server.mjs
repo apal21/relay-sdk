@@ -24,6 +24,7 @@ async function body(request, limit) {
   const chunks = []; let length = 0;
   for await (const chunk of request.iterator({ destroyOnReturn: false })) {
     length += chunk.length;
+    request.receivedBodyBytes = length;
     if (length > limit) { request.resume(); throw failure(413, 'Request too large.'); }
     chunks.push(chunk);
   }
@@ -165,9 +166,14 @@ function validate(value, multipart = false) {
 
 /** Loopback test fixture only. No database, AWS, durable storage or production abuse protection. */
 export function createTestServer({ loadFixtures = async () => JSON.parse(await readFile(fixturesURL, 'utf8')), waitMs = 30_000, multipartBodyLimit = 4 * 1024 * 1024,
-  replayTicketTtlMs = 120_000, replayPendingTtlMs = 300_000, now = Date.now } = {}) {
+  replayTicketTtlMs = 120_000, replayPendingTtlMs = 300_000, now = Date.now, storageOrigin } = {}) {
   const submissions = new Map(); const uploads = new Map(); const replays = new Map(); const attempts = new Map(); const requests = []; const waiting = new Map();
   const completedSockets = new WeakSet();
+  const uploadOrigin = () => storageOrigin?.() ?? `http://127.0.0.1:${server.address().port}`;
+  const mediaTicket = request => {
+    const route = request.method === 'POST' && /^\/_test\/uploads\/([0-9a-f-]+)$/.exec(request.url?.split('?')[0] ?? '');
+    return route && uploads.get(route[1]);
+  };
   const remember = (map, key, value) => { map.set(key, value); if (map.size > maxRecords) map.delete(map.keys().next().value); };
   const cleanup = () => {
     const time = now();
@@ -181,22 +187,21 @@ export function createTestServer({ loadFixtures = async () => JSON.parse(await r
   };
   const disconnectUpload = request => {
     const path = request.url?.split('?')[0] ?? '';
-    const route = request.method === 'POST' && /^\/_test\/uploads\/([0-9a-f-]+)$/.exec(path);
-    const ticket = route && uploads.get(route[1]);
+    const ticket = mediaTicket(request);
     if (!ticket || ticket.expires <= now() || ticket.outcome !== 'upload-disconnect-once' || ticket.disconnected || !completedSockets.has(request.socket)) return false;
     ticket.disconnected = true;
-    requests.push({ method: request.method, path, status: 'disconnected', expectContinue: request.headers.expect?.toLowerCase() === '100-continue' });
+    requests.push({ method: request.method, path, status: 'disconnected', bodyByteSize: 0, expectContinue: request.headers.expect?.toLowerCase() === '100-continue', host: request.headers.host, hasRelayKey: Boolean(request.headers['x-relay-key']) });
     if (requests.length > maxRecords) requests.shift();
     request.socket.destroy(); return true;
   };
   const server = createServer(async (request, response) => {
     if (disconnectUpload(request)) return;
     const path = request.url?.split('?')[0] ?? '/';
-    const entry = { method: request.method, path, status: null };
+    const entry = { method: request.method, path, status: null, expectContinue: request.headers.expect?.toLowerCase() === '100-continue', contentType: request.headers['content-type'], host: request.headers.host, hasRelayKey: Boolean(request.headers['x-relay-key']) };
     if (!['/_test/submissions', '/health'].includes(path)) { requests.push(entry); if (requests.length > maxRecords) requests.shift(); }
     const release = () => { clearTimeout(waiting.get(response)); waiting.delete(response); };
-    response.once('finish', () => { completedSockets.add(request.socket); entry.status = response.statusCode; release(); });
-    response.once('close', () => { if (!response.writableFinished) entry.status = 'cancelled'; release(); });
+    response.once('finish', () => { completedSockets.add(request.socket); entry.status = response.statusCode; entry.bodyByteSize = request.receivedBodyBytes ?? 0; release(); });
+    response.once('close', () => { if (!response.writableFinished && entry.status === null) entry.status = 'cancelled'; entry.bodyByteSize = request.receivedBodyBytes ?? 0; release(); });
     const send = (status, value) => {
       if (response.destroyed) return;
       response.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
@@ -215,7 +220,7 @@ export function createTestServer({ loadFixtures = async () => JSON.parse(await r
       if (request.method === 'GET' && path === '/') {
         send(200, { teamId, publishableKey, relays: Object.keys(await loadFixtures()), submissions: '/_test/submissions' }); return;
       }
-      if (request.method === 'GET' && path === '/_test/submissions') { send(200, { submissions: [...submissions.values()], replays: [...replays.values()].map(({ expires, ...replay }) => replay), requests }); return; }
+      if (request.method === 'GET' && path === '/_test/submissions') { send(200, { submissions: [...submissions.values()], replays: [...replays.values()].map(({ expires, ...replay }) => replay), requests, storageOrigin: uploadOrigin() }); return; }
       if (request.method === 'POST' && path === '/_test/reset') {
         if (request.headers['x-relay-key'] !== publishableKey) throw failure(401, 'Invalid test key.');
         for (const [pending, timer] of waiting) { clearTimeout(timer); pending.destroy(); }
@@ -249,6 +254,10 @@ export function createTestServer({ loadFixtures = async () => JSON.parse(await r
         } else if (media.length !== ticket.screenshot.byteSize || media.length < 33 || !pngSignature.equals(media.subarray(0, 8)) || media.readUInt32BE(8) !== 13 || media.toString('ascii', 12, 16) !== 'IHDR' ||
             media.readUInt32BE(16) !== ticket.screenshot.width || media.readUInt32BE(20) !== ticket.screenshot.height) throw failure(400, 'PNG length or dimensions do not match the ticket.');
         entry.sha256 = ticket.replay?.sha256 ?? createHash('sha256').update(media).digest('hex');
+        entry.byteSize = media.length;
+        if (ticket.outcome === 'upload-disconnect-after-body-once' && !ticket.disconnected) {
+          ticket.disconnected = true; entry.status = 'disconnected-after-body'; request.socket.destroy(); return;
+        }
         ticket.uploaded = true; send(204); return;
       }
       const route = /^\/v1\/sdk\/teams\/([^/]+)\/relays\/([^/]+)(.*)$/.exec(path);
@@ -298,7 +307,7 @@ export function createTestServer({ loadFixtures = async () => JSON.parse(await r
           ticket = { submissionId: value.submissionId, relayId, replay, expires: now() + replayTicketTtlMs, uploaded: Boolean(replay.sha256), outcome: fixture.outcome };
           remember(uploads, replay.id, ticket);
         }
-        send(200, { ...state(replay), upload: { url: `http://127.0.0.1:${server.address().port}/_test/uploads/${replay.id}`, fields: { key: replay.id } } });
+        send(200, { ...state(replay), upload: { url: `${uploadOrigin()}/_test/uploads/${replay.id}`, fields: { key: replay.id } } });
         return;
       }
       const { value, key, source, encoding } = await parseSubmission(request, configuration, multipartBodyLimit);
@@ -316,7 +325,7 @@ export function createTestServer({ loadFixtures = async () => JSON.parse(await r
         if (!configuration.screenshotEnabled) throw failure(400, 'Screenshots disabled for this relay.');
         const screenshot = descriptor(value.screenshot); const uploadId = randomUUID(); const expires = now() + 120_000;
         remember(uploads, uploadId, { submissionId, relayId, screenshot, expires, uploaded: false, outcome: fixture.outcome });
-        send(200, { uploadId, url: `http://127.0.0.1:${server.address().port}/_test/uploads/${uploadId}`, expiresAt: new Date(expires).toISOString(), fields: { key: uploadId } }); return;
+        send(200, { uploadId, url: `${uploadOrigin()}/_test/uploads/${uploadId}`, expiresAt: new Date(expires).toISOString(), fields: { key: uploadId } }); return;
       }
       if (source === 'sdk') validate(value, encoding === 'multipart');
       if (Object.hasOwn(value, 'screenshot') || Object.hasOwn(value, 'uploadId')) {
@@ -348,7 +357,8 @@ export function createTestServer({ loadFixtures = async () => JSON.parse(await r
   });
   server.on('checkContinue', (request, response) => {
     if (disconnectUpload(request)) return;
-    response.writeContinue(); server.emit('request', request, response);
+    if (mediaTicket(request)?.outcome !== 'upload-no-continue') response.writeContinue();
+    server.emit('request', request, response);
   });
   server.requestTimeout = 15_000;
   server.headersTimeout = 10_000;
@@ -356,11 +366,32 @@ export function createTestServer({ loadFixtures = async () => JSON.parse(await r
   return server;
 }
 
+/** Separate loopback storage origin using the same bounded tickets and request history. */
+export function createStorageServer(api) {
+  const allowed = request => request.url?.split('?')[0] === '/health' || /^\/_test\/uploads\/[0-9a-f-]+$/.test(request.url?.split('?')[0] ?? '');
+  const forward = event => (request, response) => {
+    if (allowed(request)) api.emit(event, request, response);
+    else { response.writeHead(404, { 'Content-Type': 'application/json' }); response.end('{"error":"Storage route required."}'); }
+  };
+  const storage = createServer(forward('request'));
+  storage.on('checkContinue', forward('checkContinue'));
+  storage.requestTimeout = api.requestTimeout; storage.headersTimeout = api.headersTimeout; storage.keepAliveTimeout = api.keepAliveTimeout;
+  return storage;
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const port = Number(process.env.RELAY_TEST_PORT ?? 8787);
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('RELAY_TEST_PORT must be a valid port.');
-  const server = createTestServer();
-  server.on('error', error => { process.stderr.write(`Test server: ${error.message}\n`); process.exitCode = 1; });
+  const storagePort = process.env.RELAY_TEST_STORAGE_PORT === undefined ? undefined : Number(process.env.RELAY_TEST_STORAGE_PORT);
+  if (storagePort !== undefined && (!Number.isInteger(storagePort) || storagePort < 1 || storagePort > 65535 || storagePort === port)) throw new Error('RELAY_TEST_STORAGE_PORT must be a different valid port.');
+  let storage;
+  const server = createTestServer({ storageOrigin: () => storage?.address() ? `http://127.0.0.1:${storage.address().port}` : undefined });
+  const failed = error => { process.stderr.write(`Test server: ${error.message}\n`); process.exitCode = 1; for (const listener of [server, storage]) { listener?.closeAllConnections(); listener?.close(); } };
+  server.on('error', failed);
+  if (storagePort !== undefined) {
+    storage = createStorageServer(server); storage.on('error', failed);
+    storage.listen(storagePort, '127.0.0.1', () => process.stdout.write(`Relay test storage: http://127.0.0.1:${storagePort}\n`));
+  }
   server.listen(port, '127.0.0.1', () => process.stdout.write(`Relay test server: http://127.0.0.1:${port}\nTeam: ${teamId}\nPublishable test key: ${publishableKey}\nSynthetic test data only; all state is in memory.\n`));
-  for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => { server.closeAllConnections(); server.close(); });
+  for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => { for (const listener of [server, storage]) { listener?.closeAllConnections(); listener?.close(); } });
 }

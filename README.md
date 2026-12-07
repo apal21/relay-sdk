@@ -14,9 +14,9 @@ Install the package for your app:
 
 | App | Install |
 | --- | --- |
-| Browser | `npm install @feedbackrelay/web@0.1.3` |
-| React Native, including web | `npm install @feedbackrelay/react-native@0.1.3` |
-| Optional React Native replay | `npm install @feedbackrelay/react-native-replay@0.1.3` |
+| Browser | `npm install @feedbackrelay/web` |
+| React Native, including web | `npm install @feedbackrelay/react-native` |
+| Optional React Native replay | `npm install @feedbackrelay/react-native-replay` |
 | iOS | Add `https://github.com/apal21/relay-sdk-swift.git` in Xcode, starting at `0.1.1`; select `RelaySDK` and optional `RelayReplay` |
 | Android | Add `implementation("app.feedbackrelay:relay-sdk:0.1.1")` using Maven Central; optional replay uses `app.feedbackrelay:relay-replay:0.1.1` |
 | Flutter | `flutter pub add feedbackrelay:^0.1.1`; optional replay: `flutter pub add feedbackrelay_replay:^0.1.0` |
@@ -34,6 +34,8 @@ Choose your integration guide:
 See the [compatibility details](sdk/README.md#choose-a-platform) for host/build requirements and unsupported environments. These are source/API minimums; replay runtime coverage is still limited, as recorded in the verification guide. Firefox Android replay and Expo Go/React Native Legacy Architecture are unsupported. Plain HTML submission needs no SDK or JavaScript.
 
 The npm packages are published at `0.1.3`; Flutter core is `0.1.1` and its optional replay addon remains `0.1.0`. These updates improve browser screenshot styles and Flutter web PNG sharpness. Swift/Maven remain `0.1.1`. Source archive steps in each guide are only for contributor changes.
+
+This checkout prepares npm `0.1.4`, including the Android multipart upload fix. It is not published yet. Test-app registry defaults remain `0.1.3`; local archive setup includes the new source and requires a native rebuild.
 
 Each integration follows the same steps:
 

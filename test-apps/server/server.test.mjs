@@ -4,13 +4,17 @@ import { once } from 'node:events';
 import { readFile } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
 import { Agent, request as httpRequest } from 'node:http';
-import { createTestServer, teamId, publishableKey } from './server.mjs';
+import { createTestServer, createStorageServer, teamId, publishableKey } from './server.mjs';
 
 async function fixture(t, options = {}) {
   const fixtures = JSON.parse(await readFile(new URL('./relays.json', import.meta.url), 'utf8'));
-  const server = createTestServer({ loadFixtures: async () => fixtures, waitMs: 200, ...options });
-  server.listen(0, '127.0.0.1'); await once(server, 'listening');
-  t.after(() => new Promise(resolve => { server.closeAllConnections(); server.close(resolve); }));
+  const { separateStorage = false, ...serverOptions } = options;
+  let storage;
+  const server = createTestServer({ loadFixtures: async () => fixtures, waitMs: 200, storageOrigin: () => storage ? `http://127.0.0.1:${storage.address().port}` : undefined, ...serverOptions });
+  const ready = [once(server, 'listening')]; server.listen(0, '127.0.0.1');
+  if (separateStorage) { storage = createStorageServer(server); ready.push(once(storage, 'listening')); storage.listen(0, '127.0.0.1'); }
+  await Promise.all(ready);
+  t.after(() => Promise.all([server, storage].filter(Boolean).map(listener => new Promise(resolve => { listener.closeAllConnections(); listener.close(resolve); }))));
   const base = `http://127.0.0.1:${server.address().port}`;
   const route = relay => `${base}/v1/sdk/teams/${teamId}/relays/${relay}`;
   const post = (url, data) => fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Relay-Key': publishableKey }, body: JSON.stringify(data) });
@@ -938,6 +942,63 @@ test('the disconnect fixture accepts a fresh media connection without injecting 
   const inspected = await state();
   assert.equal(inspected.replays[0].status, 'ready'); assert.equal(inspected.replays[0].sha256, digest(video));
   assert.deepEqual(inspected.requests.filter(entry => entry.path === new URL(pending.upload.url).pathname).map(entry => entry.status), [204]);
+});
+
+test('a distinct storage origin receives exact PNG and MP4 bytes without relay credentials', async t => {
+  const { post, route, state, base } = await fixture(t, { separateStorage: true });
+  const endpoint = route('contact'); const value = submission();
+  const ticket = await (await post(endpoint + '/uploads', { submissionId: value.submissionId, screenshot })).json();
+  assert.notEqual(new URL(ticket.url).origin, base);
+  assert.equal((await upload(ticket)).status, 204);
+  assert.equal((await post(endpoint, { ...value, screenshot, uploadId: ticket.uploadId })).status, 200);
+  const pending = await (await post(endpoint + '/replays', replayBody(value))).json();
+  assert.equal(new URL(pending.upload.url).origin, new URL(ticket.url).origin);
+  assert.equal((await uploadReplay(pending)).status, 204);
+  assert.equal((await post(endpoint + '/replays/' + pending.id + '/complete', {})).status, 200);
+  const inspected = await state();
+  const storageRequests = inspected.requests.filter(entry => entry.path.startsWith('/_test/uploads/'));
+  assert.equal(storageRequests.length, 2);
+  assert.deepEqual(storageRequests.map(entry => entry.sha256), [digest(png()), digest(mp4())]);
+  assert.deepEqual(storageRequests.map(entry => entry.byteSize), [png().length, mp4().length]);
+  assert.ok(storageRequests.every(entry => !entry.expectContinue && !entry.hasRelayKey && entry.bodyByteSize > entry.byteSize && entry.host === new URL(ticket.url).host));
+  const denied = await fetch(new URL('/_test/submissions', ticket.url)); assert.equal(denied.status, 404);
+});
+
+for (const expectContinue of [false, true]) test(`storage accepts a body without issuing 100 Continue ${expectContinue ? 'despite an Expect header' : 'without an Expect header'}`, async t => {
+  const { post, route, state } = await fixture(t, { separateStorage: true });
+  const ticket = await (await post(route('upload-no-continue') + '/uploads', { submissionId: randomUUID(), screenshot })).json();
+  const form = new FormData(); form.append('key', ticket.fields.key); form.append('file', new Blob([png()], { type: 'image/png' }), 'test.png');
+  const encoded = new Request(ticket.url, { method: 'POST', body: form }); const bytes = Buffer.from(await encoded.arrayBuffer());
+  let continues = 0;
+  const status = await new Promise((resolve, reject) => {
+    const request = httpRequest(ticket.url, { method: 'POST', headers: { 'Content-Type': encoded.headers.get('content-type'), 'Content-Length': bytes.length, ...(expectContinue ? { Expect: '100-continue' } : {}) } }, response => { response.resume(); response.once('end', () => resolve(response.statusCode)); });
+    request.once('continue', () => { continues++; }); request.once('error', reject);
+    request.setTimeout(5_000, () => request.destroy(new Error('The test upload waited for a handshake.')));
+    request.end(bytes);
+  });
+  assert.equal(status, 204); assert.equal(continues, 0);
+  const entry = (await state()).requests.find(entry => entry.path === new URL(ticket.url).pathname);
+  assert.equal(entry.expectContinue, expectContinue); assert.equal(entry.sha256, digest(png()));
+});
+
+test('storage disconnects after consuming a complete MP4 once; explicit retry keeps bytes and receipt', async t => {
+  const { post, route, state } = await fixture(t, { separateStorage: true });
+  const endpoint = route('upload-disconnect-after-body-once'); const value = submission();
+  const accepted = await (await post(endpoint, value)).json();
+  const pending = await (await post(endpoint + '/replays', replayBody(value))).json();
+  await assert.rejects(uploadReplay(pending), error => error instanceof TypeError);
+  assert.equal((await post(endpoint + '/replays/' + pending.id + '/complete', {})).status, 400);
+  const beforeRetry = await state();
+  const dropped = beforeRetry.requests.find(entry => entry.status === 'disconnected-after-body');
+  assert.equal(dropped.sha256, digest(mp4())); assert.equal(dropped.byteSize, mp4().length);
+  assert.equal(dropped.expectContinue, false); assert.equal(dropped.hasRelayKey, false);
+  assert.equal(beforeRetry.submissions.length, 1); assert.equal(beforeRetry.replays[0].status, 'pending');
+  assert.deepEqual(await (await post(endpoint, value)).json(), accepted);
+  assert.equal((await uploadReplay(pending)).status, 204);
+  assert.equal((await post(endpoint + '/replays/' + pending.id + '/complete', {})).status, 200);
+  const attempts = (await state()).requests.filter(entry => entry.path === new URL(pending.upload.url).pathname);
+  assert.deepEqual(attempts.map(entry => entry.status), ['disconnected-after-body', 204]);
+  assert.ok(attempts.every(entry => entry.sha256 === digest(mp4()) && !entry.expectContinue));
 });
 
 test('reset clears replay records and invalidates their storage tickets', async t => {

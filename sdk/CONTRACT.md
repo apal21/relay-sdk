@@ -33,9 +33,9 @@ X-Relay-Key: your-publishable-key
 
 Let the SDK/transport generate the matching multipart boundary; do not set that header yourself. Each file part has its own MIME type, such as `text/plain` or `image/png`, which does not replace the request's multipart Content-Type.
 
-**Android React Native uploads:** SDK `0.1.1` adds `Expect: 100-continue` to multipart submissions and PNG/MP4 uploads. The earlier npm `0.1.0` release does not include this fix.
+**Android React Native uploads (unpublished source):** multipart forms, PNG and replay MP4 share an SDK-local native transport backed by React Native's existing OkHttp dependency. Each body write opens a fresh URI stream and checks the inspected file length, including normal HTTP connection recovery. Binary data stays native, boundaries are generated automatically, and the SDK adds no retry loop or `Expect: 100-continue` header. Servers need no special `100 Continue` handling. JSON, iOS and web keep their existing transports.
 
-This handshake checks the connection before consuming native file streams. The system HTTP client may reconnect before sending the body; the SDK adds no retry loop. API/upload servers and proxies must handle HTTP `100 Continue`; [S3 POST supports it](https://docs.aws.amazon.com/AmazonS3/latest/developerguide/RESTObjectPOST.html). JSON, iOS and web requests are unchanged.
+Published npm `0.1.3` still uses the earlier `100 Continue` workaround. The source fix requires matching local archives and a native app rebuild because the internal bridge has changed.
 
 For browser use, allow the intended origins through CORS with POST/OPTIONS and the Content-Type/X-Relay-Key headers. Browser requests omit cookies and reject redirects. Apply CORS headers to error responses too, so browsers can read their status. Binary upload endpoints need their own CORS responses; capability downloads need GET/HEAD/OPTIONS and Range support. API CORS does not grant access to third-party image/font assets used during DOM capture. The host's Content Security Policy must permit the API connection.
 

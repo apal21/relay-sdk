@@ -151,7 +151,8 @@ Replay is off by default. Enable its app switch, select auto (1–5 FPS) or fixe
 | Background/protection | Background app, or Android Secure window | No protected/background capture; event sending remains usable |
 | Async failure | `replay-upload-fail` or `replay-complete-fail` | Event remains accepted; media can stay pending or unknown if a best-effort request fails |
 | Replay retry | SDK/API check: retry the same accepted submission ID after media/completion failure | Reuse the original frozen clip within its 60-second lease; no newer history or automatic retry. After expiry, omit video |
-| Reused upload connection | On Android, run the focused replay UI checks against `upload-disconnect-once` | Each video sees one disconnect before `100 Continue`, one complete binary POST and matching MP4 bytes/hash; both attachments reach ready |
+| Reused upload connection | On Android, run the focused replay UI checks against `upload-disconnect-once` | Each video recovers one dropped reused connection and completes with matching MP4 bytes/hash, without an `Expect` header |
+| Android multipart transport | Run Expo's `test:android-ui -- --transport` with the fixture's separate storage port enabled | PNG, repeated file FormData and MP4 reach storage without `100 Continue`; connection faults, explicit retry, cancellation and file cleanup pass |
 | Plain HTML | Submit without SDK enhancement | No recorder, diagnostics, screenshot or replay |
 
 Local video playback uses the recorder's preview API, not a server download or receipt. `onCollected` separately supplies JSON and an optional actual PNG; it never supplies video. A preview does not send or reserve a submission ID. React Native previews expose `uri` on native or `video: Blob` on web and must be released with `release()`. Native players use host-owned cached copies; browser players use one host-created, revocable object URL.

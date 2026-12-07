@@ -17,7 +17,7 @@ Use Node.js 26/npm for this checkout's build tools. Core API floors are Chrome/E
 From your app folder, install the SDK:
 
 ```sh
-npm install @feedbackrelay/web@0.1.3
+npm install @feedbackrelay/web
 ```
 
 Version `0.1.2` infers app identity from the browser origin; `appId` remains an optional override.
@@ -313,7 +313,7 @@ Install the generated archive in a separate app:
 
 ```sh
 cd "/path/to/your-web-app"
-npm install "/path/to/relay-sdk/sdk/web/feedbackrelay-web-0.1.3.tgz"
+npm install "/path/to/relay-sdk/sdk/web/feedbackrelay-web-0.1.4.tgz"
 ```
 
 Replace the paths and archive filename with your folders and `npm pack` output. Repack and reinstall after source changes. `npm pack` does not publish anything.

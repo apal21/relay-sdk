@@ -16,7 +16,8 @@ import java.util.concurrent.TimeUnit
 /** Built-in instrumentation keeps provider coverage independent of test libraries. */
 class ContentUriTests : Instrumentation() {
     private data class Reply(val value: String?, val error: String?)
-    override fun onCreate(arguments: Bundle?) { super.onCreate(arguments); start() }
+    private var testArguments = Bundle()
+    override fun onCreate(arguments: Bundle?) { testArguments = arguments ?: Bundle(); super.onCreate(arguments); start() }
     override fun onStart() {
         val result = Bundle()
         var failures = 0
@@ -39,14 +40,14 @@ class ContentUriTests : Instrumentation() {
                         }
                         if (path == "throwing-collect") check(request(true) { module.collect("invalid-json", it) }.error == "E_RELAY")
                         check(request { module.collect(JSONObject().put("operationId", id).put("appId", "app.feedbackrelay.inspection.test").toString(), it) }.error == null)
-                        val source = when (path) { "throwing-inspection-reject" -> "known-pipe"; "throwing-resolve", "throwing-collect" -> "regular"; else -> path }
+                        val source = when (path) { "throwing-inspection-reject" -> "unknown-size"; "throwing-resolve", "throwing-collect" -> "regular"; else -> path }
                         val options = JSONObject().put("operationId", id).put("attachmentURIs", JSONArray(listOf(base + source)))
                             .put("uploadLimits", JSONObject().put("maxFiles", 1).put("maxFileBytes", 100).put("maxTotalFileBytes", 100))
                         val reply = request(path == "throwing-resolve" || path == "throwing-inspection-reject") { module.inspectFiles(options.toString(), it) }
-                        if (source == "known-pipe") check(reply.error == "E_ATTACHMENTS") { "A known-size pipe with unavailable bytes must reject: $reply" }
+                        if (source == "unknown-size") check(reply.error == "E_ATTACHMENTS") { "An unknown-size provider must still reject: $reply" }
                         else {
                             check(reply.error == null) { "Readable test file rejected: $reply" }
-                            check(JSONObject(requireNotNull(reply.value)).getJSONArray("attachments").getLong(0) == if (source == "regular") 19L else 0L)
+                            check(JSONObject(requireNotNull(reply.value)).getJSONArray("attachments").getLong(0) == if (source == "regular" || source == "known-pipe") 19L else 0L)
                         }
                         check(request(path == "throwing-resolve") { module.release(id, it) }.error == null)
                         val resolver = targetContext.contentResolver
@@ -58,7 +59,9 @@ class ContentUriTests : Instrumentation() {
                     } finally { request { module.release(id, it) } }
                 }
             } finally { module.invalidate(); waitForIdleSync() }
-            result.putString("stream", "Ran ${cases.size} native content-URI checks; $failures failed.\n")
+            val (transportCases, transportFailures) = MultipartTransportCases(this, testArguments).run()
+            failures += transportFailures
+            result.putString("stream", "Ran ${cases.size} content-URI and $transportCases native HTTP checks; $failures failed.\n")
         } catch (error: Throwable) { failures++; result.putString("stream", error.stackTraceToString()) }
         finish(if (failures == 0) Activity.RESULT_OK else Activity.RESULT_CANCELED, result)
     }

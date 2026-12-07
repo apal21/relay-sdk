@@ -2,6 +2,8 @@
 
 This guide is for maintainers. Web and React Native are published on npm at `0.1.3`. Native iOS uses Swift Package Manager `0.1.1`, and native Android uses Maven Central `0.1.1`. Flutter core `0.1.1` and replay `0.1.0` are published on pub.dev. Package preparation builds files locally; it does not publish them.
 
+The next npm patch, `0.1.4`, is prepared in this checkout and is not published. Release all three npm packages together; replay requires core `^0.1.4` for the new Android upload transport. Test-app registry defaults stay on `0.1.3` until publication.
+
 Keep `relay-sdk` as the source of truth. Edit Swift/Kotlin there, including the sources staged into the React Native packages. Publishing tools add no SDK runtime dependencies.
 
 ## Packages

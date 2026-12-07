@@ -7,6 +7,8 @@ import { dirname, extname, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const { version: expectedSDKVersion } = JSON.parse(await readFile(resolve(root, 'node_modules/@feedbackrelay/web/package.json'), 'utf8'));
+if (typeof expectedSDKVersion !== 'string' || !/^\d+\.\d+\.\d+$/.test(expectedSDKVersion)) throw new Error('Invalid installed Relay web SDK version. Reinstall the SDK package.');
 const dist = resolve(root, 'dist');
 await stat(resolve(dist, 'index.html')).catch(() => { throw new Error('Run npm run build:web before testing.'); });
 // Reuse the repository's installed browser-test tools; no app dependency is added.
@@ -58,7 +60,7 @@ try {
         await status('Accepted:');
         const id = (await page.getByTestId('test.status').innerText()).split('Accepted: ')[1];
         const body = (await rows()).find(row => row.submission.submissionId === id).submission;
-        assert.equal(body.sdk.version, '0.1.3');
+        assert.equal(body.sdk.version, expectedSDKVersion);
         assert.equal(body.app.id, appId);
         return body;
       };
@@ -90,7 +92,7 @@ try {
       const enhancedId = (await page.locator('form [role="status"]').innerText()).split('Accepted: ')[1];
       const enhanced = (await rows()).find(row => row.submission.submissionId === enhancedId).submission;
       assert.deepEqual(enhanced.data.tags, ['mobile', 'web']); assert.equal(enhanced.data._relay_key, undefined);
-      assert.equal(enhanced.sdk.platform, 'web'); assert.equal(enhanced.sdk.version, '0.1.3'); assert.equal(enhanced.app.id, base);
+      assert.equal(enhanced.sdk.platform, 'web'); assert.equal(enhanced.sdk.version, expectedSDKVersion); assert.equal(enhanced.app.id, base);
       assert.ok(enhanced.screenshot.byteSize > 0); assert.ok(page.url().startsWith(base));
       assert.deepEqual(enhanced.attachments.map(file => file.sha256), [textFile, binaryFile].map(file => createHash('sha256').update(file.buffer).digest('hex')));
       console.log(`${name}: enhanced FormData and binary screenshot passed`);

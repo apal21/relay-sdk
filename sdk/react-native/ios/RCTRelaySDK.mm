@@ -18,6 +18,10 @@ RCT_EXPORT_MODULE(RelaySDK)
 - (void)capture:(NSString *)optionsJson resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
   dispatch_async(dispatch_get_main_queue(), ^{ [self->_bridge capture:optionsJson resolve:resolve reject:reject]; });
 }
+- (void)uploadMultipart:(NSString *)optionsJson resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
+  reject(@"E_RELAY", @"Android multipart transport is unavailable on iOS.", nil);
+}
+- (void)cancelMultipart:(NSString *)requestId {}
 - (void)inspectFiles:(NSString *)optionsJson resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject {
   dispatch_async(dispatch_get_main_queue(), ^{ [self->_bridge inspectFiles:optionsJson resolve:resolve reject:reject]; });
 }
