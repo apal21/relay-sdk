@@ -33,9 +33,9 @@ X-Relay-Key: your-publishable-key
 
 Let the SDK/transport generate the matching multipart boundary; do not set that header yourself. Each file part has its own MIME type, such as `text/plain` or `image/png`, which does not replace the request's multipart Content-Type.
 
-**Android React Native uploads (unpublished source):** multipart forms, PNG and replay MP4 share an SDK-local native transport backed by React Native's existing OkHttp dependency. Each body write opens a fresh URI stream and checks the inspected file length, including normal HTTP connection recovery. Binary data stays native, boundaries are generated automatically, and the SDK adds no retry loop or `Expect: 100-continue` header. Servers need no special `100 Continue` handling. JSON, iOS and web keep their existing transports.
+**Android React Native uploads (`0.1.4` and later):** multipart forms, PNG and replay MP4 share an SDK-local native transport backed by React Native's existing OkHttp dependency. Each body write opens a fresh URI stream and checks the inspected file length, including normal HTTP connection recovery. Binary data stays native, boundaries are generated automatically, and the SDK adds no retry loop or `Expect: 100-continue` header. Servers need no special `100 Continue` handling. JSON, iOS and web keep their existing transports.
 
-Published npm `0.1.3` still uses the earlier `100 Continue` workaround. The source fix requires matching local archives and a native app rebuild because the internal bridge has changed.
+Versions through npm `0.1.3` use the earlier `100 Continue` workaround. Upgrade core and replay together to `0.1.4` or later and rebuild native apps because the internal bridge has changed.
 
 For browser use, allow the intended origins through CORS with POST/OPTIONS and the Content-Type/X-Relay-Key headers. Browser requests omit cookies and reject redirects. Apply CORS headers to error responses too, so browsers can read their status. Binary upload endpoints need their own CORS responses; capability downloads need GET/HEAD/OPTIONS and Range support. API CORS does not grant access to third-party image/font assets used during DOM capture. The host's Content Security Policy must permit the API connection.
 

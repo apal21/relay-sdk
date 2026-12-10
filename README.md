@@ -33,9 +33,9 @@ Choose your integration guide:
 
 See the [compatibility details](sdk/README.md#choose-a-platform) for host/build requirements and unsupported environments. These are source/API minimums; replay runtime coverage is still limited, as recorded in the verification guide. Firefox Android replay and Expo Go/React Native Legacy Architecture are unsupported. Plain HTML submission needs no SDK or JavaScript.
 
-The npm packages are published at `0.1.3`; Flutter core is `0.1.1` and its optional replay addon remains `0.1.0`. These updates improve browser screenshot styles and Flutter web PNG sharpness. Swift/Maven remain `0.1.1`. Source archive steps in each guide are only for contributor changes.
+The npm packages are published at `0.1.4`; Flutter core is `0.1.1` and its optional replay addon remains `0.1.0`. Swift/Maven remain `0.1.1`. Source archive steps in each guide are only for contributor changes.
 
-This checkout prepares npm `0.1.4`, including the Android multipart upload fix. It is not published yet. Test-app registry defaults remain `0.1.3`; local archive setup includes the new source and requires a native rebuild.
+Version `0.1.4` fixes React Native Android multipart uploads for screenshots, FormData and replay. Rebuild native apps after upgrading. If using replay, keep its version matched to the core package.
 
 Each integration follows the same steps:
 

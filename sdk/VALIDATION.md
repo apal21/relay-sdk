@@ -1,14 +1,30 @@
 # Verification and size record
 
-Updated 7 December 2026. The npm SDKs are published at `0.1.3`, Flutter core at `0.1.1`, and Flutter replay remains `0.1.0`. Standalone Swift/Maven releases remain `0.1.1`. SDK configuration remains local. The version-2 event envelope and receipt stay unchanged; replay uses a separate version-1 media protocol.
+Updated 10 December 2026. The npm SDKs are published at `0.1.4`, Flutter core at `0.1.1`, and Flutter replay remains `0.1.0`. Standalone Swift/Maven releases remain `0.1.1`. SDK configuration remains local. The version-2 event envelope and receipt stay unchanged; replay uses a separate version-1 media protocol.
 
-## npm 0.1.4 preparation — not published
+## npm 0.1.4 publication
+
+Published on 10 December 2026 from clean commit `0c06fe5dc123923172b238a7241e3e2bf17d29e3`, tagged `v0.1.4`. Preparation passed 278 web, 97 React Native core, 36 replay-addon and seven release-tooling tests, strict builds, Codegen and isolated archive-consumer checks. The release includes the reviewed upload implementation, the `0.1.4` version metadata and updated installation guides. The existing native runtime results below remain separate.
+
+All three public npm versions and `latest` tags were verified. Anonymous registry downloads matched the tested archives byte for byte and matched their SHA-512 integrity metadata. Web tarball availability lagged behind the accepted publish response; verification waited for the public file rather than relying on the local npm cache.
+
+| Package | Archive bytes | Files | SHA-256 |
+| --- | ---: | ---: | --- |
+| `@feedbackrelay/web@0.1.4` | 81,308 | 12 | `3665c22143aefdd4bc74480dec43914a9fab7d68725be984e5fc59068f820f70` |
+| `@feedbackrelay/react-native@0.1.4` | 48,610 | 38 | `427588889676d290d052cb0837e61326345585e93cdfe9388c2f00280256a570` |
+| `@feedbackrelay/react-native-replay@0.1.4` | 46,482 | 28 | `c1d84beafe1f8dd4d6779a91383713ab1c8a03ee920ac31e930d09a992ac84c8` |
+
+These are archive sizes, not final app-size increases. No new native device, browser playback or performance run is claimed for this publication pass. Native consumers must rebuild when upgrading; a JavaScript reload does not update the Android upload bridge.
+
+The browser and Expo test apps now lock npm registry `0.1.4` packages. Every installed SDK file matched its verified archive, without source links. The browser app passed TypeScript and its Vite production build; Expo passed TypeScript and all five player-lifecycle scenarios. Browser UI and native app builds were not rerun in this publication pass. No AWS or production Relay requests were made.
+
+## 7 December 2026 preparation — before publication
 
 All three npm versions, runtime version fields, SDK lockfiles and matching dependency ranges are now `0.1.4`. Replay requires core `^0.1.4`; both React Native packages require web `0.1.4`. Preparation passed 278 web, 97 core, 36 replay and seven release-tooling tests, plus builds, Codegen and isolated archive-consumer checks. Nothing was published.
 
 The native runtime results below used local archives before this version-only bump. They are not new device runs of `0.1.4`. Test-app registry manifests and lockfiles still use published `0.1.3`; contributor archives use the source version.
 
-## Unpublished Android multipart fix
+## Android multipart fix — local checks before publication
 
 Checked on 7 December 2026 using matching local npm archives, installed without source links. Published `0.1.3` still contains the earlier `Expect: 100-continue` workaround. The new core/addon sources require a native rebuild and were not published, pushed or deployed. The production backend and AWS were not accessed.
 

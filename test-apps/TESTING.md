@@ -4,11 +4,11 @@ This lists expected behavior; it does not mean every case has passed. See the [c
 
 Keep the [local endpoint](server/README.md) running for delivery checks; the offline-preview case deliberately stops it. Test web, Kotlin Android, Swift iOS, Expo Android/iOS/web and Flutter Android/iOS/web **one at a time**. Use synthetic data. App controls vary; API-only cases belong in SDK tests rather than adding SDK UI to expose them.
 
-The web/Expo manifests target npm `0.1.3`. Run `npm ci` in the app folder to restore locked dependencies; `npm run setup` downloads the selected SDK versions from npm. Contributors can use `npm run setup:local` for local SDK edits without changing manifest/lockfile versions. Record whether checks used registry packages or local archives. React Native Web uses the same core/replay imports as native, without a host web adapter or separate web SDK dependency. Native iOS uses the public GitHub Swift package at exactly `0.1.1`, with its release commit pinned in `Package.resolved`. Local edits under `sdk/ios` do not affect that app. Native Kotlin uses Maven Central `0.1.1` by default; contributors can select SDK source with `-PrelaySdkSource=local`.
+The web/Expo manifests target npm `0.1.4`. Run `npm ci` in the app folder to restore locked dependencies; `npm run setup` downloads the selected SDK versions from npm. Contributors can use `npm run setup:local` for local SDK edits without changing manifest/lockfile versions. Record whether checks used registry packages or local archives. React Native Web uses the same core/replay imports as native, without a host web adapter or separate web SDK dependency. Native iOS uses the public GitHub Swift package at exactly `0.1.1`, with its release commit pinned in `Package.resolved`. Local edits under `sdk/ios` do not affect that app. Native Kotlin uses Maven Central `0.1.1` by default; contributors can select SDK source with `-PrelaySdkSource=local`.
 
 For Flutter, run `flutter pub get` in its app folder. It targets hosted core `0.1.1` and replay `0.1.0`.
 
-The current registry-consumer checks passed on the targets listed under [Recorded results](#recorded-results). Earlier releases remain separate in the [verification record](../sdk/VALIDATION.md).
+The [recorded runtime results](#recorded-results) below belong to the earlier releases named there. See the [verification record](../sdk/VALIDATION.md) for completed `0.1.4` checks; no new browser/native runtime pass is implied by the version update.
 
 ## Core send cases
 

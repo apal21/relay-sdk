@@ -12,7 +12,7 @@ npm ci
 npm run dev
 ```
 
-The app targets npm `0.1.3`. `npm ci` installs locked dependencies; `npm run setup` downloads the SDK version selected in its manifest. For your own app, use `npm install @feedbackrelay/web`.
+The app targets npm `0.1.4`. `npm ci` installs locked dependencies; `npm run setup` downloads the SDK version selected in its manifest. For your own app, use `npm install @feedbackrelay/web`.
 
 Open [http://127.0.0.1:4174/](http://127.0.0.1:4174/). Leave Vite running and stop it with Control+C when done. Port 4174 is fixed because the endpoint allows that browser address. Only `teamId`, `relayId` and `publishableKey` are required; optional `appId` overrides the inferred browser origin.
 
@@ -49,7 +49,7 @@ npm run preview
 
 Build writes `dist/`; preview serves that output on port 4174. Stop dev before preview. Run browser/native checks one at a time.
 
-With registry-installed npm `0.1.3`, the production build and all six scenario groups passed in each of Chromium and WebKit, run one engine at a time.
+With registry-installed npm `0.1.3`, the production build and all six scenario groups passed in each of Chromium and WebKit, run one engine at a time. These are earlier runtime results, not a new `0.1.4` browser pass. See the [verification record](../../sdk/VALIDATION.md) for that release's completed checks.
 
 Firefox remains unverified; these checks do not establish physical-device performance or every browser/lifecycle combination. The [consumer matrix](../README.md#verification) and [verification record](../../sdk/VALIDATION.md) retain exact coverage and earlier-release results.
 

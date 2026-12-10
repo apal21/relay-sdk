@@ -4,7 +4,7 @@ These small apps exercise the SDKs against a separate local endpoint. Their scre
 
 Use **web** or **Expo** for the JavaScript SDKs. The **native iOS** app uses the public Swift Package Manager release `0.1.1` from GitHub; **native Android** uses Maven Central release `0.1.1`. See the [distribution guide](../sdk/DISTRIBUTION.md) for release status.
 
-The web/Expo apps target npm release `0.1.3`. React Native Web uses the same core/replay imports as native, without a host web adapter or separate web SDK dependency. Installation uses npm; local-source setup is optional.
+The web/Expo apps target npm release `0.1.4`. React Native Web uses the same core/replay imports as native, without a host web adapter or separate web SDK dependency. Installation uses npm; local-source setup is optional.
 
 The **Flutter** app uses published core `feedbackrelay` `0.1.1` and optional `feedbackrelay_replay` `0.1.0`; see its [guide](flutter/README.md).
 
@@ -67,7 +67,7 @@ Local `sdk/ios` edits do not affect the pinned native iOS app. Use the SDK's own
 
 Every SDK uses one `send` method. It detects JSON, errors/circular objects and multipart data automatically. Valid JSON stays exact; files stay binary and oversized JSON fails.
 
-In web/React Native `0.1.3`, only `teamId`, `relayId` and `publishableKey` are required. Optional `appId` overrides the default iOS bundle ID, Android package name or browser origin.
+In the web/React Native SDKs, only `teamId`, `relayId` and `publishableKey` are required. Optional `appId` overrides the default iOS bundle ID, Android package name or browser origin.
 
 Follow the [complete checklist](TESTING.md) for ordinary JSON, errors/circular objects, capture restrictions, context, local capture controls, retry, cancellation, independent clients, replay and cleanup. Some extra controls exist only on web/Expo; the checklist distinguishes them from native basic checks.
 
@@ -101,7 +101,7 @@ For optional service debugging, open [accepted submissions and request history](
 
 ## Verification
 
-The current checks used npm `0.1.3`, Flutter core `0.1.1` and Flutter replay `0.1.0` from their public registries. Targets ran one at a time.
+The earlier runtime checks below used npm `0.1.3`, Flutter core `0.1.1` and Flutter replay `0.1.0` from their public registries. Targets ran one at a time. The apps now target npm `0.1.4`; do not treat these earlier results as a new runtime pass for that version. See the [verification record](../sdk/VALIDATION.md) for its completed checks.
 
 | Consumer | Completed checks |
 | --- | --- |

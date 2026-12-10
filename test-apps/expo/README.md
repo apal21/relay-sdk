@@ -19,7 +19,7 @@ cd "/path/to/relay-sdk/test-apps/expo"
 npm ci
 ```
 
-The app targets npm `0.1.3`. `npm ci` installs its locked dependencies; `npm run setup` downloads the SDK versions selected in its manifest. Neither includes local SDK edits.
+The app targets npm `0.1.4`. `npm ci` installs its locked dependencies; `npm run setup` downloads the SDK versions selected in its manifest. Neither includes local SDK edits. Rebuild native apps after upgrading to pick up the Android upload fix.
 
 For your own app, use `npm install @feedbackrelay/react-native @feedbackrelay/react-native-replay`. The current integration needs no separate `@feedbackrelay/web` dependency or standalone Swift/Kotlin installation. Only `teamId`, `relayId` and `publishableKey` are required. Optional `appId` overrides the inferred iOS bundle ID, Android package name or browser origin.
 
@@ -91,7 +91,7 @@ This disposable test host's script uses `--clean --no-install`, recreating its i
 
 Registry-installed npm `0.1.3` passed the five player-lifecycle regressions, production Web export and all twelve browser scenario groups in each of Chromium and WebKit.
 
-Android passed all seven UI groups in one clean Pixel 10/Android 17/API 37 emulator run: thirteen submissions, seven PNGs, two ready MP4s and recovery from three intentional connection drops. iOS passed all eleven cases in one clean iPhone 18 Pro/iOS 27 Simulator run: fourteen submissions, eight PNGs and one ready MP4.
+With that `0.1.3` release, Android passed all seven UI groups in one clean Pixel 10/Android 17/API 37 emulator run: thirteen submissions, seven PNGs, two ready MP4s and recovery from three intentional connection drops. iOS passed all eleven cases in one clean iPhone 18 Pro/iOS 27 Simulator run: fourteen submissions, eight PNGs and one ready MP4. These are earlier runtime results, not a new `0.1.4` pass.
 
 These video checks confirm preview preparation and accepted uploads, not playback-clock advancement. Targets ran one at a time. No physical phones, performance or broad OS-lifecycle checks were run; Firefox remains unverified. The [verification record](../../sdk/VALIDATION.md) preserves media evidence and earlier releases separately.
 
@@ -109,7 +109,7 @@ npm run test:preview
 
 This Node test needs no device, Metro or endpoint. Five lifecycle scenarios passed using React StrictMode and a mocked player: remounting, replacement, release order, creation failure and stop failure. It does not verify native video decoding/playback.
 
-The current Android transport checks target the unpublished candidate, which removes the `Expect` handshake. First use `npm run setup:local`, restart Metro and rebuild the Android app. The registry `0.1.3` results above remain historical results for that package.
+The Android transport checks cover the fix published in `0.1.4`, which removes the `Expect` handshake. Install the selected npm packages, restart Metro and rebuild the Android app. Use `setup:local` only when testing source edits. The registry `0.1.3` results above remain historical results for that package.
 
 For Android UI checks, first build/install this app and start Metro on port 8081 and the local endpoint on 8787. Connect one Android target, stop iOS, and run:
 
@@ -139,7 +139,7 @@ Then, from this Expo folder, run:
 npm run test:android-ui -- --transport
 ```
 
-The runner resets synthetic fixture state and forwards API port 8787, storage port 8788 and Metro port 8081. It checks PNG and repeated native file-URI multipart uploads through a server that never sends `100 Continue`, drops before/after media bodies, explicit same-ID retry/cancellation, repeated MP4 delivery and main-receipt isolation from video-upload failure. It verifies received byte hashes, storage credential isolation, SDK temporary-file cleanup and preservation of caller-owned files. All three groups passed on Pixel 10/API 37 on 7 December 2026 using packed candidate SDKs. The existing seven Android groups and eleven iOS Simulator cases also passed, one platform at a time. These are unpublished-source checks, not new npm release results. Video checks permit explicit omission when the device has no usable encoder; the Android run produced actual MP4s. See the [verification record](../../sdk/VALIDATION.md) for limits and evidence.
+The runner resets synthetic fixture state and forwards API port 8787, storage port 8788 and Metro port 8081. It checks PNG and repeated native file-URI multipart uploads through a server that never sends `100 Continue`, drops before/after media bodies, explicit same-ID retry/cancellation, repeated MP4 delivery and main-receipt isolation from video-upload failure. It verifies received byte hashes, storage credential isolation, SDK temporary-file cleanup and preservation of caller-owned files. All three groups passed on Pixel 10/API 37 on 7 December 2026 using packed candidate SDKs. The existing seven Android groups and eleven iOS Simulator cases also passed, one platform at a time. Those checks used local archives before publication; they are not registry-consumer results for `0.1.4`. Video checks permit explicit omission when the device has no usable encoder; the Android run produced actual MP4s. See the [verification record](../../sdk/VALIDATION.md) for limits and evidence.
 
 Use the native iOS UI runner only after the current Expo iOS app is built and installed with bundle ID `app.feedbackrelay.test.expo`. Keep its Metro server on port 8081 and the local endpoint on 8787 running. Stop Android and select one installed/booted iOS simulator. From this app folder:
 
@@ -168,7 +168,7 @@ See the [consumer results](../README.md#verification) and [SDK record](../../sdk
 | Problem | Action |
 | --- | --- |
 | Native module missing | Use an installed development/production native build, not Expo Go; setup and rebuild. |
-| Built-in web support missing | Check that npm `0.1.3` is installed, then restart Metro. The integration needs only the React Native core/replay packages. |
+| Built-in web support missing | Check that the selected npm `0.1.4` packages are installed, then restart Metro. The integration needs only the React Native core/replay packages. |
 | Metro busy/bundle unavailable | Keep one instance/port for this project, or use no-bundler. |
 | Player reports a released shared object | After updating the test app's JavaScript, stop Metro, restart it with npm run start, then reopen the app. The host's player lifecycle fix needs no SDK patch. |
 | Delivery failed / local endpoint unreachable | Start the fixture on 8787 and check its health page/app URL; Android also needs adb reverse. The separate port-8000 backend uses a different contract. Local collection is not acceptance. |
