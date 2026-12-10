@@ -20,7 +20,7 @@ npm install @feedbackrelay/react-native @feedbackrelay/react-native-replay
 
 Install pods/rebuild using your host's normal native workflow. Expo can use `npx expo run:ios` or `npx expo run:android`. JavaScript reload alone cannot install the module. The package includes its canonical recorder sources and privacy resources; do not install separate Swift/Kotlin replay packages in the same app.
 
-This checkout prepares npm `0.1.4`; it is not published yet. npm `0.1.3` still uses the earlier `100 Continue` workaround. To test the source fix, install matching core/addon archives and rebuild the native app; reloading JavaScript is not enough.
+Version `0.1.4` includes the Android multipart upload fix. Upgrade core and this addon together, then rebuild the native app; reloading JavaScript is not enough. Versions through `0.1.3` use the earlier `100 Continue` workaround.
 
 ## 2. Attach a recorder
 

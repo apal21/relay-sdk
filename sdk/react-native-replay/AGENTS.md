@@ -8,7 +8,7 @@ Read [README.md](README.md) and the host instructions. This optional package ext
 
 Install @feedbackrelay/react-native and @feedbackrelay/react-native-replay from npm. Browser replay is selected automatically through the same import. Contributors use the README's archives for unpublished changes. Native sources/resources and the browser entry are included; do not add standalone Swift/Kotlin packages or install a separate web SDK.
 
-This checkout prepares npm `0.1.4`; it is not published yet. npm `0.1.3` still uses the earlier `100 Continue` workaround. Validate matching local core/addon archives and rebuild native targets; do not claim the source fix is available from npm.
+Version `0.1.4` includes the Android multipart upload fix. Upgrade core and this addon together and rebuild native targets; a JavaScript reload is insufficient. Versions through `0.1.3` use the earlier `100 Continue` workaround. Local source changes still need matching archives.
 
 Use Node.js 26/npm for this checkout's build and packaging commands; Node is a development tool, not a device/browser requirement.
 

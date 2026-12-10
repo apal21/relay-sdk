@@ -24,7 +24,7 @@ For bare iOS, install pods using your app's normal CocoaPods command, then rebui
 
 The package includes shared Swift/Kotlin sources, resources and manifests. Do not also install the standalone native SDKs or link sibling source folders. React/React Native peers are optional for browser-only installs, so npm does not add a native framework there; native hosts still need the versions and architecture listed above.
 
-This checkout prepares npm `0.1.4`; it is not published yet. npm `0.1.3` still uses the earlier `100 Continue` workaround. To test the source fix, install the matching local archives and rebuild the native app; reloading JavaScript is not enough.
+Version `0.1.4` includes the Android multipart upload fix. Upgrade the package and rebuild the native app; reloading JavaScript is not enough. Versions through `0.1.3` use the earlier `100 Continue` workaround.
 
 ### Expo Web
 
